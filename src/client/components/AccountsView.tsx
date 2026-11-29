@@ -13,6 +13,7 @@ import {
   X,
   Tag,
   CalendarClock,
+  PackageMinus,
 } from 'lucide-react';
 import { AccountItem, PaginatedMeta, UserInfo } from '../api.js';
 import { getStatusBadgeClasses } from './types.js';
@@ -88,6 +89,7 @@ interface AccountsViewProps {
   onBulkUpdateCategory: (category: string) => void;
   onBulkDeleteSelected: () => void;
   onDeleteAllAccounts: () => void;
+  onTakeAndDeleteAccounts: (quantity: number, order: 'oldest' | 'newest') => void;
 }
 
 /**
@@ -125,15 +127,23 @@ export function AccountsView({
   onBulkUpdateCategory,
   onBulkDeleteSelected,
   onDeleteAllAccounts,
+  onTakeAndDeleteAccounts,
 }: AccountsViewProps) {
   const shiftPressedRef = useRef(false);
   const [bulkCategory, setBulkCategory] = useState('STANDARD');
   const [confirmingBulkDelete, setConfirmingBulkDelete] = useState(false);
   const [confirmingDeleteAll, setConfirmingDeleteAll] = useState(false);
+  const [takeQuantity, setTakeQuantity] = useState<number>(100);
+  const [takeOrder, setTakeOrder] = useState<'oldest' | 'newest'>('oldest');
+  const [confirmingTake, setConfirmingTake] = useState(false);
 
   const selectedSet = new Set(selectedAccountIds);
   const allPageSelected = accounts.length > 0 && accounts.every((a) => selectedSet.has(a.id));
   const somePageSelected = accounts.some((a) => selectedSet.has(a.id)) && !allPageSelected;
+  const effectiveTakeCount = Math.max(
+    0,
+    Math.min(accountsMeta.total, Math.max(1, Math.floor(Number(takeQuantity) || 1)))
+  );
 
   useEffect(() => {
     setConfirmingBulkDelete(false);
@@ -141,6 +151,7 @@ export function AccountsView({
 
   useEffect(() => {
     setConfirmingDeleteAll(false);
+    setConfirmingTake(false);
   }, [accountsMeta.total]);
 
   return (
@@ -211,6 +222,112 @@ export function AccountsView({
           </button>
         </div>
       </div>
+
+      {/* AMBIL & HAPUS STOK AKUN (TAKE & AUTO-DELETE DISPENSER BAR) */}
+      {(user.role === 'ADMIN' || user.role === 'OPERATOR') && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-emerald-950/20 px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border-2 border-[var(--border-ink)] bg-[#ffc533] px-2.5 py-1 font-mono text-[11px] font-black text-[#0a1f3d] shadow-[2px_2px_0_var(--outline)]">
+              <PackageMinus className="h-3.5 w-3.5" />
+              AMBIL &amp; HAPUS STOK
+            </span>
+            <span className="text-[11px] font-bold text-zinc-300">
+              Ambil sejumlah akun (otomatis download <code>.TXT</code> + pop-up copy) lalu hapus dari tabel:
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Preset Quick Buttons */}
+            <div className="inline-flex items-center gap-1">
+              {[10, 50, 100, 250, 500].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => {
+                    setTakeQuantity(preset);
+                    setConfirmingTake(false);
+                  }}
+                  className={`rounded-lg border px-2 py-1 font-mono text-[11px] font-extrabold transition cursor-pointer ${
+                    takeQuantity === preset
+                      ? 'border-[var(--border-ink)] bg-[#38bdf8] text-[#040a14]'
+                      : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+              {accountsMeta.total > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTakeQuantity(accountsMeta.total);
+                    setConfirmingTake(false);
+                  }}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-[11px] font-extrabold text-cyan-300 hover:bg-zinc-800 cursor-pointer"
+                >
+                  MAX ({accountsMeta.total})
+                </button>
+              )}
+            </div>
+
+            <div className="inline-flex items-center gap-1.5">
+              <input
+                type="number"
+                min={1}
+                max={5000}
+                aria-label="Jumlah akun yang ingin diambil"
+                value={takeQuantity}
+                onChange={(e) => {
+                  setTakeQuantity(Math.max(1, Math.min(5000, Number(e.target.value) || 1)));
+                  setConfirmingTake(false);
+                }}
+                className="w-20 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 font-mono text-xs font-black tabular-nums text-zinc-100"
+              />
+              <select
+                aria-label="Urutan pengambilan akun"
+                value={takeOrder}
+                onChange={(e) => setTakeOrder(e.target.value as 'oldest' | 'newest')}
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 font-mono text-[11px] text-zinc-200"
+              >
+                <option value="oldest">Tertua / Terlama Dulu (FIFO)</option>
+                <option value="newest">Terbaru Dulu (LIFO)</option>
+              </select>
+            </div>
+
+            {!confirmingTake ? (
+              <button
+                type="button"
+                disabled={accountsMeta.total === 0}
+                onClick={() => setConfirmingTake(true)}
+                className="aax-btn-gold inline-flex items-center gap-1.5 px-3.5 py-1.5 font-mono text-xs font-black disabled:opacity-40 cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>AMBIL &amp; HAPUS ({effectiveTakeCount} AKUN)</span>
+              </button>
+            ) : (
+              <div className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[var(--border-ink)] bg-rose-950/60 p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmingTake(false);
+                    onTakeAndDeleteAccounts(takeQuantity, takeOrder);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#ffc533] px-3 py-1 font-mono text-xs font-black text-[#0a1f3d] hover:bg-[#ffd04f] cursor-pointer"
+                >
+                  YAKIN AMBIL &amp; HAPUS {effectiveTakeCount} AKUN?
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingTake(false)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 font-mono text-xs text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                >
+                  Batal
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Filter & Sort Toolbar */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 border-b border-zinc-800/80 bg-zinc-950/50 p-4">

@@ -22,6 +22,7 @@ import {
   STORAGE_CFG_KEY,
   ToastMessage,
   WindowSplitMode,
+  downloadExportFile,
   loadSavedUiCfg,
 } from './components/types.js';
 import { LoginView } from './components/LoginView.js';
@@ -1145,6 +1146,55 @@ export function App() {
     }
   };
 
+  const handleTakeAndDeleteAccounts = async (
+    quantity: number,
+    order: 'oldest' | 'newest'
+  ) => {
+    try {
+      const res = await api.request<{
+        takenCount: number;
+        remainingCount: number;
+        takenIds: string[];
+        lines: string[];
+        text: string;
+      }>('/accounts/take', {
+        method: 'POST',
+        body: JSON.stringify({
+          quantity,
+          order,
+          search: accSearch || undefined,
+          category: accCategoryFilter || undefined,
+          registrationStatus: accRegStatusFilter || undefined,
+          verificationStatus: accVerifStatusFilter || undefined,
+        }),
+      });
+
+      if (res.data.takenCount === 0 || !res.data.text) {
+        showToast('error', 'Tidak ada akun yang cocok untuk diambil.');
+        return;
+      }
+
+      // 1) Otomatis download file .TXT sebagai backup aman karena akun langsung dihapus dari tabel
+      downloadExportFile(res.data.text, 'txt');
+      // 2) Buka modal export agar user juga bisa langsung klik Copy All atau ganti format
+      setExportModalText(res.data.text);
+
+      const takenSet = new Set(res.data.takenIds);
+      setSelectedAccountIds((prev) => prev.filter((id) => !takenSet.has(id)));
+      if (selectedAccount && takenSet.has(selectedAccount.id)) {
+        setSelectedAccount(null);
+      }
+
+      await loadAccounts(1);
+      showToast(
+        'success',
+        `Berhasil mengambil & menghapus ${res.data.takenCount} akun dari tabel (file .TXT terunduh, sisa stok: ${res.data.remainingCount} akun)!`
+      );
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Gagal mengambil & menghapus akun');
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settingsData) return;
@@ -1341,6 +1391,7 @@ export function App() {
           onBulkUpdateCategory={(cat) => void handleBulkUpdateCategory(cat)}
           onBulkDeleteSelected={() => void handleBulkDeleteSelected()}
           onDeleteAllAccounts={() => void handleDeleteAllAccounts()}
+          onTakeAndDeleteAccounts={(qty, ord) => void handleTakeAndDeleteAccounts(qty, ord)}
         />
       )}
 

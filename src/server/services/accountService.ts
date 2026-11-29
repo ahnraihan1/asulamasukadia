@@ -629,6 +629,117 @@ export class AccountService {
     return { deletedCount };
   }
 
+  /**
+   * Atomically takes up to `quantity` registered accounts matching optional filters,
+   * formats their `username:password:cookie` credentials from the AES-256-GCM vault,
+   * and soft-deletes them (plus their linked credential metadata) in one transaction
+   * so they are immediately removed from the table and never dispensed twice.
+   */
+  public static takeAndDeleteAccounts(
+    params: {
+      quantity: number;
+      order?: 'oldest' | 'newest';
+      search?: string;
+      category?: string;
+      registrationStatus?: string;
+      verificationStatus?: string;
+      tag?: string;
+    },
+    performedById?: string | null
+  ): {
+    takenCount: number;
+    remainingCount: number;
+    takenIds: string[];
+    lines: string[];
+    text: string;
+  } {
+    const quantity = Math.max(1, Math.min(5000, Math.floor(Number(params.quantity) || 1)));
+    const sortDir = params.order === 'newest' ? 'DESC' : 'ASC';
+    const { whereClause, values } = this.buildListWhereClause(params);
+    const now = new Date().toISOString();
+
+    let takenIds: string[] = [];
+    let lines: string[] = [];
+    let remainingCount = 0;
+
+    db.transaction(() => {
+      const rows = db.raw
+        .prepare(
+          `SELECT a.id, a.roblox_username, a.credential_id
+           FROM accounts a
+           ${whereClause}
+           ORDER BY a.created_at ${sortDir}, a.rowid ${sortDir}
+           LIMIT ?`
+        )
+        .all(...values, quantity) as unknown as Array<{
+        id: string;
+        roblox_username: string;
+        credential_id: string | null;
+      }>;
+
+      if (rows.length === 0) {
+        const remRow = db.raw
+          .prepare('SELECT COUNT(*) as total FROM accounts WHERE deleted_at IS NULL')
+          .get() as { total: number };
+        remainingCount = Number(remRow?.total ?? 0);
+        return;
+      }
+
+      lines = rows.map((r) =>
+        CredentialVault.formatAccountCredentialLine(r.roblox_username, r.credential_id)
+      );
+      takenIds = rows.map((r) => r.id);
+      const credIds = rows
+        .map((r) => r.credential_id)
+        .filter((cid): cid is string => Boolean(cid));
+
+      for (const chunk of this.chunkIds(takenIds)) {
+        const placeholders = chunk.map(() => '?').join(',');
+        db.raw
+          .prepare(
+            `UPDATE accounts SET deleted_at = ?, updated_at = ? WHERE deleted_at IS NULL AND id IN (${placeholders})`
+          )
+          .run(now, now, ...chunk);
+      }
+
+      for (const chunk of this.chunkIds(credIds)) {
+        const placeholders = chunk.map(() => '?').join(',');
+        db.raw
+          .prepare(
+            `UPDATE credential_metadata SET deleted_at = ?, updated_at = ? WHERE deleted_at IS NULL AND id IN (${placeholders})`
+          )
+          .run(now, now, ...chunk);
+      }
+
+      const remRow = db.raw
+        .prepare('SELECT COUNT(*) as total FROM accounts WHERE deleted_at IS NULL')
+        .get() as { total: number };
+      remainingCount = Number(remRow?.total ?? 0);
+
+      db.logActivity({
+        userId: performedById ?? null,
+        action: 'TAKE_AND_DELETE_ACCOUNTS',
+        entityType: 'ACCOUNT',
+        entityId: null,
+        details: {
+          requestedQuantity: quantity,
+          takenCount: takenIds.length,
+          remainingCount,
+          order: params.order ?? 'oldest',
+          category: params.category ?? null,
+        },
+      });
+    });
+
+    return {
+      takenCount: lines.length,
+      remainingCount,
+      takenIds,
+      lines,
+      text: lines.join('\n'),
+    };
+  }
+
   private static chunkIds(ids: string[], chunkSize = 500): string[][] {
     const chunks: string[][] = [];
     for (let i = 0; i < ids.length; i += chunkSize) {

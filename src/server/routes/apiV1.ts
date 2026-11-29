@@ -1064,6 +1064,29 @@ apiV1Router.post(
   })
 );
 
+const takeAccountsSchema = z.object({
+  quantity: z.coerce.number().int().min(1).max(5000),
+  order: z.enum(['oldest', 'newest']).optional().default('oldest'),
+  search: z.string().max(200).optional(),
+  category: z.string().max(64).optional(),
+  registrationStatus: z.string().max(64).optional(),
+  verificationStatus: z.string().max(64).optional(),
+});
+
+apiV1Router.post(
+  '/accounts/take',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler((req, res) => {
+    const parsed = takeAccountsSchema.parse(req.body);
+    const result = AccountService.takeAndDeleteAccounts(parsed, req.user?.id ?? null);
+    res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
 apiV1Router.get(
   '/accounts/ids',
   requireAuth,

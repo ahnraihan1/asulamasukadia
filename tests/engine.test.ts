@@ -1904,6 +1904,37 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       ).toBe(
         'rbxAlpha1|Pass#111|_|WARNING:-DO-NOT-SHARE-THIS.--cookieAAA\nrbxBeta2|Pass#222|_|WARNING:-DO-NOT-SHARE-THIS.--cookieBBB'
       );
+
+      // Take & Auto-Delete (/api/v1/accounts/take) atomically dispenses N accounts and removes them from the table
+      await request(app)
+        .post('/api/v1/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ robloxUsername: 'takeStock01', password: 'TakePassword#01', category: 'STANDARD' });
+      await request(app)
+        .post('/api/v1/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ robloxUsername: 'takeStock02', password: 'TakePassword#02', category: 'STANDARD' });
+      await request(app)
+        .post('/api/v1/accounts')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ robloxUsername: 'takeStock03', password: 'TakePassword#03', category: 'STANDARD' });
+
+      const take2Res = await request(app)
+        .post('/api/v1/accounts/take')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ quantity: 2, order: 'oldest', category: 'STANDARD' });
+      expect(take2Res.status).toBe(200);
+      expect(take2Res.body.data.takenCount).toBe(2);
+      expect(take2Res.body.data.remainingCount).toBe(1);
+      expect(take2Res.body.data.lines).toEqual([
+        'takeStock01:TakePassword#01:',
+        'takeStock02:TakePassword#02:',
+      ]);
+
+      const afterTakeIds = await request(app)
+        .get('/api/v1/accounts/ids')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(afterTakeIds.body.data.total).toBe(1);
     });
   });
 });
