@@ -22,16 +22,18 @@ import {
   prepareMainFirefoxProfileForWorker,
 } from './firefoxMarionetteDriver.js';
 import {
+  cleanFirefoxWorkerRobloxTracesAsync,
   clearRobloxAndCaptchaStorage,
   clearRobloxAuthCookiesInSqlite,
   clearRobloxPlacesHistoryInSqlite,
   closeFirefoxManualInstance,
   createOrSyncMasterFirefoxProfile,
   getMasterFirefoxProfileStatus,
-  hasRecentRobloxHomeVisit,
+  hasRecentRobloxHomeVisitAsync,
   MasterFirefoxProfileStatus,
   openFirefoxNormally,
   readRoblosecurityFromProfile,
+  readRoblosecurityIfChangedAsync,
   setWorkerLoopbackCookieInSqlite,
 } from './firefoxManualCapture.js';
 import {
@@ -224,18 +226,89 @@ export class BrowserAssistService {
   private static activeMarionetteSessions = new Map<string, FirefoxMarionetteSession>();
   private static persistentManualBridges = new Map<number, LocalProxyBridge>();
   private static manualHomeRedirectSignals = new Map<number, number>();
+  private static homeSignalWaiters = new Map<number, Set<() => void>>();
+  private static launchActiveCount = 0;
+  private static launchWaitQueue: Array<() => void> = [];
   private static activeAutofillTargets = new Map<
     number,
     RobloxSignupFormPayload & { workerId: number; candidateId: string }
   >();
 
+  private static async withBrowserLaunchGate<T>(fn: () => Promise<T>): Promise<T> {
+    const maxConcurrent = Math.min(8, Math.max(3, Math.ceil(os.cpus().length / 4)));
+    if (this.launchActiveCount >= maxConcurrent) {
+      await new Promise<void>((resolve) => {
+        this.launchWaitQueue.push(resolve);
+      });
+    }
+    this.launchActiveCount++;
+    try {
+      return await fn();
+    } finally {
+      this.launchActiveCount = Math.max(0, this.launchActiveCount - 1);
+      const next = this.launchWaitQueue.shift();
+      if (next) next();
+    }
+  }
+
   public static notifyManualHomeRedirect(workerId?: number): void {
     const now = Date.now();
-    if (workerId && workerId > 0) {
-      this.manualHomeRedirectSignals.set(workerId, now);
-    } else {
-      this.manualHomeRedirectSignals.set(0, now);
+    const key = workerId && workerId > 0 ? workerId : 0;
+    this.manualHomeRedirectSignals.set(key, now);
+
+    const waiters = this.homeSignalWaiters.get(key);
+    if (waiters && waiters.size > 0) {
+      const list = Array.from(waiters);
+      waiters.clear();
+      for (const resolve of list) resolve();
     }
+    if (key === 0) {
+      const w1 = this.homeSignalWaiters.get(1);
+      if (w1 && w1.size > 0) {
+        const list = Array.from(w1);
+        w1.clear();
+        for (const resolve of list) resolve();
+      }
+    }
+  }
+
+  /**
+   * Menunggu sinyal redirect `/home` secara reaktif (terbangun seketika saat userscript memanggil
+   * `manual-home-signal`) dengan batas tunggu maksimal `maxWaitMs`.
+   */
+  public static waitForHomeRedirectSignal(
+    workerId: number,
+    maxWaitMs: number,
+    sinceMs?: number
+  ): Promise<boolean> {
+    const sig = this.manualHomeRedirectSignals.get(workerId) ?? 0;
+    if (sinceMs !== undefined && sig >= sinceMs) {
+      return Promise.resolve(true);
+    }
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      let set = this.homeSignalWaiters.get(workerId);
+      if (!set) {
+        set = new Set();
+        this.homeSignalWaiters.set(workerId, set);
+      }
+      const onSignal = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        set?.delete(onSignal);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        set?.delete(onSignal);
+        resolve(false);
+      }, maxWaitMs);
+      timer.unref();
+      set.add(onSignal);
+    });
   }
 
   public static getActiveAutofillTargets(workerId?: number): Array<
@@ -1505,10 +1578,16 @@ export class BrowserAssistService {
             })
           : null;
 
-      // Jeda bertahap + jitter acak antar-worker agar peluncuran multi-browser tidak serentak/terdeteksi pola bot
+      // Jeda bertahap adaptif + jitter acak antar-worker agar peluncuran multi-browser tersebar merata
+      // (~22 detik total walau 50 worker aktif) tanpa penumpukan startup ratusan browser serentak
       if (workerSlot.workerId > 1) {
         workerSlot.message = `Menunggu giliran start worker #${workerSlot.workerId}...`;
-        const launchJitterMs = (workerSlot.workerId - 1) * 1650 + Math.floor(Math.random() * 750);
+        const launchStepMs =
+          workerCount <= 12
+            ? 1250
+            : Math.max(350, Math.round(22000 / Math.max(1, workerCount - 1)));
+        const launchJitterMs =
+          (workerSlot.workerId - 1) * launchStepMs + Math.floor(Math.random() * 450);
         await new Promise((r) => setTimeout(r, launchJitterMs));
       }
 
@@ -1761,6 +1840,15 @@ export class BrowserAssistService {
       w.remainingSeconds = null;
     }
     this.batchState.updatedAt = new Date().toISOString();
+
+    for (const waiters of this.homeSignalWaiters.values()) {
+      for (const resolve of waiters) resolve();
+      waiters.clear();
+    }
+    while (this.launchWaitQueue.length > 0) {
+      const next = this.launchWaitQueue.shift();
+      if (next) next();
+    }
 
     const contexts = Array.from(this.activeContexts.values());
     this.activeContexts.clear();
@@ -2182,70 +2270,84 @@ export class BrowserAssistService {
     }
 
     let profileDirToUse = info.mainProfileDir || masterDir;
-    if (useSyncWorkerProfile) {
-      profileDirToUse = prepareMainFirefoxProfileForWorker({
-        workerId,
-        profilesRootDir: this.getProfilesRootDir(),
-        customProfilePath: params.customFirefoxProfilePath,
-        forceCopy: true,
-        useMasterProfile: preferMaster,
-        fastReset: true,
-      }).profileDir;
-      // Pastikan profil worker mulai dalam kondisi bebas cookie/storage/history Roblox/PX/Arkose & terikat ke workerId lokal ini
-      this.cleanFirefoxWorkerRobloxTraces(profileDirToUse);
-      setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
-    }
 
-    const baselineCookie = readRoblosecurityFromProfile(profileDirToUse);
+    const preparedSession = await this.withBrowserLaunchGate(async () => {
+      let localBridge: LocalProxyBridge | null = null;
+      if (useSyncWorkerProfile) {
+        profileDirToUse = prepareMainFirefoxProfileForWorker({
+          workerId,
+          profilesRootDir: this.getProfilesRootDir(),
+          customProfilePath: params.customFirefoxProfilePath,
+          forceCopy: true,
+          useMasterProfile: preferMaster,
+          fastReset: true,
+        }).profileDir;
+        // Pastikan profil worker mulai dalam kondisi bebas cookie/storage/history Roblox/PX/Arkose & terikat ke workerId lokal ini
+        await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
+        setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
+        await new Promise<void>((r) => setImmediate(r));
+      }
 
-    let bridge: LocalProxyBridge | null = null;
-    if (params.proxy) {
-      bridge = await this.getOrStartWorkerBridge(workerId, params.proxy, {
-        dataSaver,
-        blockHeavyMedia,
+      const initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
+
+      if (params.proxy) {
+        localBridge = await this.getOrStartWorkerBridge(workerId, params.proxy, {
+          dataSaver,
+          blockHeavyMedia,
+        });
+      }
+
+      const normalizedPayload = this.normalizeSignupPayload({
+        birthMonth: params.birthMonth,
+        birthDay: params.birthDay,
+        birthYear: params.birthYear,
+        username: candidate.candidate_username,
+        gender: params.gender,
+        password,
       });
-    }
+      this.activeAutofillTargets.set(workerId, {
+        ...normalizedPayload,
+        workerId,
+        candidateId: candidate.id,
+      });
 
-    const normalizedPayload = this.normalizeSignupPayload({
-      birthMonth: params.birthMonth,
-      birthDay: params.birthDay,
-      birthYear: params.birthYear,
-      username: candidate.candidate_username,
-      gender: params.gender,
-      password,
-    });
-    this.activeAutofillTargets.set(workerId, {
-      ...normalizedPayload,
-      workerId,
-      candidateId: candidate.id,
-    });
-
-    this.updateStatus(candidate.id, {
-      candidateId: candidate.id,
-      candidateUsername: candidate.candidate_username,
-      workerId,
-      browserVariant: label,
-      profileDir: profileDirToUse,
-      status: 'FORM_FILLED_WAITING_HUMAN',
-      message: `Worker #${workerId}: Membuka Firefox biasa (${candidate.candidate_username})...`,
-    });
-
-    let launchedHandle: ReturnType<typeof openFirefoxNormally> | null = null;
-    const sessionStartMs = Date.now();
-    this.manualHomeRedirectSignals.set(workerId, 0);
-
-    try {
-      const targetUrl = RegistrationService.OFFICIAL_ROBLOX_SIGNUP_URL;
-      launchedHandle = openFirefoxNormally({
-        executablePath: info.executablePath,
+      this.updateStatus(candidate.id, {
+        candidateId: candidate.id,
+        candidateUsername: candidate.candidate_username,
+        workerId,
+        browserVariant: label,
         profileDir: profileDirToUse,
-        url: targetUrl,
-        proxyServer: bridge ? bridge.url : params.proxy ? params.proxy.server : null,
+        status: 'FORM_FILLED_WAITING_HUMAN',
+        message: `Worker #${workerId}: Membuka Firefox biasa (${candidate.candidate_username})...`,
+      });
+
+      const sessionStart = Date.now();
+      this.manualHomeRedirectSignals.set(workerId, 0);
+
+      const handle = openFirefoxNormally({
+        executablePath: info.executablePath!,
+        profileDir: profileDirToUse,
+        url: RegistrationService.OFFICIAL_ROBLOX_SIGNUP_URL,
+        proxyServer: localBridge ? localBridge.url : params.proxy ? params.proxy.server : null,
         forceIsolatedInstance: useSyncWorkerProfile,
         dataSaver,
         tileRect: params.tileRect ?? null,
       });
+      return {
+        handle,
+        sessionStart,
+        bridge: localBridge,
+        baselineCookie: initBaselineCookie,
+      };
+    });
 
+    const bridge = preparedSession.bridge;
+    const baselineCookie = preparedSession.baselineCookie;
+    let launchedHandle: ReturnType<typeof openFirefoxNormally> | null = preparedSession.handle;
+    const sessionStartMs = preparedSession.sessionStart;
+
+    try {
+      const totalWorkers = Math.max(1, params.totalWorkers ?? 1);
       const timeoutSec = params.timeoutSeconds !== undefined ? Math.max(0, params.timeoutSeconds) : 120;
       const timeoutMs = timeoutSec > 0 ? timeoutSec * 1000 : 60 * 60 * 1000;
       const deadline = Date.now() + timeoutMs;
@@ -2267,30 +2369,52 @@ export class BrowserAssistService {
         !launchedHandle.wasMainProfileLockedBeforeLaunch;
 
       const waitHomeRedirect = async () => {
-        // Beri jeda singkat (maks ~1 detik) bila signal /home belum tiba, lalu langsung tutup Firefox agar /home tidak menyedot apis.roblox.com
+        // Tunggu sinyal instan /home (maks ~1 detik) agar /home tidak menyedot apis.roblox.com
         const homeWaitDeadline = Date.now() + 1000;
         while (Date.now() < homeWaitDeadline && !this.stopRequested) {
           const sigWorker = this.manualHomeRedirectSignals.get(workerId) ?? 0;
           const sigFallback =
-            (params.totalWorkers ?? 1) <= 1 ? (this.manualHomeRedirectSignals.get(0) ?? 0) : 0;
+            totalWorkers <= 1 ? (this.manualHomeRedirectSignals.get(0) ?? 0) : 0;
           if (
             sigWorker >= sessionStartMs ||
             sigFallback >= sessionStartMs ||
-            hasRecentRobloxHomeVisit(profileDirToUse, sessionStartMs)
+            (await hasRecentRobloxHomeVisitAsync(profileDirToUse, sessionStartMs))
           ) {
             break;
           }
-          await new Promise((r) => setTimeout(r, 200));
+          const remaining = homeWaitDeadline - Date.now();
+          if (remaining <= 0) break;
+          await this.waitForHomeRedirectSignal(workerId, Math.min(200, remaining), sessionStartMs);
         }
       };
+
+      const pollIntervalMs = totalWorkers <= 15 ? 500 : totalWorkers <= 30 ? 750 : 1000;
+      let lastCookieSignature: string | null = null;
+      let lastForceReadAt = Date.now();
 
       while (!this.stopRequested) {
         if (Date.now() >= deadline) {
           timedOut = true;
           break;
         }
-        await new Promise((r) => setTimeout(r, 500));
-        const current = readRoblosecurityFromProfile(profileDirToUse);
+        const remainingMs = Math.max(10, deadline - Date.now());
+        const wokeBySignal = await this.waitForHomeRedirectSignal(
+          workerId,
+          Math.min(pollIntervalMs, remainingMs),
+          sessionStartMs
+        );
+        const nowMs = Date.now();
+        const forceCheck = wokeBySignal || nowMs - lastForceReadAt >= 3000;
+        if (forceCheck) lastForceReadAt = nowMs;
+
+        const readRes = await readRoblosecurityIfChangedAsync(
+          profileDirToUse,
+          lastCookieSignature,
+          forceCheck
+        );
+        lastCookieSignature = readRes.fingerprint;
+        const current = readRes.changed ? readRes.cookie : null;
+
         if (current && current !== baselineCookie) {
           cookie = current;
           // Langsung hapus target autofill worker ini agar tab/worker lain tidak pernah membaca target yang sudah selesai
@@ -2325,8 +2449,8 @@ export class BrowserAssistService {
           usedIsolatedInstance: launchedHandle.usedIsolatedInstance,
           wasMainProfileLockedBeforeLaunch: launchedHandle.wasMainProfileLockedBeforeLaunch,
         });
-        await new Promise((r) => setTimeout(r, 250));
-        this.cleanFirefoxWorkerRobloxTraces(profileDirToUse);
+        await new Promise((r) => setTimeout(r, 200));
+        await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
         return this.updateStatus(candidate.id, {
           status: timedOut ? 'TIMEOUT' : 'CANCELED',
           message: timedOut
@@ -2364,8 +2488,8 @@ export class BrowserAssistService {
         usedIsolatedInstance: launchedHandle.usedIsolatedInstance,
         wasMainProfileLockedBeforeLaunch: launchedHandle.wasMainProfileLockedBeforeLaunch,
       });
-      await new Promise((r) => setTimeout(r, 300));
-      this.cleanFirefoxWorkerRobloxTraces(profileDirToUse);
+      await new Promise((r) => setTimeout(r, 200));
+      await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
 
       return this.updateStatus(candidate.id, {
         status: 'COMPLETED',

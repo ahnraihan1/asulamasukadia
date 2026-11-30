@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import { db, AccountGenerationJobRecord, GeneratedAccountDataRecord } from '../db/index.js';
 import { GeneratorService, GenerationConfig, GeneratedCandidateDTO } from '../services/generatorService.js';
-import { CredentialVault } from '../vault/credentialVault.js';
 
 export interface JobDTO {
   id: string;
@@ -151,8 +150,41 @@ export class JobManager {
         )
         .all(jobId) as unknown as GeneratedAccountDataRecord[];
 
-      for (const candidate of candidates) {
-        // Check if job was canceled or paused externally
+      const checkJobStatusStmt = db.raw.prepare(
+        'SELECT status FROM account_generation_jobs WHERE id = ?'
+      );
+      const checkCredMetaStmt = db.raw.prepare(
+        'SELECT id FROM credential_metadata WHERE id = ? AND deleted_at IS NULL'
+      );
+      const updateCandidatePreparedStmt = db.raw.prepare(
+        `UPDATE generated_account_data
+         SET registration_state = 'VERIFICATION_REQUIRED',
+             attempt_count = ?,
+             last_error = NULL,
+             updated_at = ?
+         WHERE id = ?`
+      );
+      const updateCandidateAttemptStmt = db.raw.prepare(
+        `UPDATE generated_account_data
+         SET attempt_count = ?, last_error = ?, updated_at = ?
+         WHERE id = ?`
+      );
+      const markCandidateFailedStmt = db.raw.prepare(
+        `UPDATE generated_account_data
+         SET registration_state = 'FAILED', last_error = ?, updated_at = ?
+         WHERE id = ?`
+      );
+      const insertPrepEventStmt = db.raw.prepare(
+        `INSERT INTO registration_events (
+          id, candidate_id, account_id, job_id, event_type,
+          status_before, status_after, roblox_user_id, roblox_username, notes, performed_by_id, created_at
+        ) VALUES (?, ?, NULL, ?, 'PREPARED_FOR_HUMAN_SUPERVISION', ?, 'VERIFICATION_REQUIRED', NULL, ?, ?, NULL, ?)`
+      );
+
+      // Proses dalam chunk transaksi (200 kandidat/transaksi) agar batch ribuan akun
+      // tidak memblokir thread SQLite dengan ribuan fsync & recalculation berturut-turut.
+      const CHUNK_SIZE = 200;
+      for (let offset = 0; offset < candidates.length; offset += CHUNK_SIZE) {
         if (this.canceledJobs.has(jobId)) {
           this.canceledJobs.delete(jobId);
           return this.getJobById(jobId);
@@ -161,60 +193,43 @@ export class JobManager {
           return this.getJobById(jobId);
         }
 
-        const currentJobState = db.raw
-          .prepare('SELECT status FROM account_generation_jobs WHERE id = ?')
-          .get(jobId) as { status: string } | undefined;
-
+        const currentJobState = checkJobStatusStmt.get(jobId) as { status: string } | undefined;
         if (!currentJobState || currentJobState.status === 'PAUSED' || currentJobState.status === 'CANCELED') {
           return this.getJobById(jobId);
         }
 
-        let success = false;
-        let attempt = candidate.attempt_count;
-        let lastErr: string | null = null;
+        const chunk = candidates.slice(offset, offset + CHUNK_SIZE);
+        db.transaction(() => {
+          for (const candidate of chunk) {
+            let success = false;
+            let attempt = candidate.attempt_count;
+            let lastErr: string | null = null;
 
-        while (!success && attempt < this.MAX_RETRIES) {
-          attempt++;
-          try {
-            if (simulatedFailuresRemaining > 0) {
-              simulatedFailuresRemaining--;
-              throw new Error('Recoverable transient queue preparation error');
-            }
+            while (!success && attempt < this.MAX_RETRIES) {
+              attempt++;
+              try {
+                if (simulatedFailuresRemaining > 0) {
+                  simulatedFailuresRemaining--;
+                  throw new Error('Recoverable transient queue preparation error');
+                }
 
-            // Verify candidate validity and credential vault integrity
-            const validation = GeneratorService.validateUsernameCandidate(candidate.candidate_username);
-            if (!validation.valid) {
-              throw new Error(`Invalid candidate username: ${validation.errors.join('; ')}`);
-            }
+                const validation = GeneratorService.validateUsernameCandidate(
+                  candidate.candidate_username
+                );
+                if (!validation.valid) {
+                  throw new Error(`Invalid candidate username: ${validation.errors.join('; ')}`);
+                }
 
-            if (candidate.credential_id) {
-              const meta = CredentialVault.getPublicMetadata(candidate.credential_id);
-              if (!meta) {
-                throw new Error('Missing encrypted credential metadata in vault');
-              }
-            }
+                if (candidate.credential_id) {
+                  const meta = checkCredMetaStmt.get(candidate.credential_id);
+                  if (!meta) {
+                    throw new Error('Missing encrypted credential metadata in vault');
+                  }
+                }
 
-            const now = new Date().toISOString();
-            db.transaction(() => {
-              db.raw
-                .prepare(
-                  `UPDATE generated_account_data
-                   SET registration_state = 'VERIFICATION_REQUIRED',
-                       attempt_count = ?,
-                       last_error = NULL,
-                       updated_at = ?
-                   WHERE id = ?`
-                )
-                .run(attempt, now, candidate.id);
-
-              db.raw
-                .prepare(
-                  `INSERT INTO registration_events (
-                    id, candidate_id, account_id, job_id, event_type,
-                    status_before, status_after, roblox_user_id, roblox_username, notes, performed_by_id, created_at
-                  ) VALUES (?, ?, NULL, ?, 'PREPARED_FOR_HUMAN_SUPERVISION', ?, 'VERIFICATION_REQUIRED', NULL, ?, ?, NULL, ?)`
-                )
-                .run(
+                const now = new Date().toISOString();
+                updateCandidatePreparedStmt.run(attempt, now, candidate.id);
+                insertPrepEventStmt.run(
                   crypto.randomUUID(),
                   candidate.id,
                   jobId,
@@ -223,38 +238,37 @@ export class JobManager {
                   'Candidate validated and queued for human-supervised registration on Roblox.com',
                   now
                 );
-            });
 
-            success = true;
-          } catch (err) {
-            lastErr = err instanceof Error ? err.message : String(err);
-            db.raw
-              .prepare(
-                `UPDATE generated_account_data
-                 SET attempt_count = ?, last_error = ?, updated_at = ?
-                 WHERE id = ?`
-              )
-              .run(attempt, lastErr, new Date().toISOString(), candidate.id);
+                success = true;
+              } catch (err) {
+                lastErr = err instanceof Error ? err.message : String(err);
+                updateCandidateAttemptStmt.run(
+                  attempt,
+                  lastErr,
+                  new Date().toISOString(),
+                  candidate.id
+                );
 
-            // If non-recoverable validation error, break immediately
-            if (lastErr.startsWith('Invalid candidate username:')) {
-              break;
+                if (lastErr.startsWith('Invalid candidate username:')) {
+                  break;
+                }
+              }
+            }
+
+            if (!success) {
+              markCandidateFailedStmt.run(
+                lastErr ?? 'Preparation failed after maximum retries',
+                new Date().toISOString(),
+                candidate.id
+              );
             }
           }
-        }
-
-        if (!success) {
-          const now = new Date().toISOString();
-          db.raw
-            .prepare(
-              `UPDATE generated_account_data
-               SET registration_state = 'FAILED', last_error = ?, updated_at = ?
-               WHERE id = ?`
-            )
-            .run(lastErr ?? 'Preparation failed after maximum retries', now, candidate.id);
-        }
+        });
 
         this.recalculateJobCounters(jobId);
+        if (offset + CHUNK_SIZE < candidates.length) {
+          await new Promise<void>((r) => setImmediate(r));
+        }
       }
 
       this.recalculateJobCounters(jobId, true);

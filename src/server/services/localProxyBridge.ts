@@ -595,7 +595,7 @@ export class LocalProxyBridge {
           if (!result.is407) {
             this.rotateDeadStickySession(attempt, attemptAuthHeader);
           }
-          await new Promise((r) => setTimeout(r, 250));
+          await new Promise((r) => setTimeout(r, 150 + Math.floor(Math.random() * 200)));
           continue;
         }
 
@@ -635,7 +635,7 @@ export class LocalProxyBridge {
           upstream.destroy();
           resolve({ kind: 'HTTP_ERROR', retryable: true, is407: false, rawResponse: Buffer.alloc(0) });
         }
-      }, 20000);
+      }, 10000);
 
       const cleanupBeforePipe = () => {
         clearTimeout(timer);

@@ -20,6 +20,7 @@ import {
 import {
   applyWin32WindowRect,
   patchFirefoxXulstoreRect,
+  win32HelperDaemon,
   WindowRect,
 } from './windowTiling.js';
 
@@ -144,9 +145,29 @@ export function openFirefoxNormally(params: {
   };
 }
 
+function execTaskkillAsync(args: string[]): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    execFile('taskkill.exe', args, { windowsHide: true, timeout: 4000 }, (err) => {
+      resolve(!err);
+    });
+  });
+}
+
+async function waitForProfileUnlock(profileDir: string, timeoutMs: number, intervalMs = 200): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isFirefoxProfileLocked(profileDir)) {
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return !isFirefoxProfileLocked(profileDir);
+}
+
 /**
  * Menutup instance Firefox milik profil/worker tertentu secara aman (WM_CLOSE dulu baru /F jika perlu)
  * dan menunggu sampai OS melepas file lock `parent.lock` agar jendela berikutnya bisa dibuka bersih.
+ * Memprioritaskan native `taskkill.exe` via PID agar tidak memicu WMI / powershell.exe berulang saat 50+ worker.
  */
 export async function closeFirefoxManualInstance(params: {
   profileDir: string;
@@ -164,95 +185,36 @@ export async function closeFirefoxManualInstance(params: {
 
   if (process.platform === 'win32') {
     const matchToken = isWorkerCopy ? path.basename(params.profileDir) : params.profileDir;
-    const psGraceful = `
-$target = $env:RAGE_CLOSE_PROF
-$rootPid = 0
-if ($env:RAGE_CLOSE_PID) { [int]::TryParse($env:RAGE_CLOSE_PID, [ref]$rootPid) | Out-Null }
-$pids = @()
-if ($target) {
-  $procs = Get-CimInstance Win32_Process -Filter "Name='firefox.exe'" -EA SilentlyContinue | Where-Object {
-    $_.CommandLine -and $_.CommandLine -notmatch '-contentproc' -and $_.CommandLine.ToLower().Contains($target.ToLower())
-  }
-  foreach ($p in $procs) { $pids += [int]$p.ProcessId }
-}
-if ($pids.Count -eq 0 -and $rootPid -gt 0) { $pids += $rootPid }
-foreach ($id in ($pids | Select-Object -Unique)) {
-  $proc = Get-Process -Id $id -EA SilentlyContinue
-  if ($proc -and $proc.MainWindowHandle -ne 0) {
-    $proc.CloseMainWindow() | Out-Null
-  } else {
-    Start-Process -FilePath taskkill.exe -ArgumentList @('/PID', "$id") -WindowStyle Hidden -EA SilentlyContinue | Out-Null
-  }
-}
-`;
-    await new Promise<void>((resolve) => {
-      execFile(
-        'powershell.exe',
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psGraceful],
-        {
-          env: {
-            ...process.env,
-            RAGE_CLOSE_PROF: matchToken,
-            RAGE_CLOSE_PID: params.spawnedPid ? String(params.spawnedPid) : '',
-          },
-          windowsHide: true,
-        },
-        () => resolve()
-      );
-    });
+    const rootPid = params.spawnedPid && params.spawnedPid > 0 ? params.spawnedPid : null;
 
-    // Tunggu sampai parent.lock dilepas oleh Firefox (maks 4 detik)
-    const lockDeadline = Date.now() + 4000;
-    while (Date.now() < lockDeadline) {
-      if (!isFirefoxProfileLocked(params.profileDir)) {
-        // Beri jeda singkat agar Windows melepaskan handle prefs.js & SQLite sepenuhnya sebelum disalin ulang
-        await new Promise((r) => setTimeout(r, 250));
+    // 1. Jalur cepat native tanpa PowerShell/WMI bila PID proses Firefox diketahui
+    if (rootPid) {
+      await execTaskkillAsync(['/PID', String(rootPid)]);
+      if (await waitForProfileUnlock(params.profileDir, 2800, 180)) {
+        await new Promise((r) => setTimeout(r, 150));
         return true;
       }
-      await new Promise((r) => setTimeout(r, 250));
-    }
-
-    // Fallback paksa hanya untuk proses profil worker / pid yang kita luncurkan
-    const psForce = `
-$target = $env:RAGE_CLOSE_PROF
-$rootPid = 0
-if ($env:RAGE_CLOSE_PID) { [int]::TryParse($env:RAGE_CLOSE_PID, [ref]$rootPid) | Out-Null }
-$pids = @()
-if ($target) {
-  $procs = Get-CimInstance Win32_Process -Filter "Name='firefox.exe'" -EA SilentlyContinue | Where-Object {
-    $_.CommandLine -and $_.CommandLine.ToLower().Contains($target.ToLower())
-  }
-  foreach ($p in $procs) { $pids += [int]$p.ProcessId }
-}
-if ($pids.Count -eq 0 -and $rootPid -gt 0) { $pids += $rootPid }
-foreach ($id in ($pids | Select-Object -Unique)) {
-  Start-Process -FilePath taskkill.exe -ArgumentList @('/T', '/F', '/PID', "$id") -WindowStyle Hidden -EA SilentlyContinue | Out-Null
-}
-`;
-    await new Promise<void>((resolve) => {
-      execFile(
-        'powershell.exe',
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psForce],
-        {
-          env: {
-            ...process.env,
-            RAGE_CLOSE_PROF: matchToken,
-            RAGE_CLOSE_PID: params.spawnedPid ? String(params.spawnedPid) : '',
-          },
-          windowsHide: true,
-        },
-        () => resolve()
-      );
-    });
-
-    const forceDeadline = Date.now() + 2000;
-    while (Date.now() < forceDeadline) {
-      if (!isFirefoxProfileLocked(params.profileDir)) {
+      await execTaskkillAsync(['/T', '/F', '/PID', String(rootPid)]);
+      if (await waitForProfileUnlock(params.profileDir, 1200, 180)) {
         return true;
       }
-      await new Promise((r) => setTimeout(r, 200));
     }
-    return !isFirefoxProfileLocked(params.profileDir);
+
+    // 2. Fallback melalui 1 daemon PowerShell persisten jika PID launcher sempat beralih
+    await win32HelperDaemon.send(
+      { cmd: 'close_by_token', token: matchToken, rootPid, force: false },
+      3500
+    );
+    if (await waitForProfileUnlock(params.profileDir, 2400, 200)) {
+      await new Promise((r) => setTimeout(r, 150));
+      return true;
+    }
+
+    await win32HelperDaemon.send(
+      { cmd: 'close_by_token', token: matchToken, rootPid, force: true },
+      3500
+    );
+    return waitForProfileUnlock(params.profileDir, 1800, 200);
   }
 
   if (params.spawnedPid) {
@@ -792,12 +754,89 @@ function openSqliteCopyReadonly<T>(
   }
 }
 
+export async function getSqliteFileSignatureAsync(sqliteFilePath: string): Promise<string> {
+  const statSig = async (target: string): Promise<string> => {
+    try {
+      const st = await fs.promises.stat(target, { bigint: true });
+      return `${st.mtimeNs}:${st.size}`;
+    } catch {
+      return '0:0';
+    }
+  };
+  const [mainSig, walSig] = await Promise.all([
+    statSig(sqliteFilePath),
+    statSig(`${sqliteFilePath}-wal`),
+  ]);
+  return `${mainSig}|${walSig}`;
+}
+
+async function openSqliteCopyReadonlyAsync<T>(
+  sqliteFilePath: string,
+  fn: (db: DatabaseSync) => T,
+  fallback: T
+): Promise<T> {
+  const baseName = path.basename(sqliteFilePath);
+  let tmpDir: string | null = null;
+  try {
+    await fs.promises.access(sqliteFilePath);
+    tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rage-ffro-'));
+    const targetDir = tmpDir;
+    await Promise.all(
+      ['', '-wal', '-shm'].map(async (suffix) => {
+        try {
+          await fs.promises.copyFile(sqliteFilePath + suffix, path.join(targetDir, baseName + suffix));
+        } catch {
+          // ignore absent or transient sidecars
+        }
+      })
+    );
+    const dbCopy = new DatabaseSync(path.join(tmpDir, baseName));
+    try {
+      return fn(dbCopy);
+    } finally {
+      dbCopy.close();
+    }
+  } catch {
+    return fallback;
+  } finally {
+    if (tmpDir) {
+      await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+}
+
 /**
  * Membaca (read-only, lewat salinan sementara) apakah profil Firefox telah mengunjungi
  * `roblox.com/home` sejak `sinceMs` (epoch ms).
  */
 export function hasRecentRobloxHomeVisit(profileDir: string, sinceMs: number): boolean {
   return openSqliteCopyReadonly(
+    path.join(profileDir, 'places.sqlite'),
+    (dbCopy) => {
+      const sinceMicros = Math.max(0, (sinceMs - 5000) * 1000);
+      const row = dbCopy
+        .prepare(
+          `SELECT COUNT(*) as cnt
+           FROM moz_historyvisits v
+           JOIN moz_places p ON v.place_id = p.id
+           WHERE (p.url LIKE 'https://www.roblox.com/home%' OR p.url LIKE 'https://web.roblox.com/home%')
+             AND v.visit_date >= ?`
+        )
+        .get(sinceMicros) as { cnt?: number } | undefined;
+      return Number(row?.cnt ?? 0) > 0;
+    },
+    false
+  );
+}
+
+/**
+ * Versi async non-blocking dari `hasRecentRobloxHomeVisit` untuk multi-worker skala besar.
+ */
+export async function hasRecentRobloxHomeVisitAsync(
+  profileDir: string,
+  sinceMs: number
+): Promise<boolean> {
+  return openSqliteCopyReadonlyAsync(
     path.join(profileDir, 'places.sqlite'),
     (dbCopy) => {
       const sinceMicros = Math.max(0, (sinceMs - 5000) * 1000);
@@ -835,6 +874,56 @@ export function readRoblosecurityFromProfile(profileDir: string): string | null 
     },
     null
   );
+}
+
+/**
+ * Membaca `.ROBLOSECURITY` secara async HANYA bila fingerprint mtime/ukuran `cookies.sqlite` (+ `-wal`) berubah
+ * sejak polling sebelumnya, menghindari ratusan copyFileSync & mkdtempSync/detik saat 30-50+ worker aktif.
+ */
+export async function readRoblosecurityIfChangedAsync(
+  profileDir: string,
+  prevFingerprint: string | null,
+  forceCheck = false
+): Promise<{ changed: boolean; fingerprint: string; cookie: string | null }> {
+  const cookiesPath = path.join(profileDir, 'cookies.sqlite');
+  const fingerprint = await getSqliteFileSignatureAsync(cookiesPath);
+
+  if (fingerprint.startsWith('0:0|')) {
+    return { changed: false, fingerprint, cookie: null };
+  }
+
+  if (!forceCheck && prevFingerprint !== null && fingerprint === prevFingerprint) {
+    return { changed: false, fingerprint, cookie: null };
+  }
+
+  const cookie = await openSqliteCopyReadonlyAsync(
+    cookiesPath,
+    (dbCopy) => {
+      const row = dbCopy
+        .prepare(
+          `SELECT value FROM moz_cookies
+           WHERE name = '.ROBLOSECURITY' AND host LIKE '%roblox.com'
+           ORDER BY lastAccessed DESC LIMIT 1`
+        )
+        .get() as { value?: string } | undefined;
+      return row?.value && row.value.length > 20 ? row.value : null;
+    },
+    null
+  );
+
+  return { changed: true, fingerprint, cookie };
+}
+
+/**
+ * Versi async bertahap dari pembersihan jejak Roblox/Arkose/PX di profil worker dengan yield event loop
+ * di antara langkah SQLite agar puluhan worker tidak memacetkan HTTP server lokal & proxy bridge.
+ */
+export async function cleanFirefoxWorkerRobloxTracesAsync(profileDir: string): Promise<void> {
+  clearRobloxAuthCookiesInSqlite(profileDir);
+  await new Promise<void>((r) => setImmediate(r));
+  clearRobloxAndCaptchaStorage(profileDir);
+  await new Promise<void>((r) => setImmediate(r));
+  clearRobloxPlacesHistoryInSqlite(profileDir);
 }
 
 export interface FirefoxProfileStats {

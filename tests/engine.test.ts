@@ -23,6 +23,8 @@ import {
   createOrSyncMasterFirefoxProfile,
   getMasterFirefoxProfileStatus,
   hasRecentRobloxHomeVisit,
+  hasRecentRobloxHomeVisitAsync,
+  readRoblosecurityIfChangedAsync,
   setWorkerLoopbackCookieInSqlite,
 } from '../src/server/services/firefoxManualCapture.js';
 import { isBlockedByDataSaver, LocalProxyBridge } from '../src/server/services/localProxyBridge.js';
@@ -1935,6 +1937,89 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         .get('/api/v1/accounts/ids')
         .set('Authorization', `Bearer ${adminToken}`);
       expect(afterTakeIds.body.data.total).toBe(1);
+    });
+
+    it('skips redundant SQLite copies via mtime fingerprinting, wakes immediately on home-redirect signal, and chunk-processes large jobs cleanly', async () => {
+      const tmpProf = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-scale-opt-'));
+      try {
+        const cookiesPath = path.join(tmpProf, 'cookies.sqlite');
+        const cdb = new DatabaseSync(cookiesPath);
+        cdb.exec(
+          `CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, name TEXT, value TEXT, host TEXT, lastAccessed INTEGER)`
+        );
+        cdb.close();
+
+        const read1 = await readRoblosecurityIfChangedAsync(tmpProf, null, false);
+        expect(read1.changed).toBe(true);
+        expect(read1.cookie).toBeNull();
+
+        // Identical mtime+size -> skips mkdtemp/copy/sqlite completely
+        const read2 = await readRoblosecurityIfChangedAsync(tmpProf, read1.fingerprint, false);
+        expect(read2.changed).toBe(false);
+        expect(read2.cookie).toBeNull();
+
+        // Force check overrides skip
+        const readForce = await readRoblosecurityIfChangedAsync(tmpProf, read1.fingerprint, true);
+        expect(readForce.changed).toBe(true);
+
+        // Wait briefly & write new cookie -> mtime/size changes -> immediate capture
+        await new Promise((r) => setTimeout(r, 25));
+        const cdb2 = new DatabaseSync(cookiesPath);
+        cdb2
+          .prepare(
+            `INSERT INTO moz_cookies (name, value, host, lastAccessed) VALUES (?, ?, ?, ?)`
+          )
+          .run('.ROBLOSECURITY', '_|WARNING:-DO-NOT-SHARE-THIS.--scaled-cookie-xyz', '.roblox.com', Date.now() * 1000);
+        cdb2.close();
+
+        const read3 = await readRoblosecurityIfChangedAsync(tmpProf, read2.fingerprint, false);
+        expect(read3.changed).toBe(true);
+        expect(read3.cookie).toBe('_|WARNING:-DO-NOT-SHARE-THIS.--scaled-cookie-xyz');
+
+        const placesPath = path.join(tmpProf, 'places.sqlite');
+        const pdb = new DatabaseSync(placesPath);
+        pdb.exec(`CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url TEXT)`);
+        pdb.exec(`CREATE TABLE moz_historyvisits (id INTEGER PRIMARY KEY, place_id INTEGER, visit_date INTEGER)`);
+        pdb.prepare(`INSERT INTO moz_places (id, url) VALUES (1, 'https://www.roblox.com/home')`).run();
+        pdb
+          .prepare(`INSERT INTO moz_historyvisits (id, place_id, visit_date) VALUES (1, 1, ?)`)
+          .run(Date.now() * 1000);
+        pdb.close();
+
+        const visitedAsync = await hasRecentRobloxHomeVisitAsync(tmpProf, Date.now() - 1000);
+        expect(visitedAsync).toBe(true);
+      } finally {
+        fs.rmSync(tmpProf, { recursive: true, force: true });
+      }
+
+      // Reactive event wakeup on manual-home-signal
+      const waitStart = Date.now();
+      const wakePromise = BrowserAssistService.waitForHomeRedirectSignal(9, 2500, waitStart);
+      setTimeout(() => BrowserAssistService.notifyManualHomeRedirect(9), 25);
+      const woke = await wakePromise;
+      expect(woke).toBe(true);
+      expect(Date.now() - waitStart).toBeLessThan(1000);
+
+      const noWake = await BrowserAssistService.waitForHomeRedirectSignal(10, 40, Date.now());
+      expect(noWake).toBe(false);
+
+      // Chunked JobManager.processJob on 600 candidates
+      const bulkJob = JobManager.createJob({
+        name: 'Scale-Chunk-600-Test',
+        generationConfig: {
+          quantity: 600,
+          prefix: 'sc',
+          length: 12,
+          passwordPrefix: 'PassScale',
+          passwordLength: 16,
+          includeSymbols: true,
+        },
+        autoStart: false,
+      });
+      const processed = await JobManager.processJob(bulkJob.id);
+      expect(processed).not.toBeNull();
+      expect(processed!.totalCount).toBe(600);
+      expect(processed!.verificationRequiredCount).toBe(600);
     });
   });
 });

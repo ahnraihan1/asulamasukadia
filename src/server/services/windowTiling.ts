@@ -1,6 +1,255 @@
-import { execFile } from 'node:child_process';
+import { ChildProcessByStdio, execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { Readable, Writable } from 'node:stream';
+
+export interface Win32HelperRequest {
+  cmd: 'tile_once' | 'close_by_token';
+  procName?: string;
+  token?: string;
+  rootPid?: number | null;
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  force?: boolean;
+}
+
+const PERSISTENT_WIN32_PS_SCRIPT = `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class RageWinTile {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+}
+"@
+try { [RageWinTile]::SetProcessDPIAware() | Out-Null } catch {}
+
+while (($line = [Console]::In.ReadLine()) -ne $null) {
+  if ([string]::IsNullOrWhiteSpace($line)) { continue }
+  $reqId = ''
+  try {
+    $req = $line | ConvertFrom-Json
+    $reqId = [string]$req.id
+    if ($req.cmd -eq 'tile_once') {
+      $procName = [string]$req.procName
+      $token = [string]$req.token
+      $rootPid = 0
+      if ($req.rootPid) { [int]::TryParse([string]$req.rootPid, [ref]$rootPid) | Out-Null }
+      $x = [int]$req.x
+      $y = [int]$req.y
+      $w = [int]$req.w
+      $h = [int]$req.h
+
+      $handles = New-Object System.Collections.Generic.List[IntPtr]
+      if ($rootPid -gt 0) {
+        $p = Get-Process -Id $rootPid -EA SilentlyContinue
+        if ($p -and $p.MainWindowHandle -ne 0 -and [RageWinTile]::IsWindowVisible($p.MainWindowHandle)) {
+          $handles.Add($p.MainWindowHandle)
+        }
+      }
+      if ($handles.Count -eq 0 -and $token) {
+        $procs = Get-CimInstance Win32_Process -Filter "Name='$procName'" -EA SilentlyContinue
+        $matched = $procs | Where-Object {
+          $_.CommandLine -and $_.CommandLine -notmatch '-contentproc' -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine.ToLower().Contains($token.ToLower())
+        }
+        foreach ($m in $matched) {
+          $p = Get-Process -Id ([int]$m.ProcessId) -EA SilentlyContinue
+          if ($p -and $p.MainWindowHandle -ne 0 -and [RageWinTile]::IsWindowVisible($p.MainWindowHandle)) {
+            $handles.Add($p.MainWindowHandle)
+          }
+        }
+      }
+      $moved = $false
+      if ($handles.Count -gt 0) {
+        foreach ($hwnd in ($handles | Select-Object -Unique)) {
+          [RageWinTile]::ShowWindow($hwnd, 9) | Out-Null
+          [RageWinTile]::SetWindowPos($hwnd, [IntPtr]::Zero, $x, $y, $w, $h, 0x0014) | Out-Null
+        }
+        $moved = $true
+      }
+      Write-Output (@{ id = $reqId; ok = $true; moved = $moved } | ConvertTo-Json -Compress)
+    } elseif ($req.cmd -eq 'close_by_token') {
+      $token = [string]$req.token
+      $rootPid = 0
+      if ($req.rootPid) { [int]::TryParse([string]$req.rootPid, [ref]$rootPid) | Out-Null }
+      $force = [bool]$req.force
+      $pids = New-Object System.Collections.Generic.List[int]
+      if ($token) {
+        $procs = Get-CimInstance Win32_Process -Filter "Name='firefox.exe'" -EA SilentlyContinue | Where-Object {
+          if ($force) {
+            $_.CommandLine -and $_.CommandLine.ToLower().Contains($token.ToLower())
+          } else {
+            $_.CommandLine -and $_.CommandLine -notmatch '-contentproc' -and $_.CommandLine.ToLower().Contains($token.ToLower())
+          }
+        }
+        foreach ($p in $procs) { $pids.Add([int]$p.ProcessId) }
+      }
+      if ($pids.Count -eq 0 -and $rootPid -gt 0) { $pids.Add($rootPid) }
+      $closedCount = 0
+      foreach ($id in ($pids | Select-Object -Unique)) {
+        if ($force) {
+          Start-Process -FilePath taskkill.exe -ArgumentList @('/T', '/F', '/PID', "$id") -WindowStyle Hidden -EA SilentlyContinue | Out-Null
+          $closedCount++
+        } else {
+          $proc = Get-Process -Id $id -EA SilentlyContinue
+          if ($proc -and $proc.MainWindowHandle -ne 0) {
+            $proc.CloseMainWindow() | Out-Null
+          } else {
+            Start-Process -FilePath taskkill.exe -ArgumentList @('/PID', "$id") -WindowStyle Hidden -EA SilentlyContinue | Out-Null
+          }
+          $closedCount++
+        }
+      }
+      Write-Output (@{ id = $reqId; ok = $true; closedCount = $closedCount } | ConvertTo-Json -Compress)
+    } else {
+      Write-Output (@{ id = $reqId; ok = $false } | ConvertTo-Json -Compress)
+    }
+  } catch {
+    if ($reqId) {
+      Write-Output (@{ id = $reqId; ok = $false } | ConvertTo-Json -Compress)
+    }
+  }
+}
+`;
+
+class PersistentWin32Helper {
+  private proc: ChildProcessByStdio<Writable, Readable, null> | null = null;
+  private lineBuffer = '';
+  private seq = 0;
+  private idleTimer: NodeJS.Timeout | null = null;
+  private pending = new Map<
+    string,
+    { resolve: (res: Record<string, unknown> | null) => void; timer: NodeJS.Timeout }
+  >();
+  private queue: Promise<void> = Promise.resolve();
+
+  private bumpIdleShutdown(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+    }
+    this.idleTimer = setTimeout(() => {
+      if (this.pending.size === 0 && this.proc) {
+        try {
+          this.proc.stdin.end();
+          this.proc.kill();
+        } catch {
+          // ignore
+        }
+        this.proc = null;
+      }
+    }, 20_000);
+    this.idleTimer.unref();
+  }
+
+  private ensureStarted(): ChildProcessByStdio<Writable, Readable, null> | null {
+    if (process.platform !== 'win32') return null;
+    if (this.proc && !this.proc.killed && this.proc.exitCode === null) {
+      return this.proc;
+    }
+
+    const encodedCommand = Buffer.from(PERSISTENT_WIN32_PS_SCRIPT, 'utf16le').toString('base64');
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encodedCommand],
+      {
+        stdio: ['pipe', 'pipe', 'ignore'],
+        windowsHide: true,
+      }
+    );
+    child.unref();
+    const unrefStream = child.stdin as unknown as { unref?: () => void };
+    if (typeof unrefStream.unref === 'function') unrefStream.unref();
+    const unrefOut = child.stdout as unknown as { unref?: () => void };
+    if (typeof unrefOut.unref === 'function') unrefOut.unref();
+
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      this.lineBuffer += chunk;
+      let idx = this.lineBuffer.indexOf('\n');
+      while (idx !== -1) {
+        const line = this.lineBuffer.slice(0, idx).trim();
+        this.lineBuffer = this.lineBuffer.slice(idx + 1);
+        idx = this.lineBuffer.indexOf('\n');
+        if (!line) continue;
+        try {
+          const parsed = JSON.parse(line) as { id?: string } & Record<string, unknown>;
+          if (parsed.id && this.pending.has(parsed.id)) {
+            const entry = this.pending.get(parsed.id)!;
+            this.pending.delete(parsed.id);
+            clearTimeout(entry.timer);
+            entry.resolve(parsed);
+          }
+        } catch {
+          // ignore malformed non-JSON noise
+        }
+      }
+    });
+
+    const resetProc = () => {
+      if (this.proc === child) {
+        this.proc = null;
+        this.lineBuffer = '';
+      }
+      if (this.idleTimer) {
+        clearTimeout(this.idleTimer);
+        this.idleTimer = null;
+      }
+      for (const [id, entry] of this.pending.entries()) {
+        clearTimeout(entry.timer);
+        entry.resolve(null);
+        this.pending.delete(id);
+      }
+    };
+
+    child.once('exit', resetProc);
+    child.once('error', resetProc);
+    this.proc = child;
+    return child;
+  }
+
+  public send(req: Win32HelperRequest, timeoutMs = 4000): Promise<Record<string, unknown> | null> {
+    if (process.platform !== 'win32') return Promise.resolve(null);
+
+    const run = async (): Promise<Record<string, unknown> | null> => {
+      const child = this.ensureStarted();
+      if (!child || !child.stdin.writable) return null;
+      this.bumpIdleShutdown();
+
+      const id = String(++this.seq);
+      return new Promise<Record<string, unknown> | null>((resolve) => {
+        const timer = setTimeout(() => {
+          if (this.pending.has(id)) {
+            this.pending.delete(id);
+            resolve(null);
+          }
+        }, timeoutMs);
+        timer.unref();
+
+        this.pending.set(id, { resolve, timer });
+        try {
+          child.stdin.write(`${JSON.stringify({ ...req, id })}\n`);
+        } catch {
+          clearTimeout(timer);
+          this.pending.delete(id);
+          resolve(null);
+        }
+      });
+    };
+
+    const next = this.queue.then(run, run);
+    this.queue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+}
+
+export const win32HelperDaemon = new PersistentWin32Helper();
 
 export type WindowSplitMode = 'AUTO' | 'COLUMNS' | 'GRID';
 
@@ -184,6 +433,7 @@ export function patchFirefoxXulstoreRect(profileDir: string, rect: WindowRect): 
 /**
  * Menempatkan dan mengatur ulang ukuran jendela browser milik worker via Win32 API (`SetWindowPos`)
  * tanpa mengganggu fokus jendela worker lain (`SWP_NOACTIVATE`) dan me-restore jika maximized.
+ * Menggunakan 1 proses PowerShell persisten agar tidak mengkompilasi C# / memanggil WMI berulang saat puluhan worker berjalan.
  */
 export async function applyWin32WindowRect(params: {
   processName: 'firefox.exe' | 'chrome.exe' | 'msedge.exe' | 'chromium.exe';
@@ -193,88 +443,50 @@ export async function applyWin32WindowRect(params: {
 }): Promise<boolean> {
   if (process.platform !== 'win32') return false;
 
-  const psScript = `
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public static class RageWinTile {
-  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-}
-"@
-try { [RageWinTile]::SetProcessDPIAware() | Out-Null } catch {}
-$procName = $env:RAGE_TILE_PROC
-$token = $env:RAGE_TILE_TOKEN
-$rootPid = 0
-if ($env:RAGE_TILE_PID) { [int]::TryParse($env:RAGE_TILE_PID, [ref]$rootPid) | Out-Null }
-$x = [int]$env:RAGE_TILE_X
-$y = [int]$env:RAGE_TILE_Y
-$w = [int]$env:RAGE_TILE_W
-$h = [int]$env:RAGE_TILE_H
+  const targetX = Math.round(params.rect.x);
+  const targetY = Math.round(params.rect.y);
+  const targetW = Math.round(params.rect.width);
+  const targetH = Math.round(params.rect.height);
 
-$moved = $false
-$deadline = [DateTime]::UtcNow.AddMilliseconds(8000)
-while ([DateTime]::UtcNow -lt $deadline) {
-  $handles = @()
-  $procs = Get-CimInstance Win32_Process -Filter "Name='$procName'" -EA SilentlyContinue
-  if ($token) {
-    $matched = $procs | Where-Object {
-      $_.CommandLine -and $_.CommandLine -notmatch '-contentproc' -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine.ToLower().Contains($token.ToLower())
-    }
-    foreach ($m in $matched) {
-      $p = Get-Process -Id ([int]$m.ProcessId) -EA SilentlyContinue
-      if ($p -and $p.MainWindowHandle -ne 0 -and [RageWinTile]::IsWindowVisible($p.MainWindowHandle)) {
-        $handles += $p.MainWindowHandle
-      }
-    }
-  }
-  if ($handles.Count -eq 0 -and $rootPid -gt 0) {
-    $p = Get-Process -Id $rootPid -EA SilentlyContinue
-    if ($p -and $p.MainWindowHandle -ne 0 -and [RageWinTile]::IsWindowVisible($p.MainWindowHandle)) {
-      $handles += $p.MainWindowHandle
-    }
-  }
-  if ($handles.Count -gt 0) {
-    foreach ($hwnd in ($handles | Select-Object -Unique)) {
-      [RageWinTile]::ShowWindow($hwnd, 9) | Out-Null
-      [RageWinTile]::SetWindowPos($hwnd, [IntPtr]::Zero, $x, $y, $w, $h, 0x0014) | Out-Null
-    }
-    Start-Sleep -Milliseconds 350
-    foreach ($hwnd in ($handles | Select-Object -Unique)) {
-      [RageWinTile]::ShowWindow($hwnd, 9) | Out-Null
-      [RageWinTile]::SetWindowPos($hwnd, [IntPtr]::Zero, $x, $y, $w, $h, 0x0014) | Out-Null
-    }
-    $moved = $true
-    break
-  }
-  Start-Sleep -Milliseconds 250
-}
-if ($moved) { Write-Output "MOVED" }
-`;
+  // Tunggu sebentar agar OS sempat membuat HWND jendela browser pada koordinat xulstore.json
+  await new Promise((r) => setTimeout(r, 450));
 
-  return new Promise<boolean>((resolve) => {
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+  const deadline = Date.now() + 7000;
+  while (Date.now() < deadline) {
+    const res = await win32HelperDaemon.send(
       {
-        env: {
-          ...process.env,
-          RAGE_TILE_PROC: params.processName,
-          RAGE_TILE_TOKEN: params.matchToken || '',
-          RAGE_TILE_PID: params.spawnedPid ? String(params.spawnedPid) : '',
-          RAGE_TILE_X: String(Math.round(params.rect.x)),
-          RAGE_TILE_Y: String(Math.round(params.rect.y)),
-          RAGE_TILE_W: String(Math.round(params.rect.width)),
-          RAGE_TILE_H: String(Math.round(params.rect.height)),
-        },
-        windowsHide: true,
-        timeout: 11000,
+        cmd: 'tile_once',
+        procName: params.processName,
+        token: params.matchToken || '',
+        rootPid: params.spawnedPid ?? null,
+        x: targetX,
+        y: targetY,
+        w: targetW,
+        h: targetH,
       },
-      (err, stdout) => {
-        resolve(!err && Boolean(stdout && stdout.includes('MOVED')));
-      }
+      3000
     );
-  });
+
+    if (res && res.moved === true) {
+      await new Promise((r) => setTimeout(r, 300));
+      await win32HelperDaemon.send(
+        {
+          cmd: 'tile_once',
+          procName: params.processName,
+          token: params.matchToken || '',
+          rootPid: params.spawnedPid ?? null,
+          x: targetX,
+          y: targetY,
+          w: targetW,
+          h: targetH,
+        },
+        2000
+      );
+      return true;
+    }
+
+    await new Promise((r) => setTimeout(r, 350));
+  }
+
+  return false;
 }
