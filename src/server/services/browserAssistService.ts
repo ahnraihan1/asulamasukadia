@@ -41,6 +41,7 @@ import {
   hasEmbeddedStickySession,
   isBlockedByDataSaver,
   isDataImpulseProxy,
+  isHProxyGatewayHost,
   LocalProxyBridge,
   ProxyBridgeOptions,
   replaceEmbeddedStickySession,
@@ -1233,9 +1234,169 @@ export class BrowserAssistService {
       };
     }
 
+    try {
+      const u = new URL(baseProxy.server);
+      if (isHProxyGatewayHost(u.hostname)) {
+        const baseUser = baseProxy.username || '';
+        const nextUsername = baseUser ? `${baseUser}-session-${token}` : `session-${token}`;
+        return {
+          proxy: {
+            server: baseProxy.server,
+            username: nextUsername,
+            password: baseProxy.password,
+            display: `${baseProxy.display} [${token}] (hproxy-sticky)`,
+          },
+          isDynamicSession: true,
+        };
+      }
+    } catch {
+      // ignore invalid URL
+    }
+
     return {
       proxy: baseProxy,
       isDynamicSession: false,
+    };
+  }
+
+  /**
+   * Mengambil & menghasilkan baris proxy Sticky HTTP langsung dari akun HProxy menggunakan API Key (`hpx_...`).
+   * Otomatis memprioritaskan paket Mobile (`mobile-gb`) atau gateway aktif, lalu fallback ke dedicated proxies.
+   */
+  public static async importHProxyProxies(params: {
+    apiKey: string;
+    country?: string;
+    count?: number;
+    stickyMinutes?: number;
+    fetcher?: typeof fetch;
+  }): Promise<{
+    lines: string[];
+    proxyText: string;
+    productId: string;
+    planName: string;
+    dataGbRemaining: number | null;
+    dataGbTotal: number | null;
+  }> {
+    const cleanKey = params.apiKey.trim();
+    if (!cleanKey || !cleanKey.startsWith('hpx_')) {
+      throw new Error('API Key HProxy harus diawali dengan hpx_');
+    }
+    const doFetch = params.fetcher ?? fetch;
+    const count = Math.max(1, Math.min(50, Number(params.count) || 10));
+    const stickyMinutes = Math.max(1, Math.min(1440, Number(params.stickyMinutes) || 30));
+    const country = params.country?.trim().toUpperCase() || '';
+
+    const plansRes = await doFetch('https://hproxy.com/api/v1/plans', {
+      headers: { 'X-API-Key': cleanKey, Accept: 'application/json' },
+    });
+    if (plansRes.status === 401 || plansRes.status === 403) {
+      throw new Error('API Key HProxy ditolak atau tidak memiliki izin proxies.');
+    }
+    if (!plansRes.ok) {
+      throw new Error(`HProxy API /plans error HTTP ${plansRes.status}`);
+    }
+    const plansJson = (await plansRes.json()) as {
+      plans?: Array<{
+        id: string;
+        name?: string;
+        productId?: string;
+        product?: string;
+        status?: string;
+        dataGbRemaining?: number | null;
+        dataGbTotal?: number | null;
+        generate?: unknown;
+      }>;
+    };
+
+    const activePlans = (plansJson.plans ?? []).filter(
+      (p) => p.status === 'active' && (p.dataGbRemaining === null || (p.dataGbRemaining ?? 0) > 0)
+    );
+    const chosenPlan =
+      activePlans.find((p) => /mobile/i.test(`${p.productId || ''} ${p.product || ''} ${p.name || ''}`)) ||
+      activePlans[0];
+
+    if (chosenPlan) {
+      const genBody: Record<string, unknown> = {
+        protocol: 'http',
+        count,
+        stickyMinutes,
+      };
+      if (country && /^[A-Z]{2,3}$/.test(country)) {
+        genBody.country = country;
+      }
+
+      const genRes = await doFetch(
+        `https://hproxy.com/api/v1/plans/${encodeURIComponent(chosenPlan.id)}/generate`,
+        {
+          method: 'POST',
+          headers: {
+            'X-API-Key': cleanKey,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify(genBody),
+        }
+      );
+
+      if (!genRes.ok) {
+        const errText = await genRes.text().catch(() => '');
+        throw new Error(`Gagal generate baris HProxy (HTTP ${genRes.status}): ${errText.slice(0, 160)}`);
+      }
+
+      const genJson = (await genRes.json()) as { lines?: string[]; productId?: string };
+      const lines = (genJson.lines ?? []).map((l) => l.trim()).filter(Boolean);
+      if (lines.length === 0) {
+        throw new Error('HProxy tidak mengembalikan baris proxy.');
+      }
+      return {
+        lines,
+        proxyText: lines.join('\n'),
+        productId: genJson.productId || chosenPlan.productId || 'mobile-gb',
+        planName: chosenPlan.name || 'HProxy Plan',
+        dataGbRemaining: chosenPlan.dataGbRemaining ?? null,
+        dataGbTotal: chosenPlan.dataGbTotal ?? null,
+      };
+    }
+
+    // Fallback ke dedicated proxies (/api/v1/proxies) bila tidak memiliki gateway plan aktif
+    const proxRes = await doFetch('https://hproxy.com/api/v1/proxies', {
+      headers: { 'X-API-Key': cleanKey, Accept: 'application/json' },
+    });
+    if (!proxRes.ok) {
+      throw new Error('Tidak ada paket HProxy aktif atau kuota habis.');
+    }
+    const proxJson = (await proxRes.json()) as {
+      proxies?: Array<{
+        active?: boolean;
+        ip?: string;
+        portHttp?: number | null;
+        portSocks?: number | null;
+        username?: string | null;
+        password?: string | null;
+        family?: string;
+      }>;
+    };
+    const activeDedicated = (proxJson.proxies ?? []).filter((p) => p.active !== false && p.ip);
+    const lines = activeDedicated
+      .map((p) => {
+        const port = p.portHttp ?? p.portSocks ?? 8080;
+        return p.username
+          ? `${p.ip}:${port}:${p.username}:${p.password ?? ''}`
+          : `${p.ip}:${port}`;
+      })
+      .filter(Boolean);
+
+    if (lines.length === 0) {
+      throw new Error('Tidak ditemukan paket Mobile/Gateway atau proxy dedicated aktif di akun HProxy ini.');
+    }
+
+    return {
+      lines,
+      proxyText: lines.join('\n'),
+      productId: activeDedicated[0]?.family || 'dedicated',
+      planName: 'HProxy Dedicated',
+      dataGbRemaining: null,
+      dataGbTotal: null,
     };
   }
 

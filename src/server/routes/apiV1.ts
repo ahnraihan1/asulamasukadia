@@ -704,6 +704,39 @@ apiV1Router.post(
   })
 );
 
+const hproxyImportSchema = z.object({
+  apiKey: z.string().trim().min(10).max(256),
+  country: z.string().trim().max(10).optional(),
+  count: z.coerce.number().int().min(1).max(50).optional(),
+  stickyMinutes: z.coerce.number().int().min(1).max(1440).optional(),
+  saveConfig: z.boolean().optional(),
+});
+
+apiV1Router.post(
+  '/registration/hproxy-import',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler(async (req, res) => {
+    const parsed = hproxyImportSchema.parse(req.body ?? {});
+    const imported = await BrowserAssistService.importHProxyProxies({
+      apiKey: parsed.apiKey,
+      country: parsed.country,
+      count: parsed.count,
+      stickyMinutes: parsed.stickyMinutes,
+    });
+    if (parsed.saveConfig !== false) {
+      BrowserAssistService.saveProxyConfig({
+        useProxy: true,
+        proxyText: imported.proxyText,
+      });
+    }
+    res.json({
+      success: true,
+      data: imported,
+    });
+  })
+);
+
 apiV1Router.post(
   '/registration/batch-start',
   requireAuth,

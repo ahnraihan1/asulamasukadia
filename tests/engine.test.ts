@@ -2020,6 +2020,110 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(processed).not.toBeNull();
       expect(processed!.totalCount).toBe(600);
       expect(processed!.verificationRequiredCount).toBe(600);
+
+      // HProxy gateway allocation: preserves/rotates -session- & upgrades bare HProxy lines to sticky
+      const hpSticky = BrowserAssistService.parseProxyString(
+        'mobile-gb.hproxy.com:8080:demoUser-country-th-session-init99:demoPass'
+      )!;
+      expect(hpSticky.server).toBe('http://mobile-gb.hproxy.com:8080');
+      const hpAlloc = BrowserAssistService.allocateUniqueStickyProxy(hpSticky, 1, 1);
+      expect(hpAlloc.isDynamicSession).toBe(true);
+      expect(hpAlloc.proxy.username).toMatch(/^demoUser-country-th-session-rg1a1[0-9a-f]+$/);
+
+      const hpBare = BrowserAssistService.parseProxyString(
+        'mobile-gb.hproxy.com:8080:demoBareUser:demoPass'
+      )!;
+      const hpBareAlloc = BrowserAssistService.allocateUniqueStickyProxy(hpBare, 1, 2);
+      expect(hpBareAlloc.isDynamicSession).toBe(true);
+      expect(hpBareAlloc.proxy.username).toMatch(/^demoBareUser-session-rg2a1[0-9a-f]+$/);
+
+      // HProxy import via API client wrapper (mocked fetch, no external call in tests)
+      const mockFetcher: typeof fetch = async (input) => {
+        const u = String(input);
+        if (u.endsWith('/plans')) {
+          return new Response(
+            JSON.stringify({
+              plans: [
+                {
+                  id: 'plan_mob_1',
+                  name: 'Mobile Proxies',
+                  productId: 'mobile-gb',
+                  status: 'active',
+                  dataGbRemaining: 10,
+                  dataGbTotal: 10,
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            productId: 'mobile-gb',
+            lines: [
+              'mobile-gb.hproxy.com:8080:demoUser-session-aaaa1111:demoPass',
+              'mobile-gb.hproxy.com:8080:demoUser-session-bbbb2222:demoPass',
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      };
+
+      const importedHp = await BrowserAssistService.importHProxyProxies({
+        apiKey: 'hpx_demo_unit_test_key_00000000',
+        country: 'TH',
+        count: 2,
+        fetcher: mockFetcher,
+      });
+      expect(importedHp.lines).toHaveLength(2);
+      expect(importedHp.dataGbRemaining).toBe(10);
+      expect(importedHp.productId).toBe('mobile-gb');
+
+      // LocalProxyBridge auto-rotates HProxy 568 Session error to a fresh -session- ID
+      const hpObservedAuths: string[] = [];
+      let hpUpstreamHits = 0;
+      const hpMockUpstream = net.createServer((sock) => {
+        let buf = '';
+        sock.on('data', (chunk) => {
+          buf += chunk.toString('latin1');
+          if (!buf.includes('\r\n\r\n')) return;
+          const m = buf.match(/Proxy-Authorization:\s*Basic\s+([A-Za-z0-9+/=]+)/i);
+          const decoded = m ? Buffer.from(m[1], 'base64').toString('utf8') : '';
+          hpObservedAuths.push(decoded);
+          hpUpstreamHits++;
+          if (hpUpstreamHits === 1) {
+            sock.end('HTTP/1.1 568 Session error\r\nContent-Length: 0\r\n\r\n');
+            return;
+          }
+          sock.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK');
+        });
+      });
+      await new Promise<void>((resolve) => hpMockUpstream.listen(0, '127.0.0.1', resolve));
+      const hpPort = (hpMockUpstream.address() as net.AddressInfo).port;
+      const hpBridge = await LocalProxyBridge.start({
+        server: `http://127.0.0.1:${hpPort}`,
+        username: 'demoHproxy-country-th-session-old001',
+        password: 'demoPass',
+      });
+      try {
+        const respHp = await new Promise<string>((resolve, reject) => {
+          const client = net.connect(hpBridge.port, '127.0.0.1', () => {
+            client.write('GET http://www.roblox.com/ HTTP/1.1\r\nHost: www.roblox.com\r\n\r\n');
+          });
+          let out = '';
+          client.on('data', (d) => (out += d.toString('latin1')));
+          client.on('end', () => resolve(out));
+          client.on('error', reject);
+        });
+        expect(respHp).toContain('200 OK');
+        expect(hpObservedAuths.length).toBe(2);
+        expect(hpObservedAuths[0]).toBe('demoHproxy-country-th-session-old001:demoPass');
+        expect(hpObservedAuths[1]).toMatch(/^demoHproxy-country-th-session-.*:demoPass$/);
+        expect(hpObservedAuths[1]).not.toBe(hpObservedAuths[0]);
+      } finally {
+        hpBridge.close();
+        await new Promise<void>((resolve) => hpMockUpstream.close(() => resolve()));
+      }
     });
   });
 });

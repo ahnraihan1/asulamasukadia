@@ -558,13 +558,52 @@ export function App() {
     }
   };
 
-  const handleExpandStickyPorts = () => {
+  const tryImportHProxyFromText = async (rawLine: string): Promise<string | null> => {
+    const tokens = rawLine.trim().split(/\s+/);
+    const key = tokens[0] || '';
+    if (!key.startsWith('hpx_')) return null;
+    const country = tokens[1] && /^[a-z]{2,3}$/i.test(tokens[1]) ? tokens[1].toUpperCase() : undefined;
+    const res = await api.request<{
+      lines: string[];
+      proxyText: string;
+      planName: string;
+      dataGbRemaining: number | null;
+    }>('/registration/hproxy-import', {
+      method: 'POST',
+      body: JSON.stringify({
+        apiKey: key,
+        country,
+        count: 20,
+        stickyMinutes: 30,
+        saveConfig: true,
+      }),
+    });
+    setUseProxy(true);
+    setProxyText(res.data.proxyText);
+    const gbText =
+      res.data.dataGbRemaining !== null ? ` (Sisa kuota: ${res.data.dataGbRemaining} GB)` : '';
+    showToast(
+      'success',
+      `Berhasil import ${res.data.lines.length} proxy sticky dari ${res.data.planName}${gbText}!`
+    );
+    return res.data.proxyText;
+  };
+
+  const handleExpandStickyPorts = async () => {
     const firstLine = proxyText
       .split(/\r?\n/)
       .map((l) => l.trim())
       .find(Boolean);
     if (!firstLine) {
-      showToast('error', 'Tempel 1 baris proxy atau perintah curl -x terlebih dahulu.');
+      showToast('error', 'Tempel 1 baris proxy, API Key hpx_..., atau perintah curl -x terlebih dahulu.');
+      return;
+    }
+    if (firstLine.startsWith('hpx_')) {
+      try {
+        await tryImportHProxyFromText(firstLine);
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal import dari HProxy API');
+      }
       return;
     }
     const curlM = firstLine.match(/^curl\b.*?(?:-x|--proxy)\s+(?:["']([^"']+)["']|(\S+))/i);
@@ -577,10 +616,31 @@ export function App() {
       const protoM = clean.match(/^([a-z0-9]+:\/\/)(.+)$/i);
       clean = protoM ? `${protoM[1]}${userAuth}@${protoM[2]}` : `http://${userAuth}@${clean}`;
     }
-    const m = clean.match(/^(.*?:)(\d{2,5})$/);
+    if (/([_-](?:session|sessid|sess|sid)[_-])([A-Za-z0-9]+)/i.test(clean)) {
+      const seed = Math.random().toString(36).slice(2, 6);
+      const lines = Array.from({ length: 20 }, (_, i) =>
+        clean.replace(
+          /([_-](?:session|sessid|sess|sid)[_-])([A-Za-z0-9]+)/i,
+          `$1${seed}p${String(i + 1).padStart(2, '0')}`
+        )
+      );
+      const nextText = lines.join('\n');
+      setProxyText(nextText);
+      void api
+        .request('/registration/proxy-config', {
+          method: 'POST',
+          body: JSON.stringify({ useProxy: true, proxyText: nextText }),
+        })
+        .catch(() => {});
+      showToast('success', 'Berhasil ekspansi 20 sesi sticky unik & disimpan!');
+      return;
+    }
+    const colonCount = clean.split(':').length - 1;
+    const isFourPartHostPortUserPass = !clean.includes('@') && !clean.includes('//') && colonCount === 3;
+    const m = !isFourPartHostPortUserPass ? clean.match(/^(.*?:)(\d{2,5})$/) : null;
     if (!m) {
       setProxyText(clean);
-      showToast('success', 'Perintah curl -x dibersihkan menjadi URL proxy.');
+      showToast('success', 'Format proxy dibersihkan.');
       return;
     }
     const basePort = Number(m[2]);
@@ -601,6 +661,14 @@ export function App() {
 
   const handleSaveProxyConfig = async () => {
     try {
+      const firstLine = proxyText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find(Boolean);
+      if (firstLine && firstLine.startsWith('hpx_')) {
+        await tryImportHProxyFromText(firstLine);
+        return;
+      }
       await api.request('/registration/proxy-config', {
         method: 'POST',
         body: JSON.stringify({ useProxy, proxyText }),
@@ -615,7 +683,17 @@ export function App() {
     e.preventDefault();
     setGenLoading(true);
     try {
-      const proxyList = proxyText
+      let effectiveProxyText = proxyText;
+      const firstProxyLine = effectiveProxyText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean);
+      if (useProxy && firstProxyLine && firstProxyLine.startsWith('hpx_')) {
+        const imported = await tryImportHProxyFromText(firstProxyLine);
+        if (imported) effectiveProxyText = imported;
+      }
+
+      const proxyList = effectiveProxyText
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean);
@@ -623,7 +701,7 @@ export function App() {
       void api
         .request('/registration/proxy-config', {
           method: 'POST',
-          body: JSON.stringify({ useProxy, proxyText }),
+          body: JSON.stringify({ useProxy, proxyText: effectiveProxyText }),
         })
         .catch(() => {});
 
@@ -1320,7 +1398,7 @@ export function App() {
           setProxyBlockHeavyMedia={setProxyBlockHeavyMedia}
           proxyOneAccountOneSticky={proxyOneAccountOneSticky}
           setProxyOneAccountOneSticky={setProxyOneAccountOneSticky}
-          onExpandStickyPorts={handleExpandStickyPorts}
+          onExpandStickyPorts={() => void handleExpandStickyPorts()}
           onSaveProxyConfig={() => void handleSaveProxyConfig()}
           genLoading={genLoading}
           batchState={batchState}

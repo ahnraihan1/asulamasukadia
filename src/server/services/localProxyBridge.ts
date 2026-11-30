@@ -219,6 +219,14 @@ export function extractEmbeddedStickyToken(username?: string): string | null {
 }
 
 /**
+ * Mendeteksi apakah host proxy merupakan gateway HProxy (`*.hproxy.com`, mis. `mobile-gb.hproxy.com`).
+ */
+export function isHProxyGatewayHost(hostname: string): boolean {
+  const hostLower = hostname.trim().toLowerCase();
+  return hostLower === 'hproxy.com' || hostLower.endsWith('.hproxy.com');
+}
+
+/**
  * Mendeteksi apakah host/username proxy merupakan gateway residensial DataImpulse
  * (`*.dataimpulse.com`, IP gateway `74.81.81.81`, parameter negara `__cr.*`, atau `;sessid.*`).
  */
@@ -309,6 +317,7 @@ export class LocalProxyBridge {
     const user = this.username || '';
     const hostLower = this.upstreamHost.trim().toLowerCase();
     const isDi = isDataImpulseProxy(this.upstreamHost, user);
+    const isHProxy = isHProxyGatewayHost(hostLower);
     const hasEmbedded = !isDi && hasEmbeddedStickySession(user);
     const isDecodoPortSticky =
       !isDi &&
@@ -317,7 +326,7 @@ export class LocalProxyBridge {
       this.upstreamPort >= 10001 &&
       this.upstreamPort < 60000;
 
-    if (!isDi && !hasEmbedded && !isDecodoPortSticky) {
+    if (!isDi && !isHProxy && !hasEmbedded && !isDecodoPortSticky) {
       return false;
     }
 
@@ -332,7 +341,21 @@ export class LocalProxyBridge {
       const oldToken = extractEmbeddedStickyToken(user) || 'st';
       const basePrefix = oldToken.replace(/r\d+[0-9a-f]{4,}$/i, '').slice(0, 10) || 'st';
       const freshToken = allocateFreshStickyToken(`${basePrefix}r${attempt + 1}`);
-      const nextUser = replaceEmbeddedStickySession(user, freshToken);
+      let nextUser = replaceEmbeddedStickySession(user, freshToken);
+      if (isHProxy && attempt >= 3 && /-country-[a-z]{2}/i.test(nextUser)) {
+        nextUser = nextUser.replace(/-country-[a-z]{2}/gi, '');
+      }
+      this.setAuth(nextUser, this.password);
+      return true;
+    }
+
+    if (isHProxy) {
+      const freshToken = allocateFreshStickyToken(`hpr${attempt + 1}`);
+      let base = user;
+      if (attempt >= 3 && /-country-[a-z]{2}/i.test(base)) {
+        base = base.replace(/-country-[a-z]{2}/gi, '');
+      }
+      const nextUser = base ? `${base}-session-${freshToken}` : `session-${freshToken}`;
       this.setAuth(nextUser, this.password);
       return true;
     }
@@ -543,6 +566,7 @@ export class LocalProxyBridge {
     );
     const canRotateSticky =
       isDataImpulseProxy(this.upstreamHost, this.username) ||
+      isHProxyGatewayHost(this.upstreamHost) ||
       hasEmbeddedStickySession(this.username);
     const maxAttempts = canRotateSticky ? 6 : 3;
 
@@ -691,13 +715,20 @@ export class LocalProxyBridge {
           return;
         }
 
-        if (isConnect && (statusCode === 502 || statusCode === 503 || statusCode === 504)) {
+        if (
+          isConnect &&
+          (statusCode === 502 || statusCode === 503 || statusCode === 504 || statusCode === 568)
+        ) {
           upstream.destroy();
           resolve({ kind: 'HTTP_ERROR', retryable: true, is407: false, rawResponse: respBuf });
           return;
         }
 
-        if (!isConnect && statusCode >= 502 && statusCode <= 504 && clientRest.length === 0) {
+        if (
+          !isConnect &&
+          ((statusCode >= 502 && statusCode <= 504) || statusCode === 568) &&
+          clientRest.length === 0
+        ) {
           upstream.destroy();
           resolve({ kind: 'HTTP_ERROR', retryable: true, is407: false, rawResponse: respBuf });
           return;

@@ -843,14 +843,14 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   value={proxyText}
                   onChange={(e) => setProxyText(e.target.value)}
                   placeholder={
-                    'http://user:pass@gw.dataimpulse.com:10000\nuser:pass@gw.dataimpulse.com:10000-10019\ncurl -x "http://user:pass@host:port" https://api.ipify.org/'
+                    'mobile-gb.hproxy.com:8080:user-session-xxxx:pass\nhpx_api_key_anda (atau tambahkan negara: hpx_api_key TH)\nuser:pass@gw.dataimpulse.com:10000\ncurl -U "user:pass" -x "th.decodo.com:30001" "https://ip.decodo.com/json"'
                   }
                   className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 p-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-zinc-400">
-                    Dukung <code>user:pass@host:port</code>, <code>curl -x</code>, rentang port sticky.
+                    Dukung HProxy (<code>hpx_...</code> / <code>host:port:user:pass</code>), Decodo, DataImpulse, <code>curl -x</code>.
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -858,7 +858,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       onClick={onExpandStickyPorts}
                       className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 font-mono text-[11px] text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
                     >
-                      EKSPANSI 20 PORT STICKY
+                      IMPORT HPROXY / EKSPANSI 20 STICKY
                     </button>
                     <button
                       type="button"
@@ -908,7 +908,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       className="accent-emerald-500"
                     />
                     <span>
-                      <strong>1 Akun = 1 Proxy Sticky Unik</strong> (Session ID baru tiap akun DataImpulse)
+                      <strong>1 Akun = 1 Proxy Sticky Unik</strong> (Session ID baru tiap akun HProxy / Decodo / DataImpulse)
                     </span>
                   </label>
                 </div>
