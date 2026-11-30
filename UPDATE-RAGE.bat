@@ -1,6 +1,7 @@
 @echo off
-title RAGE - Update & Build dari GitHub
+title RAGE - Update ^& Build dari GitHub
 cd /d "%~dp0"
+set "PATH=%PATH%;C:\Program Files\nodejs;C:\Program Files\Git\cmd"
 
 echo ==========================================================
 echo   RAGE // UPDATE DARI GITHUB ^& REBUILD
