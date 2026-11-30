@@ -1,6 +1,7 @@
 @echo off
 title RAGE - Roblox Account Generator Engine
 cd /d "%~dp0"
+set "PATH=%PATH%;%LOCALAPPDATA%\Programs\nodejs;C:\Program Files\nodejs"
 
 echo ==========================================================
 echo   RAGE // ROBLOX ACCOUNT GENERATOR ENGINE (PORTABLE)
@@ -17,7 +18,7 @@ if %ERRORLEVEL% NEQ 0 (
 if not exist "node_modules" (
     echo [1/3] Menginstal dependensi npm untuk pertama kali...
     call npm install
-    if %ERRORLEVEL% NEQ 0 (
+    if errorlevel 1 (
         echo [ERROR] Gagal menjalankan npm install.
         pause
         exit /b 1
