@@ -506,7 +506,7 @@ export function copyFirefoxProfileSnapshot(params: {
     relocateProfileExtensionPaths(targetDir);
   }
 
-  // Pada reset antar-akun, hapus sisa storage/default & storage/permanent origin web non-ekstensi (roblox, arkose, dll.)
+  // Pada reset antar-akun, hapus sisa storage/default origin web non-ekstensi (roblox, arkose, dll.)
   if (params.onlyMutableState) {
     const dstStorageDefault = path.join(targetDir, 'storage', 'default');
     if (fs.existsSync(dstStorageDefault)) {
@@ -517,23 +517,6 @@ export function copyFirefoxProfileSnapshot(params: {
             fs.rmSync(path.join(dstStorageDefault, entry), { recursive: true, force: true });
           } catch {
             // ignore
-          }
-        }
-      } catch {
-        // ignore
-      }
-    }
-    const dstStoragePerm = path.join(targetDir, 'storage', 'permanent');
-    if (fs.existsSync(dstStoragePerm)) {
-      try {
-        for (const entry of fs.readdirSync(dstStoragePerm)) {
-          if (entry.startsWith('moz-extension+++') || entry === 'chrome') continue;
-          if (/roblox|rbxcdn|arkose|funcaptcha|perimeterx|px-/i.test(entry)) {
-            try {
-              fs.rmSync(path.join(dstStoragePerm, entry), { recursive: true, force: true });
-            } catch {
-              // ignore
-            }
           }
         }
       } catch {
@@ -856,34 +839,6 @@ export function buildFirefoxDataSaverPrefs(enabled = true): string[] {
     'user_pref("browser.cache.disk.smart_size.enabled", false);',
     'user_pref("browser.cache.check_doc_frequency", 2);',
     'user_pref("browser.cache.memory.enable", true);',
-  ];
-}
-
-/**
- * Menghasilkan daftar `user_pref` mode ringan (Low-RAM/Low-CPU) untuk menjalankan 30–50+ worker Firefox:
- * - Membatasi content process (`dom.ipc.processCount = 1`) & webIsolated (`1`) agar tidak membuka 6–8 sub-proses OS per jendela.
- * - Mematikan accessibility tree Windows & akselerasi GPU (penting di RDP VPS tanpa VGA) + animasi tab/UI.
- * - Mempertahankan `cache2` disk cache (`128 MB`) agar aset statis JS/CSS/font Roblox tidak ter-download ulang (0 pemborosan kuota proxy),
- *   sekaligus membatasi memory cache (`32 MB`) dan history max pages (`50`).
- */
-export function buildFirefoxLightweightPrefs(enabled = true): string[] {
-  if (!enabled) return [];
-  return [
-    'user_pref("dom.ipc.processCount", 1);',
-    'user_pref("dom.ipc.processCount.webIsolated", 1);',
-    'user_pref("accessibility.force_disabled", 1);',
-    'user_pref("layers.acceleration.disabled", true);',
-    'user_pref("gfx.webrender.software", true);',
-    'user_pref("media.hardware-video-decoding.enabled", false);',
-    'user_pref("browser.tabs.animate", false);',
-    'user_pref("toolkit.cosmeticAnimations.enabled", false);',
-    'user_pref("places.history.expiration.max_pages", 50);',
-    'user_pref("browser.cache.disk.enable", true);',
-    'user_pref("browser.cache.disk.capacity", 131072);',
-    'user_pref("browser.cache.memory.enable", true);',
-    'user_pref("browser.cache.memory.capacity", 32768);',
-    'user_pref("browser.crashReports.unsubmittedCheck.autoSubmit2", false);',
-    'user_pref("browser.crashReports.unsubmittedCheck.enabled", false);',
   ];
 }
 

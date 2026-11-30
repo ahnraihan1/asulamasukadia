@@ -100,12 +100,6 @@ export function App() {
   const [windowSplitMode, setWindowSplitMode] = useState<WindowSplitMode>(
     () => (savedCfg.windowSplitMode as WindowSplitMode) || 'AUTO'
   );
-  const [lightweightBrowserMode, setLightweightBrowserMode] = useState<boolean>(
-    () => savedCfg.lightweightBrowserMode ?? true
-  );
-  const [autoMinimizeWindows, setAutoMinimizeWindows] = useState<boolean>(
-    () => savedCfg.autoMinimizeWindows ?? false
-  );
   const [workerTimeoutSeconds, setWorkerTimeoutSeconds] = useState<number>(() =>
     savedCfg.workerTimeoutSeconds !== undefined ? Number(savedCfg.workerTimeoutSeconds) : 120
   );
@@ -385,8 +379,6 @@ export function App() {
           proxyOneAccountOneSticky,
           autoSplitWindow,
           windowSplitMode,
-          lightweightBrowserMode,
-          autoMinimizeWindows,
           workerTimeoutSeconds,
         })
       );
@@ -414,8 +406,6 @@ export function App() {
     proxyOneAccountOneSticky,
     autoSplitWindow,
     windowSplitMode,
-    lightweightBrowserMode,
-    autoMinimizeWindows,
     workerTimeoutSeconds,
   ]);
 
@@ -744,8 +734,6 @@ export function App() {
           proxyOneAccountOneSticky,
           autoSplitWindow,
           windowSplitMode,
-          lightweightBrowserMode,
-          autoMinimizeWindows,
           workerTimeoutSeconds,
         }),
       });
@@ -1385,10 +1373,6 @@ export function App() {
           setAutoSplitWindow={setAutoSplitWindow}
           windowSplitMode={windowSplitMode}
           setWindowSplitMode={setWindowSplitMode}
-          lightweightBrowserMode={lightweightBrowserMode}
-          setLightweightBrowserMode={setLightweightBrowserMode}
-          autoMinimizeWindows={autoMinimizeWindows}
-          setAutoMinimizeWindows={setAutoMinimizeWindows}
           workerTimeoutSeconds={workerTimeoutSeconds}
           setWorkerTimeoutSeconds={setWorkerTimeoutSeconds}
           firefoxProfileInfo={firefoxProfileInfo}

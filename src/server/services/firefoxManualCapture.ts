@@ -7,7 +7,6 @@ import {
   applyWindowRectAccountJitter,
   buildFirefoxDataSaverPrefs,
   buildFirefoxDisableWebAuthnPrefs,
-  buildFirefoxLightweightPrefs,
   buildFirefoxUniqueAccountFingerprintPrefs,
   copyFirefoxProfileSnapshot,
   detectFirefoxProfiles,
@@ -20,7 +19,6 @@ import {
 } from './firefoxMarionetteDriver.js';
 import {
   applyWin32WindowRect,
-  minimizeWin32Window,
   patchFirefoxXulstoreRect,
   win32HelperDaemon,
   WindowRect,
@@ -44,16 +42,12 @@ export function openFirefoxNormally(params: {
   proxyServer?: string | null;
   forceIsolatedInstance?: boolean;
   dataSaver?: boolean;
-  lightweightMode?: boolean;
-  minimizeWindow?: boolean;
   tileRect?: WindowRect | null;
 }): OpenedFirefoxHandle {
   const userJsPath = path.join(params.profileDir, 'user.js');
   const isWorkerCopy = params.profileDir.toLowerCase().includes('firefox_main_sync_worker_');
   const isolated = Boolean(params.proxyServer || params.forceIsolatedInstance || isWorkerCopy);
   const dataSaver = params.dataSaver ?? true;
-  const lightweightMode = params.lightweightMode ?? false;
-  const minimizeWindow = params.minimizeWindow ?? false;
   const prefsLines: string[] = [];
 
   if (params.proxyServer) {
@@ -91,9 +85,6 @@ export function openFirefoxNormally(params: {
     prefsLines.push(...buildFirefoxDisableWebAuthnPrefs());
     prefsLines.push(...buildFirefoxUniqueAccountFingerprintPrefs());
     prefsLines.push(...buildFirefoxDataSaverPrefs(dataSaver));
-    if (lightweightMode) {
-      prefsLines.push(...buildFirefoxLightweightPrefs(true));
-    }
   }
 
   if (prefsLines.length > 0) {
@@ -116,14 +107,7 @@ export function openFirefoxNormally(params: {
       { detached: true, stdio: 'ignore' }
     );
     child.unref();
-    if (minimizeWindow) {
-      void minimizeWin32Window({
-        processName: 'firefox.exe',
-        matchToken: isWorkerCopy ? path.basename(params.profileDir) : undefined,
-        spawnedPid: child.pid ?? null,
-        delayMs: 2200,
-      });
-    } else if (params.tileRect) {
+    if (params.tileRect) {
       void applyWin32WindowRect({
         processName: 'firefox.exe',
         matchToken: isWorkerCopy ? path.basename(params.profileDir) : undefined,
@@ -940,24 +924,6 @@ export async function cleanFirefoxWorkerRobloxTracesAsync(profileDir: string): P
   clearRobloxAndCaptchaStorage(profileDir);
   await new Promise<void>((r) => setImmediate(r));
   clearRobloxPlacesHistoryInSqlite(profileDir);
-}
-
-/**
- * Memeriksa apakah metadata Master Warm Profile menyatakan bersih total (0 cookie & 0 history Roblox),
- * sehingga `fastReset` tidak perlu membuka ulang 6 file SQLite untuk pembersihan ganda sebelum launch.
- */
-export function isMasterProfileMetaClean(masterDir: string): boolean {
-  const metaPath = path.join(masterDir, MASTER_PROFILE_META_FILE);
-  if (!fs.existsSync(metaPath)) return false;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
-      robloxCookiesCount?: number;
-      robloxPlacesCount?: number;
-    };
-    return parsed.robloxCookiesCount === 0 && parsed.robloxPlacesCount === 0;
-  } catch {
-    return false;
-  }
 }
 
 export interface FirefoxProfileStats {

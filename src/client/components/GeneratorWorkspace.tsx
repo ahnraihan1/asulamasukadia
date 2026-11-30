@@ -74,10 +74,6 @@ interface GeneratorWorkspaceProps {
   setAutoSplitWindow: (v: boolean) => void;
   windowSplitMode: WindowSplitMode;
   setWindowSplitMode: (v: WindowSplitMode) => void;
-  lightweightBrowserMode: boolean;
-  setLightweightBrowserMode: (v: boolean) => void;
-  autoMinimizeWindows: boolean;
-  setAutoMinimizeWindows: (v: boolean) => void;
   workerTimeoutSeconds: number;
   setWorkerTimeoutSeconds: (v: number) => void;
   firefoxProfileInfo: FirefoxProfileInfo | null;
@@ -163,10 +159,6 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setAutoSplitWindow,
     windowSplitMode,
     setWindowSplitMode,
-    lightweightBrowserMode,
-    setLightweightBrowserMode,
-    autoMinimizeWindows,
-    setAutoMinimizeWindows,
     workerTimeoutSeconds,
     setWorkerTimeoutSeconds,
     firefoxProfileInfo,
@@ -542,7 +534,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     </label>
                   </div>
 
-                  {autoSplitWindow && !autoMinimizeWindows && (
+                  {autoSplitWindow && (
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-zinc-800/60">
                       <select
                         value={windowSplitMode}
@@ -558,34 +550,6 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       </span>
                     </div>
                   )}
-
-                  {/* Mode Ringan & Auto-Minimize untuk Banyak Worker (30-50+) */}
-                  <div className="space-y-1.5 pt-2 border-t border-zinc-800/60">
-                    <label
-                      className="flex items-center gap-2 font-mono text-[11px] text-cyan-300 cursor-pointer"
-                      title="Membatasi sub-proses content Firefox (1 proses), mematikan accessibility & GPU RDP, sambil mempertahankan disk cache 128 MB agar kuota proxy tetap hemat"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={lightweightBrowserMode}
-                        onChange={(e) => setLightweightBrowserMode(e.target.checked)}
-                        className="accent-cyan-400 rounded"
-                      />
-                      <span>Mode Firefox Ringan (Low-RAM, Cache 128 MB Hemat Proxy)</span>
-                    </label>
-                    <label
-                      className="flex items-center gap-2 font-mono text-[11px] text-zinc-300 cursor-pointer"
-                      title="Otomatis minimize jendela worker setelah 2 detik tanpa mengambil fokus (aman untuk ekstensi auto-solver, sangat meringankan beban render layar VPS)"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={autoMinimizeWindows}
-                        onChange={(e) => setAutoMinimizeWindows(e.target.checked)}
-                        className="accent-emerald-500 rounded"
-                      />
-                      <span>Auto-Minimize Jendela Worker (Khusus Auto-Solver, Hemat Render VPS)</span>
-                    </label>
-                  </div>
                 </div>
 
                 {/* Reset Profile Toggle & Cleanup */}

@@ -620,8 +620,6 @@ const batchStartSchema = z.object({
   proxyBlockHeavyMedia: z.boolean().optional().default(false),
   autoSplitWindow: z.boolean().optional().default(true),
   windowSplitMode: z.enum(['AUTO', 'COLUMNS', 'GRID']).optional().default('AUTO'),
-  lightweightBrowserMode: z.boolean().optional().default(true),
-  autoMinimizeWindows: z.boolean().optional().default(false),
   workerTimeoutSeconds: z.coerce.number().int().min(0).max(3600).optional().default(120),
   proxyOneAccountOneSticky: z.boolean().optional().default(true),
 });

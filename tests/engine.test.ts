@@ -12,10 +12,8 @@ import {
   applyWindowRectAccountJitter,
   buildFirefoxDataSaverPrefs,
   buildFirefoxDisableWebAuthnPrefs,
-  buildFirefoxLightweightPrefs,
   buildFirefoxUniqueAccountFingerprintPrefs,
   FIREFOX_PROXY_BYPASS_LIST,
-  MASTER_PROFILE_META_FILE,
   prepareMainFirefoxProfileForWorker,
 } from '../src/server/services/firefoxMarionetteDriver.js';
 import {
@@ -26,7 +24,6 @@ import {
   getMasterFirefoxProfileStatus,
   hasRecentRobloxHomeVisit,
   hasRecentRobloxHomeVisitAsync,
-  isMasterProfileMetaClean,
   readRoblosecurityIfChangedAsync,
   setWorkerLoopbackCookieInSqlite,
 } from '../src/server/services/firefoxManualCapture.js';
@@ -2126,34 +2123,6 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       } finally {
         hpBridge.close();
         await new Promise<void>((resolve) => hpMockUpstream.close(() => resolve()));
-      }
-
-      // Lightweight Firefox preferences keep 128 MB disk cache (proxy savings) while restricting heavy multi-process RAM/CPU
-      expect(buildFirefoxLightweightPrefs(false)).toEqual([]);
-      const lwPrefs = buildFirefoxLightweightPrefs(true).join('\n');
-      expect(lwPrefs).toContain('"dom.ipc.processCount", 1');
-      expect(lwPrefs).toContain('"accessibility.force_disabled", 1');
-      expect(lwPrefs).toContain('"browser.cache.disk.enable", true');
-      expect(lwPrefs).toContain('"browser.cache.disk.capacity", 131072');
-
-      // Master profile meta clean guard safely verifies 0 Roblox traces before skipping double SQLite wipe
-      const tmpMasterMeta = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-meta-clean-'));
-      try {
-        expect(isMasterProfileMetaClean(tmpMasterMeta)).toBe(false);
-        fs.writeFileSync(
-          path.join(tmpMasterMeta, MASTER_PROFILE_META_FILE),
-          JSON.stringify({ robloxCookiesCount: 0, robloxPlacesCount: 0 }),
-          'utf8'
-        );
-        expect(isMasterProfileMetaClean(tmpMasterMeta)).toBe(true);
-        fs.writeFileSync(
-          path.join(tmpMasterMeta, MASTER_PROFILE_META_FILE),
-          JSON.stringify({ robloxCookiesCount: 1, robloxPlacesCount: 0 }),
-          'utf8'
-        );
-        expect(isMasterProfileMetaClean(tmpMasterMeta)).toBe(false);
-      } finally {
-        fs.rmSync(tmpMasterMeta, { recursive: true, force: true });
       }
     });
   });
