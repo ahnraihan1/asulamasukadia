@@ -30,6 +30,7 @@ import {
   createOrSyncMasterFirefoxProfile,
   getMasterFirefoxProfileStatus,
   hasRecentRobloxHomeVisitAsync,
+  isMasterProfileMetaClean,
   MasterFirefoxProfileStatus,
   openFirefoxNormally,
   readRoblosecurityFromProfile,
@@ -172,6 +173,8 @@ export interface BatchRegistrationConfig {
   proxyBlockHeavyMedia?: boolean;
   autoSplitWindow?: boolean;
   windowSplitMode?: WindowSplitMode;
+  lightweightBrowserMode?: boolean;
+  autoMinimizeWindows?: boolean;
   workerTimeoutSeconds?: number;
   proxyOneAccountOneSticky?: boolean;
 }
@@ -1649,12 +1652,16 @@ export class BrowserAssistService {
 
     const autoSplitWindow = config.autoSplitWindow ?? true;
     const windowSplitMode: WindowSplitMode = config.windowSplitMode ?? 'AUTO';
+    const lightweightBrowserMode = config.lightweightBrowserMode ?? true;
+    const autoMinimizeWindows = config.autoMinimizeWindows ?? false;
     const workerTimeoutSeconds =
       config.workerTimeoutSeconds !== undefined
         ? Math.max(0, Math.min(3600, Number(config.workerTimeoutSeconds) || 0))
         : 120;
     const workingArea =
-      autoSplitWindow && workerCount > 1 ? await getWindowsWorkingArea(true) : null;
+      autoSplitWindow && !autoMinimizeWindows && workerCount > 1
+        ? await getWindowsWorkingArea(true)
+        : null;
 
     const workers: WorkerSlotStatus[] = Array.from({ length: workerCount }, (_, idx) => {
       const wId = idx + 1;
@@ -1709,6 +1716,8 @@ export class BrowserAssistService {
         proxyBlockHeavyMedia: config.proxyBlockHeavyMedia ?? false,
         autoSplitWindow,
         windowSplitMode,
+        lightweightBrowserMode,
+        autoMinimizeWindows,
         workerTimeoutSeconds,
         proxyOneAccountOneSticky: config.proxyOneAccountOneSticky ?? true,
       },
@@ -1852,6 +1861,8 @@ export class BrowserAssistService {
           proxy: assignedProxy,
           proxyDataSaver: config.proxyDataSaver ?? true,
           proxyBlockHeavyMedia: config.proxyBlockHeavyMedia ?? false,
+          lightweightBrowserMode,
+          autoMinimizeWindows,
           timeoutSeconds: workerTimeoutSeconds,
           onDeadline: (deadlineAt) => {
             workerSlot.deadlineAt = deadlineAt;
@@ -2133,6 +2144,8 @@ export class BrowserAssistService {
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    lightweightBrowserMode?: boolean;
+    autoMinimizeWindows?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -2388,6 +2401,8 @@ export class BrowserAssistService {
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    lightweightBrowserMode?: boolean;
+    autoMinimizeWindows?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -2399,6 +2414,8 @@ export class BrowserAssistService {
     const label = 'FIREFOX UTAMA (Manual, tanpa otomasi)';
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = params.proxyBlockHeavyMedia ?? false;
+    const lightweightMode = params.lightweightBrowserMode ?? true;
+    const minimizeWindow = params.autoMinimizeWindows ?? false;
     const preferMaster = params.useMasterWarmProfile ?? true;
 
     const info = detectFirefoxProfiles(params.customFirefoxProfilePath);
@@ -2434,22 +2451,34 @@ export class BrowserAssistService {
 
     const preparedSession = await this.withBrowserLaunchGate(async () => {
       let localBridge: LocalProxyBridge | null = null;
+      let canSkipPreWipe = false;
       if (useSyncWorkerProfile) {
-        profileDirToUse = prepareMainFirefoxProfileForWorker({
+        const prepared = prepareMainFirefoxProfileForWorker({
           workerId,
           profilesRootDir: this.getProfilesRootDir(),
           customProfilePath: params.customFirefoxProfilePath,
           forceCopy: true,
           useMasterProfile: preferMaster,
           fastReset: true,
-        }).profileDir;
-        // Pastikan profil worker mulai dalam kondisi bebas cookie/storage/history Roblox/PX/Arkose & terikat ke workerId lokal ini
-        await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
+        });
+        profileDirToUse = prepared.profileDir;
+        canSkipPreWipe = Boolean(
+          prepared.usedMasterProfile &&
+            prepared.fastResetApplied &&
+            isMasterProfileMetaClean(masterDir)
+        );
+        // Bila disalin cepat dari Master Warm Profile yang terbukti steril, cukup tanam loopback workerId
+        // (menghindari pembersihan ganda 6 DB SQLite sebelum browser dibuka)
+        if (!canSkipPreWipe) {
+          await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
+        }
         setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
         await new Promise<void>((r) => setImmediate(r));
       }
 
-      const initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
+      const initBaselineCookie = canSkipPreWipe
+        ? null
+        : readRoblosecurityFromProfile(profileDirToUse);
 
       if (params.proxy) {
         localBridge = await this.getOrStartWorkerBridge(workerId, params.proxy, {
@@ -2492,6 +2521,8 @@ export class BrowserAssistService {
         proxyServer: localBridge ? localBridge.url : params.proxy ? params.proxy.server : null,
         forceIsolatedInstance: useSyncWorkerProfile,
         dataSaver,
+        lightweightMode,
+        minimizeWindow,
         tileRect: params.tileRect ?? null,
       });
       return {
@@ -2698,6 +2729,8 @@ export class BrowserAssistService {
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    lightweightBrowserMode?: boolean;
+    autoMinimizeWindows?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;

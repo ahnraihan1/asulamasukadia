@@ -12,6 +12,7 @@ export interface Win32HelperRequest {
   y?: number;
   w?: number;
   h?: number;
+  minimize?: boolean;
   force?: boolean;
 }
 
@@ -64,10 +65,16 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         }
       }
       $moved = $false
+      $minMode = [bool]$req.minimize
       if ($handles.Count -gt 0) {
         foreach ($hwnd in ($handles | Select-Object -Unique)) {
-          [RageWinTile]::ShowWindow($hwnd, 9) | Out-Null
-          [RageWinTile]::SetWindowPos($hwnd, [IntPtr]::Zero, $x, $y, $w, $h, 0x0014) | Out-Null
+          if ($minMode) {
+            # SW_SHOWMINNOACTIVE (7): minimize jendela tanpa mencuri fokus pengguna / worker lain
+            [RageWinTile]::ShowWindow($hwnd, 7) | Out-Null
+          } else {
+            [RageWinTile]::ShowWindow($hwnd, 9) | Out-Null
+            [RageWinTile]::SetWindowPos($hwnd, [IntPtr]::Zero, $x, $y, $w, $h, 0x0014) | Out-Null
+          }
         }
         $moved = $true
       }
@@ -488,5 +495,40 @@ export async function applyWin32WindowRect(params: {
     await new Promise((r) => setTimeout(r, 350));
   }
 
+  return false;
+}
+
+/**
+ * Meminimalkan jendela browser worker di Windows tanpa mengambil fokus (`SW_SHOWMINNOACTIVE`),
+ * menghemat beban rendering DWM (`dwm.exe`) saat membuka puluhan jendela sekaligus di RDP VPS.
+ */
+export async function minimizeWin32Window(params: {
+  processName: 'firefox.exe' | 'chrome.exe' | 'msedge.exe' | 'chromium.exe';
+  matchToken?: string;
+  spawnedPid?: number | null;
+  delayMs?: number;
+}): Promise<boolean> {
+  if (process.platform !== 'win32') return false;
+
+  const initialDelay = Math.max(400, params.delayMs ?? 2000);
+  await new Promise((r) => setTimeout(r, initialDelay));
+
+  const deadline = Date.now() + 6000;
+  while (Date.now() < deadline) {
+    const res = await win32HelperDaemon.send(
+      {
+        cmd: 'tile_once',
+        procName: params.processName,
+        token: params.matchToken || '',
+        rootPid: params.spawnedPid ?? null,
+        minimize: true,
+      },
+      3000
+    );
+    if (res && res.moved === true) {
+      return true;
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
   return false;
 }
