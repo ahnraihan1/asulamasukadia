@@ -2187,11 +2187,108 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(BrowserAssistService.consumeManualSignupError(7, sinceMs)).toContain('An unknown error occurred');
       expect(BrowserAssistService.consumeManualSignupError(7, sinceMs)).toBeNull();
 
-      // Verify userscript v1.5.3 includes manual-error-signal and is syntactically valid
+      // Verify userscript v1.5.4 includes manual-error-signal & 404 nginx fast-abort and is syntactically valid
       const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.5.3');
+      expect(us).toContain('@version      1.5.4');
       expect(us).toContain('manual-error-signal');
+      expect(us).toContain('nginx');
+      expect(us).toContain('http://www.roblox.com/CreateAccount*');
       expect(() => new Function(us)).not.toThrow();
+    });
+
+    it('auto-rotates sticky proxy session in LocalProxyBridge when upstream returns 404 Not Found (nginx/1.19.6)', async () => {
+      const net = await import('node:net');
+
+      // 1) HTTPS CONNECT 404 Not Found (nginx/1.19.6) -> rotates sticky session and succeeds on retry
+      const connectAuths: string[] = [];
+      let connectHits = 0;
+      const connectMock = net.createServer((sock) => {
+        sock.once('data', (chunk) => {
+          const m = chunk.toString('latin1').match(/Proxy-Authorization:\s*Basic\s+([A-Za-z0-9+/=]+)/i);
+          connectAuths.push(m ? Buffer.from(m[1], 'base64').toString('utf8') : '');
+          connectHits++;
+          if (connectHits === 1) {
+            sock.end(
+              'HTTP/1.1 404 Not Found\r\nServer: nginx/1.19.6\r\nContent-Type: text/html\r\nContent-Length: 146\r\n\r\n<html><head><title>404 Not Found</title></head><body><center><h1>404 Not Found</h1></center><hr><center>nginx/1.19.6</center></body></html>'
+            );
+            return;
+          }
+          sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          sock.end();
+        });
+      });
+      await new Promise<void>((resolve) => connectMock.listen(0, '127.0.0.1', resolve));
+      const connectPort = (connectMock.address() as net.AddressInfo).port;
+      const connectBridge = await LocalProxyBridge.start({
+        server: `http://127.0.0.1:${connectPort}`,
+        username: 'e6f9kwxo46-country-th-session-dead404',
+        password: 'demoPass',
+      });
+
+      try {
+        const resp = await new Promise<string>((resolve, reject) => {
+          const c = net.connect(connectBridge.port, '127.0.0.1', () => {
+            c.write('CONNECT www.roblox.com:443 HTTP/1.1\r\nHost: www.roblox.com:443\r\n\r\n');
+          });
+          c.once('data', (d) => {
+            c.destroy();
+            resolve(d.toString('latin1'));
+          });
+          c.once('error', reject);
+        });
+        expect(resp).toContain('200 Connection Established');
+        expect(connectAuths.length).toBe(2);
+        expect(connectAuths[0]).toBe('e6f9kwxo46-country-th-session-dead404:demoPass');
+        expect(connectAuths[1]).toMatch(/^e6f9kwxo46-country-th-session-[A-Za-z0-9]+:demoPass$/);
+        expect(connectAuths[1]).not.toBe(connectAuths[0]);
+      } finally {
+        connectBridge.close();
+        await new Promise<void>((resolve) => connectMock.close(() => resolve()));
+      }
+
+      // 2) Plain HTTP 404 with Server: nginx/1.19.6 -> rotates sticky session and recovers
+      const httpAuths: string[] = [];
+      let httpHits = 0;
+      const httpMock = net.createServer((sock) => {
+        sock.once('data', (chunk) => {
+          const m = chunk.toString('latin1').match(/Proxy-Authorization:\s*Basic\s+([A-Za-z0-9+/=]+)/i);
+          httpAuths.push(m ? Buffer.from(m[1], 'base64').toString('utf8') : '');
+          httpHits++;
+          if (httpHits === 1) {
+            sock.end(
+              'HTTP/1.1 404 Not Found\r\nServer: nginx/1.19.6\r\nContent-Length: 9\r\n\r\nNot Found'
+            );
+            return;
+          }
+          sock.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK');
+        });
+      });
+      await new Promise<void>((resolve) => httpMock.listen(0, '127.0.0.1', resolve));
+      const httpPort = (httpMock.address() as net.AddressInfo).port;
+      const httpBridge = await LocalProxyBridge.start({
+        server: `http://127.0.0.1:${httpPort}`,
+        username: 'e6f9kwxo46-country-th-session-deadhttp',
+        password: 'demoPass',
+      });
+
+      try {
+        const resp = await new Promise<string>((resolve, reject) => {
+          const c = net.connect(httpBridge.port, '127.0.0.1', () => {
+            c.write('GET http://www.roblox.com/CreateAccount HTTP/1.1\r\nHost: www.roblox.com\r\n\r\n');
+          });
+          let out = '';
+          c.on('data', (d) => (out += d.toString('latin1')));
+          c.on('end', () => resolve(out));
+          c.on('error', reject);
+        });
+        expect(resp).toContain('200 OK');
+        expect(httpAuths.length).toBe(2);
+        expect(httpAuths[1]).toMatch(/^e6f9kwxo46-country-th-session-[A-Za-z0-9]+:demoPass$/);
+        expect(httpAuths[1]).not.toBe(httpAuths[0]);
+      } finally {
+        httpBridge.close();
+        await new Promise<void>((resolve) => httpMock.close(() => resolve()));
+      }
     });
   });
 });

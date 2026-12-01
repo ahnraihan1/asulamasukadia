@@ -701,6 +701,9 @@ export class LocalProxyBridge {
         const statusLine = respBuf.subarray(0, respBuf.indexOf('\r\n')).toString('latin1');
         const codeMatch = statusLine.match(/^HTTP\/\d\.\d\s+(\d{3})/i);
         const statusCode = codeMatch ? Number(codeMatch[1]) : 0;
+        const headersRaw = respBuf.subarray(0, hdrEnd).toString('latin1');
+        const isNginxProxy404 =
+          statusCode === 404 && /\r\nserver:\s*(?:nginx|openresty)/i.test(headersRaw);
 
         if (statusCode === 407) {
           upstream.destroy();
@@ -708,10 +711,9 @@ export class LocalProxyBridge {
           return;
         }
 
-        if (
-          isConnect &&
-          (statusCode === 502 || statusCode === 503 || statusCode === 504 || statusCode === 568)
-        ) {
+        // Pada tunnel HTTPS CONNECT, respons selain 2xx (mis. 404 Not Found nginx/1.19.6, 403, 429, 500, 502-504, 568)
+        // berarti node/gateway proxy gagal membuka tunnel — rotasi sesi sticky & retry agar tidak mem-pin node mati.
+        if (isConnect && (statusCode < 200 || statusCode >= 300)) {
           upstream.destroy();
           resolve({ kind: 'HTTP_ERROR', retryable: true, is407: false, rawResponse: respBuf });
           return;
@@ -719,7 +721,7 @@ export class LocalProxyBridge {
 
         if (
           !isConnect &&
-          ((statusCode >= 502 && statusCode <= 504) || statusCode === 568) &&
+          ((statusCode >= 500 && statusCode <= 504) || statusCode === 568 || isNginxProxy404) &&
           clientRest.length === 0
         ) {
           upstream.destroy();

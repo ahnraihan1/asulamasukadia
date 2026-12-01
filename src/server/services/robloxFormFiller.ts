@@ -1070,11 +1070,14 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.5.3
-// @description  Isi otomatis form CreateAccount Roblox per-worker (cookie loopback bersih, warmup PX, auto-recovery username, watchdog klik Continue/Add password/Sign Up, fail-fast unknown error Step 2, & cutoff /home 0-kuota)
+// @version      1.5.4
+// @description  Isi otomatis form CreateAccount Roblox per-worker (cookie loopback bersih, warmup PX, auto-recovery username, watchdog klik Continue/Add password/Sign Up, fail-fast unknown error Step 2 & 404 nginx proxy, & cutoff /home 0-kuota)
 // @match        https://www.roblox.com/CreateAccount*
 // @match        https://www.roblox.com/createaccount*
 // @match        https://web.roblox.com/CreateAccount*
+// @match        https://web.roblox.com/createaccount*
+// @match        http://www.roblox.com/CreateAccount*
+// @match        http://www.roblox.com/createaccount*
 // @match        https://www.roblox.com/home*
 // @match        https://web.roblox.com/home*
 // @grant        GM_xmlhttpRequest
@@ -1243,11 +1246,34 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
 
   var tries = 0;
   var domReadyAt = 0;
+  var brokenPageSignalSent = false;
+  var brokenProxyPageRegex = /(?:^|\\n)\\s*(?:404\\s+not\\s+found|502\\s+bad\\s+gateway|503\\s+service|504\\s+gateway|403\\s+forbidden|500\\s+internal\\s+server\\s+error)|nginx\\/\\d|openresty|bad\\s+gateway|proxy\\s+error/i;
   var minPx3JitterMs = 1500 + Math.floor(Math.random() * 950);
   var maxPx3WaitMs = 4500 + Math.floor(Math.random() * 750);
   var waitTimer = setInterval(function() {
     tries++;
     var uReady = Boolean(document.querySelector('#signup-username, input[name="signupUsername"]'));
+    if (!uReady && !brokenPageSignalSent && tries >= 4 && document.readyState === 'complete') {
+      var titleAndBody = ((document.title || '') + '\\n' + ((document.body && document.body.innerText) || '')).trim();
+      if (titleAndBody.length > 0 && titleAndBody.length < 900 && brokenProxyPageRegex.test(titleAndBody)) {
+        brokenPageSignalSent = true;
+        clearInterval(waitTimer);
+        var brokenWid = resolveWorkerId() || initialWorkerId;
+        var snippet = titleAndBody.replace(/\\s+/g, ' ').slice(0, 80);
+        try {
+          GM_xmlhttpRequest({
+            method: 'POST',
+            url: '${cleanBase}/api/v1/registration/manual-error-signal',
+            headers: { 'Content-Type': 'application/json' },
+            data: JSON.stringify({
+              workerId: brokenWid ? Number(brokenWid) : 0,
+              reason: 'Proxy/Halaman rusak: ' + snippet
+            })
+          });
+        } catch (_e) {}
+        return;
+      }
+    }
     var selReady = Array.from(document.querySelectorAll('select')).some(function(s) { return s.options.length >= 12; });
     var layoutBtnReady = Boolean(
       document.querySelector('button[aria-label="Continue"], form[data-testid="signup-form-v2"] button[type="submit"]') ||
