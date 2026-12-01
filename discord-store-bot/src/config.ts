@@ -36,6 +36,8 @@ export interface BotConfig {
   txMaxAgeHours: number;
   bulkBuyerMinQty: number;
   dbPath: string;
+  syncApiPort: number;
+  syncApiSecret: string;
 }
 
 export function loadConfig(): BotConfig {
@@ -82,5 +84,7 @@ export function loadConfig(): BotConfig {
     txMaxAgeHours: Math.max(1, Number(process.env.TX_MAX_AGE_HOURS) || 24),
     bulkBuyerMinQty: Math.max(1, Number(process.env.BULK_BUYER_MIN_QTY) || 50),
     dbPath: path.resolve(process.cwd(), 'data', 'store.sqlite'),
+    syncApiPort: Math.max(0, Math.min(65535, Number(process.env.SYNC_API_PORT ?? 4050))),
+    syncApiSecret: (process.env.SYNC_API_SECRET || '').trim(),
   };
 }

@@ -9,6 +9,10 @@ import {
   CheckCircle2,
   AlertTriangle,
   Power,
+  Globe,
+  KeyRound,
+  Save,
+  Wifi,
 } from 'lucide-react';
 import { DiscordStockItem, DiscordStockStatus, PaginatedMeta, UserInfo } from '../api.js';
 
@@ -23,6 +27,8 @@ interface DiscordStockViewProps {
   setSyncFilter: (v: 'ALL' | 'SYNCED' | 'PENDING') => void;
   busy: boolean;
   onToggleAutoDeposit: (enabled: boolean) => void;
+  onSaveRemoteConfig: (cfg: { remoteSyncUrl: string; remoteSyncSecret: string; vpsLabel: string }) => void;
+  onTestRemoteConnection: (cfg: { remoteSyncUrl: string; remoteSyncSecret: string }) => void;
   onDepositNow: () => void;
   onSyncPendingToBot: () => void;
   onLoadPage: (page: number) => void;
@@ -50,6 +56,8 @@ export function DiscordStockView({
   setSyncFilter,
   busy,
   onToggleAutoDeposit,
+  onSaveRemoteConfig,
+  onTestRemoteConnection,
   onDepositNow,
   onSyncPendingToBot,
   onLoadPage,
@@ -59,6 +67,17 @@ export function DiscordStockView({
 }: DiscordStockViewProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [confirmClear, setConfirmClear] = useState(false);
+  const [remoteUrl, setRemoteUrl] = useState(status?.remoteSyncUrl ?? '');
+  const [remoteSecret, setRemoteSecret] = useState('');
+  const [vpsLabel, setVpsLabel] = useState(status?.vpsLabel ?? 'VPS-2');
+  const [remoteOpen, setRemoteOpen] = useState(() => Boolean(status?.remoteSyncUrl));
+
+  useEffect(() => {
+    if (status) {
+      setRemoteUrl(status.remoteSyncUrl || '');
+      setVpsLabel(status.vpsLabel || 'VPS-1');
+    }
+  }, [status?.remoteSyncUrl, status?.vpsLabel]);
 
   useEffect(() => {
     const t = setInterval(() => setNowMs(Date.now()), 1000);
@@ -147,22 +166,142 @@ export function DiscordStockView({
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3">
             <div className="font-mono text-[11px] text-zinc-400">Koneksi Bot Discord</div>
             <div className="mt-1 flex items-center gap-1.5 font-mono text-sm font-black">
-              {status?.botDbFound ? (
+              {status?.syncMode === 'REMOTE_HTTP' ? (
+                <>
+                  <Globe className="h-4 w-4 text-cyan-400 shrink-0" />
+                  <span className="text-cyan-300">REMOTE VPS HUB</span>
+                </>
+              ) : status?.syncMode === 'LOCAL_SQLITE' ? (
                 <>
                   <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
-                  <span className="text-emerald-300">TERHUBUNG</span>
+                  <span className="text-emerald-300">LOKAL (SQLITE)</span>
                 </>
               ) : (
                 <>
                   <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
-                  <span className="text-amber-300">DB BOT BELUM ADA</span>
+                  <span className="text-amber-300">BELUM TERHUBUNG</span>
                 </>
               )}
             </div>
-            <div className="mt-0.5 text-[11px] text-zinc-500 truncate" title={status?.botDbPath}>
-              discord-store-bot/data/store.sqlite
+            <div className="mt-0.5 text-[11px] text-zinc-500 truncate" title={status?.remoteSyncUrl || status?.botDbPath}>
+              {status?.syncMode === 'REMOTE_HTTP'
+                ? status.remoteSyncUrl
+                : 'discord-store-bot/data/store.sqlite'}
             </div>
           </div>
+        </div>
+
+        {status?.lastSyncError && (
+          <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 px-3.5 py-2.5 text-xs text-rose-200">
+            <strong>Error Sync Terakhir:</strong> {status.lastSyncError}
+          </div>
+        )}
+
+        {/* Multi-VPS Remote Sync Configuration Panel */}
+        <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setRemoteOpen((o) => !o)}
+              className="inline-flex items-center gap-2 text-left font-mono text-xs font-bold text-cyan-300 cursor-pointer"
+            >
+              <Globe className="h-4 w-4" />
+              <span>Pengaturan Multi-VPS Remote Sync (Untuk VPS #2, VPS #3, dst.)</span>
+            </button>
+            <span className="font-mono text-[11px] text-zinc-400">
+              {status?.syncMode === 'REMOTE_HTTP'
+                ? `Aktif (${status.vpsLabel})`
+                : 'Kosongkan URL jika VPS ini menjalankan Bot Discord lokal'}
+            </span>
+          </div>
+
+          {remoteOpen && (
+            <div className="space-y-3 pt-1">
+              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                Di <strong>VPS #1</strong> (yang menjalankan Bot Discord), jalankan <code>/sync-info</code> di Discord untuk melihat <strong>URL &amp; Sync Secret Key</strong> (bisa pakai IP VPS #1 port <code>4050</code> atau <code>cloudflared tunnel --url http://127.0.0.1:4050</code>). Lalu tempel di <strong>VPS #2</strong> di bawah ini agar hasil generate VPS #2 otomatis masuk ke 1 Bot Discord setiap 20 menit!
+              </p>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                <div className="md:col-span-2">
+                  <label className="mb-1 block font-mono text-[11px] text-zinc-400">
+                    Remote Bot Sync URL (kosongkan = mode lokal)
+                  </label>
+                  <input
+                    type="text"
+                    value={remoteUrl}
+                    onChange={(e) => setRemoteUrl(e.target.value)}
+                    placeholder="https://xxxx.trycloudflare.com/api/restock atau http://IP_VPS1:4050/api/restock"
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-900/70 px-3 py-2 font-mono text-xs text-zinc-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-mono text-[11px] text-zinc-400">
+                    Label VPS Ini
+                  </label>
+                  <input
+                    type="text"
+                    value={vpsLabel}
+                    onChange={(e) => setVpsLabel(e.target.value)}
+                    placeholder="VPS-2"
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-900/70 px-3 py-2 font-mono text-xs text-zinc-100"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-end gap-2.5">
+                <div className="flex-1 min-w-[240px]">
+                  <label className="mb-1 flex items-center gap-1.5 font-mono text-[11px] text-zinc-400">
+                    <KeyRound className="h-3 w-3" />
+                    <span>
+                      Sync Secret Key{' '}
+                      {status?.hasRemoteSyncSecret && (
+                        <strong className="text-emerald-300">(Sudah tersimpan terenkripsi — kosongkan jika tidak diubah)</strong>
+                      )}
+                    </span>
+                  </label>
+                  <input
+                    type="password"
+                    value={remoteSecret}
+                    onChange={(e) => setRemoteSecret(e.target.value)}
+                    placeholder={status?.hasRemoteSyncSecret ? '••••••••••••••••••••' : 'kzx_... (dari /sync-info di Discord)'}
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-900/70 px-3 py-2 font-mono text-xs text-zinc-100"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    onSaveRemoteConfig({
+                      remoteSyncUrl: remoteUrl,
+                      remoteSyncSecret: remoteSecret,
+                      vpsLabel,
+                    });
+                    setRemoteSecret('');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/20 px-3.5 py-2 font-mono text-xs font-bold text-emerald-200 hover:bg-emerald-500/30 cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>Simpan</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busy || !remoteUrl.trim()}
+                  onClick={() =>
+                    onTestRemoteConnection({
+                      remoteSyncUrl: remoteUrl,
+                      remoteSyncSecret: remoteSecret,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-2 font-mono text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer disabled:opacity-50"
+                >
+                  <Wifi className="h-3.5 w-3.5" />
+                  <span>Tes Koneksi</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

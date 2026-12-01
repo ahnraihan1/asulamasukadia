@@ -962,7 +962,11 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
               <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-zinc-400">
                 <span>
                   Stock Discord: <strong className="text-cyan-300">{discordStockStatus?.totalInDiscordStock ?? 0}</strong> akun
-                  {discordStockStatus?.botDbFound ? ' • Bot Discord Terhubung' : ''}
+                  {discordStockStatus?.syncMode === 'REMOTE_HTTP'
+                    ? ' • Remote VPS Hub'
+                    : discordStockStatus?.syncMode === 'LOCAL_SQLITE'
+                      ? ' • Bot Lokal Terhubung'
+                      : ''}
                 </span>
                 {discordStockStatus?.enabled && discordStockStatus.nextDepositAt && (
                   <span className="text-emerald-300">

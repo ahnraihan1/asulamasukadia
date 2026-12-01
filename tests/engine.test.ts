@@ -2183,7 +2183,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(cfgOn.availableInVault).toBe(2);
 
         // 4. Deposit accounts from `accounts` -> `discord_account_stock` + sync to bot DB
-        const dep = DiscordStockService.depositAccountsToDiscordStock({
+        const dep = await DiscordStockService.depositAccountsToDiscordStock({
           mode: 'AUTO_20M',
           customBotDbPath: tmpBotDbPath,
         });
@@ -2213,6 +2213,70 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         verifyBotDb.close();
         expect(rows).toHaveLength(2);
         expect(rows.every((r) => r.product_code === 'fresh')).toBe(true);
+
+        // 7. Verify Multi-VPS Remote HTTP Sync (VPS #2 -> VPS #1 Hub with Bearer secret)
+        const http = await import('node:http');
+        const receivedPayloads: Array<{ auth: string; lines: string[]; sourceName: string }> = [];
+        const mockHub = http.createServer((req, res) => {
+          const auth = String(req.headers.authorization || '');
+          if (auth !== 'Bearer kzx_test_secret_123456') {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+            return;
+          }
+          if (req.url === '/api/health') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, brand: 'KeztoxItems', availableStock: 2, soldCount: 0 }));
+            return;
+          }
+          let body = '';
+          req.on('data', (c) => (body += c));
+          req.on('end', () => {
+            const parsed = JSON.parse(body);
+            receivedPayloads.push({ auth, lines: parsed.lines, sourceName: parsed.sourceName });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, added: parsed.lines.length, duplicates: 0, totalAvailable: 3 }));
+          });
+        });
+        await new Promise<void>((resolve) => mockHub.listen(0, '127.0.0.1', resolve));
+        const hubPort = (mockHub.address() as { port: number }).port;
+        try {
+          const acc3 = AccountService.createAccount({
+            robloxUsername: 'vps2RemoteUser',
+            password: 'PassWord!999888',
+            registrationStatus: 'REGISTERED',
+          });
+          CredentialVault.updateCredentialWithCookie(
+            acc3.credentialId!,
+            'PassWord!999888',
+            '_|WARNING:-DO-NOT-SHARE-THIS|--cookie3'
+          );
+
+          const remoteCfg = DiscordStockService.updateAutoDepositConfig({
+            remoteSyncUrl: `http://127.0.0.1:${hubPort}`,
+            remoteSyncSecret: 'kzx_test_secret_123456',
+            vpsLabel: 'VPS-2',
+          });
+          expect(remoteCfg.syncMode).toBe('REMOTE_HTTP');
+          expect(remoteCfg.hasRemoteSyncSecret).toBe(true);
+
+          const healthTest = await DiscordStockService.testRemoteConnection();
+          expect(healthTest.ok).toBe(true);
+          expect(healthTest.availableStock).toBe(2);
+
+          const remoteDep = await DiscordStockService.depositAccountsToDiscordStock({ mode: 'AUTO_20M' });
+          expect(remoteDep.movedCount).toBe(1);
+          expect(remoteDep.botAddedCount).toBe(1);
+          expect(remoteDep.syncMode).toBe('REMOTE_HTTP');
+          expect(remoteDep.syncError).toBeNull();
+          expect(receivedPayloads).toHaveLength(1);
+          expect(receivedPayloads[0].sourceName).toBe('VPS-2');
+          expect(receivedPayloads[0].lines[0]).toBe(
+            'vps2RemoteUser:PassWord!999888:_|WARNING:-DO-NOT-SHARE-THIS|--cookie3'
+          );
+        } finally {
+          await new Promise<void>((resolve) => mockHub.close(() => resolve()));
+        }
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }

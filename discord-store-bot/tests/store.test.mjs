@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { StoreDatabase } from '../dist/storeDb.js';
+import { resolveOrCreateSyncSecret, startRemoteSyncServer } from '../dist/syncServer.js';
 import {
   BSC_USDT_CONTRACT,
   ERC20_TRANSFER_TOPIC,
@@ -256,4 +257,66 @@ test('parseLitecoinspaceTx validates confirmed LTC output and blocks 0-conf or u
   });
   assert.equal(unconfirmed.ok, false);
   assert.match(unconfirmed.error || '', /confirmations/);
+});
+
+test('Remote Sync HTTP API enforces Bearer secret and restocks StoreDatabase live', async () => {
+  const { store, cleanup } = createTempDb();
+  const secret = resolveOrCreateSyncSecret(store, '');
+  assert.match(secret, /^kzx_[0-9a-f]{48}$/);
+  assert.equal(resolveOrCreateSyncSecret(store, ''), secret);
+
+  let callbackAdded = 0;
+  let callbackSource = '';
+  const handle = await startRemoteSyncServer({
+    store,
+    brandName: 'KeztoxItems',
+    port: 0,
+    secret,
+    onRestocked: ({ added, sourceName }) => {
+      callbackAdded = added;
+      callbackSource = sourceName;
+    },
+  });
+
+  try {
+    const base = `http://127.0.0.1:${handle.port}`;
+
+    // Unauthorized request must return 401
+    const unauth = await fetch(`${base}/api/health`);
+    assert.equal(unauth.status, 401);
+
+    // Authorized health check
+    const health = await fetch(`${base}/api/health`, {
+      headers: { Authorization: `Bearer ${secret}` },
+    });
+    assert.equal(health.status, 200);
+    const hJson = await health.json();
+    assert.equal(hJson.ok, true);
+    assert.equal(hJson.availableStock, 0);
+
+    // Authorized remote restock from VPS-2
+    const restock = await fetch(`${base}/api/restock`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${secret}`,
+      },
+      body: JSON.stringify({
+        lines: ['u1:p1:c1', 'u2:p2:c2', 'u1:p1:c1'],
+        sourceName: 'VPS-2',
+      }),
+    });
+    assert.equal(restock.status, 200);
+    const rJson = await restock.json();
+    assert.equal(rJson.ok, true);
+    assert.equal(rJson.added, 2);
+    assert.equal(rJson.duplicates, 1);
+    assert.equal(rJson.totalAvailable, 2);
+    assert.equal(callbackAdded, 2);
+    assert.equal(callbackSource, 'VPS-2');
+    assert.equal(store.getProduct('fresh').availableStock, 2);
+  } finally {
+    await handle.close();
+    cleanup();
+  }
 });

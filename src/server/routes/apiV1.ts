@@ -1527,6 +1527,15 @@ apiV1Router.patch(
 const discordStockConfigSchema = z.object({
   enabled: z.boolean().optional(),
   intervalMinutes: z.coerce.number().int().min(1).max(1440).optional(),
+  remoteSyncUrl: z.string().max(512).optional(),
+  remoteSyncSecret: z.string().max(256).optional(),
+  clearRemoteSyncSecret: z.boolean().optional(),
+  vpsLabel: z.string().max(48).optional(),
+});
+
+const discordStockTestRemoteSchema = z.object({
+  remoteSyncUrl: z.string().max(512).optional(),
+  remoteSyncSecret: z.string().max(256).optional(),
 });
 
 const discordStockDepositSchema = z.object({
@@ -1567,12 +1576,26 @@ apiV1Router.patch(
 );
 
 apiV1Router.post(
+  '/discord-stock/test-remote',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler(async (req, res) => {
+    const parsed = discordStockTestRemoteSchema.parse(req.body ?? {});
+    const result = await DiscordStockService.testRemoteConnection(parsed);
+    res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
+apiV1Router.post(
   '/discord-stock/deposit-now',
   requireAuth,
   requireRole('ADMIN', 'OPERATOR'),
-  asyncHandler((req, res) => {
+  asyncHandler(async (req, res) => {
     const parsed = discordStockDepositSchema.parse(req.body ?? {});
-    const result = DiscordStockService.depositAccountsToDiscordStock({
+    const result = await DiscordStockService.depositAccountsToDiscordStock({
       quantity: parsed.quantity,
       mode: 'MANUAL',
       performedById: req.user?.id ?? null,
@@ -1588,8 +1611,8 @@ apiV1Router.post(
   '/discord-stock/sync-bot',
   requireAuth,
   requireRole('ADMIN', 'OPERATOR'),
-  asyncHandler((_req, res) => {
-    const syncRes = DiscordStockService.retrySyncPendingToBot();
+  asyncHandler(async (_req, res) => {
+    const syncRes = await DiscordStockService.retrySyncPendingToBot();
     res.json({
       success: true,
       data: {

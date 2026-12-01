@@ -251,6 +251,11 @@ export interface DiscordStockStatus {
   pendingBotSyncCount: number;
   botDbFound: boolean;
   botDbPath: string;
+  remoteSyncUrl: string;
+  hasRemoteSyncSecret: boolean;
+  vpsLabel: string;
+  lastSyncError: string | null;
+  syncMode: 'REMOTE_HTTP' | 'LOCAL_SQLITE' | 'DISCONNECTED';
 }
 
 export interface DiscordStockItem {

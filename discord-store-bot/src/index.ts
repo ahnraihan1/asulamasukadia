@@ -37,10 +37,17 @@ import {
   PANEL_ACCENT_COLOR,
 } from './panelRenderer.js';
 import { PaymentCurrency, ProductCode, StoreDatabase } from './storeDb.js';
+import {
+  resolveOrCreateSyncSecret,
+  startRemoteSyncServer,
+  SyncServerHandle,
+} from './syncServer.js';
 
 const config: BotConfig = loadConfig();
 const store = new StoreDatabase(config.dbPath);
 let lastObservedFreshStock: number | null = null;
+let syncServerHandle: SyncServerHandle | null = null;
+const syncApiSecret = resolveOrCreateSyncSecret(store, config.syncApiSecret);
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds],
@@ -143,6 +150,11 @@ const slashCommands = [
   new SlashCommandBuilder()
     .setName('setup-info')
     .setDescription('Update info embeds in #payment-methods, #how-to-buy, #claim-guide & #open-ticket')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+
+  new SlashCommandBuilder()
+    .setName('sync-info')
+    .setDescription('Show Multi-VPS Remote Sync API port & secret key for connecting VPS #2 / #3')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 ];
 
@@ -645,6 +657,37 @@ async function handleSlashCommand(interaction: ChatInputCommandInteraction): Pro
       await interaction.editReply(
         '✅ All info channels (`#payment-methods`, `#how-to-buy`, `#claim-guide`, `#open-ticket`) and live vending panels have been updated!'
       );
+      return;
+    }
+
+    case 'sync-info': {
+      const port = syncServerHandle?.port ?? config.syncApiPort;
+      const embed = new EmbedBuilder()
+        .setColor(PANEL_ACCENT_COLOR)
+        .setTitle('🔗 Multi-VPS Remote Sync API')
+        .setDescription(
+          'Use these credentials in RAGE (**Stock Akun Discord → Pengaturan Multi-VPS**) on VPS #2 / VPS #3 to auto-deposit every 20 minutes into this bot.'
+        )
+        .addFields(
+          {
+            name: '🌐 Local / Direct URL',
+            value: `\`http://<IP_VPS_1>:${port}/api/restock\``,
+            inline: false,
+          },
+          {
+            name: '☁️ Or via Cloudflare Tunnel (No Port Forwarding)',
+            value: `Run on this VPS:\n\`\`\`\ncloudflared tunnel --url http://127.0.0.1:${port}\n\`\`\`\nThen paste \`https://<tunnel-domain>/api/restock\` into VPS #2.`,
+            inline: false,
+          },
+          {
+            name: '🔑 Sync Secret Key (Keep Private!)',
+            value: `\`\`\`\n${syncApiSecret}\n\`\`\``,
+            inline: false,
+          }
+        )
+        .setTimestamp();
+
+      await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
       return;
     }
   }
@@ -1185,6 +1228,51 @@ client.once(Events.ClientReady, async (readyClient) => {
     console.error('[BOT] Initial panel sync error:', err);
   }
 
+  if (config.syncApiPort > 0) {
+    try {
+      syncServerHandle = await startRemoteSyncServer({
+        store,
+        brandName: config.brandName,
+        port: config.syncApiPort,
+        secret: syncApiSecret,
+        onRestocked: async ({ added, totalAvailable, sourceName, ping }) => {
+          console.log(
+            `[REMOTE-SYNC] +${added} Fresh Global Cookie received from ${sourceName} (total: ${totalAvailable})`
+          );
+          await refreshStorePanels(false);
+          if (ping) {
+            const prod = store.getProduct('fresh');
+            const alertCh = await fetchTextChannel(config.channels.restockAlert);
+            if (prod && alertCh) {
+              const pingMention = config.roles.restockPing ? `<@&${config.roles.restockPing}>` : '';
+              const embed = new EmbedBuilder()
+                .setColor(0x10b981)
+                .setTitle(`🔔 RESTOCKED — ${prod.emoji} ${prod.name}`)
+                .setDescription(
+                  [
+                    `Fresh inventory just dropped (**+${added.toLocaleString('en-US')}** items added)!`,
+                    `• **Total Available:** \`${totalAvailable.toLocaleString('en-US')}\``,
+                    `• **Unit Price:** \`${prod.priceUsdt} USDT (BEP20)\` • \`${prod.priceLtc} LTC\``,
+                    '',
+                    `🛒 Buy instantly now in <#${config.channels.instantBuy}>!`,
+                  ].join('\n')
+                )
+                .setTimestamp();
+              await alertCh
+                .send({ content: pingMention || undefined, embeds: [embed] })
+                .catch(() => {});
+            }
+          }
+        },
+      });
+      console.log(
+        `[SYNC-API] Listening on http://0.0.0.0:${syncServerHandle.port}/api/restock (Run /sync-info in Discord to view Secret Key)`
+      );
+    } catch (err) {
+      console.error('[SYNC-API] Failed to start remote sync server:', err);
+    }
+  }
+
   setInterval(async () => {
     try {
       const expired = store.expireStaleOrders();
@@ -1259,13 +1347,15 @@ client.on(Events.InteractionCreate, async (interaction) => {
   }
 });
 
-process.on('SIGINT', () => {
+process.on('SIGINT', async () => {
+  if (syncServerHandle) await syncServerHandle.close().catch(() => {});
   store.close();
   client.destroy();
   process.exit(0);
 });
 
-process.on('SIGTERM', () => {
+process.on('SIGTERM', async () => {
+  if (syncServerHandle) await syncServerHandle.close().catch(() => {});
   store.close();
   client.destroy();
   process.exit(0);

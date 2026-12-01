@@ -383,6 +383,68 @@ export function App() {
     [showToast]
   );
 
+  const handleSaveRemoteDiscordConfig = useCallback(
+    async (cfg: { remoteSyncUrl: string; remoteSyncSecret: string; vpsLabel: string }) => {
+      setDiscordStockBusy(true);
+      try {
+        const res = await api.request<DiscordStockStatus>('/discord-stock/config', {
+          method: 'PATCH',
+          body: JSON.stringify({
+            remoteSyncUrl: cfg.remoteSyncUrl,
+            remoteSyncSecret: cfg.remoteSyncSecret || undefined,
+            vpsLabel: cfg.vpsLabel,
+          }),
+        });
+        setDiscordStockStatus(res.data);
+        showToast(
+          'success',
+          res.data.syncMode === 'REMOTE_HTTP'
+            ? `Remote Sync VPS Hub tersimpan (${res.data.vpsLabel})!`
+            : 'Mode sync dikembalikan ke Bot Discord Lokal (SQLite).'
+        );
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi Remote Sync');
+      } finally {
+        setDiscordStockBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleTestRemoteDiscordConnection = useCallback(
+    async (cfg: { remoteSyncUrl: string; remoteSyncSecret: string }) => {
+      setDiscordStockBusy(true);
+      try {
+        const res = await api.request<{
+          ok: boolean;
+          brand?: string;
+          availableStock?: number;
+          soldCount?: number;
+          error?: string;
+        }>('/discord-stock/test-remote', {
+          method: 'POST',
+          body: JSON.stringify({
+            remoteSyncUrl: cfg.remoteSyncUrl,
+            remoteSyncSecret: cfg.remoteSyncSecret || undefined,
+          }),
+        });
+        if (res.data.ok) {
+          showToast(
+            'success',
+            `Terhubung ke Bot ${res.data.brand || 'Discord'}! Stok saat ini: ${res.data.availableStock ?? 0} (Sold: ${res.data.soldCount ?? 0})`
+          );
+        } else {
+          showToast('error', res.data.error || 'Koneksi Remote Sync gagal.');
+        }
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal tes koneksi Remote Sync');
+      } finally {
+        setDiscordStockBusy(false);
+      }
+    },
+    [showToast]
+  );
+
   const handleDepositDiscordNow = useCallback(async () => {
     setDiscordStockBusy(true);
     try {
@@ -391,18 +453,25 @@ export function App() {
         botAddedCount: number;
         botDuplicates: number;
         botDbFound: boolean;
+        syncMode: string;
+        syncError: string | null;
         status: DiscordStockStatus;
       }>('/discord-stock/deposit-now', {
         method: 'POST',
         body: JSON.stringify({}),
       });
       setDiscordStockStatus(res.data.status);
-      if (res.data.movedCount === 0) {
+      if (res.data.syncError) {
+        showToast(
+          'error',
+          `Pindah ${res.data.movedCount} akun ke tabel lokal, tapi sync remote gagal: ${res.data.syncError}`
+        );
+      } else if (res.data.movedCount === 0) {
         showToast('error', 'Belum ada akun REGISTERED di Accounts Vault untuk disetor.');
       } else {
         showToast(
           'success',
-          `Berhasil setor ${res.data.movedCount} akun ke Table Stock Akun Discord${
+          `Berhasil setor ${res.data.movedCount} akun ke Stock Akun Discord${
             res.data.botDbFound ? ` (+${res.data.botAddedCount} masuk ke Bot Discord)!` : '!'
           }`
         );
@@ -1684,6 +1753,8 @@ export function App() {
           setSyncFilter={setDiscordStockSyncFilter}
           busy={discordStockBusy}
           onToggleAutoDeposit={(enabled) => void handleToggleAutoDepositDiscord(enabled)}
+          onSaveRemoteConfig={(cfg) => void handleSaveRemoteDiscordConfig(cfg)}
+          onTestRemoteConnection={(cfg) => void handleTestRemoteDiscordConnection(cfg)}
           onDepositNow={() => void handleDepositDiscordNow()}
           onSyncPendingToBot={() => void handleSyncPendingDiscordBot()}
           onLoadPage={(p) => void loadDiscordStockList(p)}
