@@ -1576,10 +1576,10 @@ export class BrowserAssistService {
       );
     }
 
-    const quantity = Math.max(1, Math.min(5000, Number(config.quantity) || 1));
+    const quantity = Math.max(1, Math.floor(Number(config.quantity) || 1));
     const workerCount = Math.max(
       1,
-      Math.min(quantity, Number(config.workerCount) || 1)
+      Math.min(quantity, Math.floor(Number(config.workerCount) || 1))
     );
     const usernamePrefix = (config.usernamePrefix ?? '').trim();
     const passwordPrefix = (config.passwordPrefix ?? '').trim();
@@ -1594,10 +1594,12 @@ export class BrowserAssistService {
     const browserVariant: BrowserVariant = config.browserVariant || 'CHROME';
     const clearProfileBeforeRun = config.clearProfileBeforeRun ?? true;
 
+    // Seed initial candidate chunk so very large / unlimited targets start instantly without RAM/SQLite bloat
+    const initialSeedQuantity = Math.min(quantity, Math.max(200, workerCount * 4));
     const job = JobManager.createJob({
       name: `${browserVariant}-Worker-Batch (${quantity} akun, ${workerCount} worker)`,
       generationConfig: {
-        quantity,
+        quantity: initialSeedQuantity,
         prefix: usernamePrefix,
         suffix: '',
         length: usernameLength,
@@ -1612,6 +1614,27 @@ export class BrowserAssistService {
     await JobManager.processJob(job.id);
     const fullJob = JobManager.getJobById(job.id, true)!;
     const candidateQueue = [...(fullJob.candidates ?? [])];
+    let remainingToGenerate = Math.max(0, quantity - candidateQueue.length);
+
+    const takeNextCandidate = (): GeneratedCandidateDTO | undefined => {
+      if (candidateQueue.length === 0 && remainingToGenerate > 0) {
+        const chunkSize = Math.min(remainingToGenerate, Math.max(100, workerCount * 2));
+        const nextChunk = GeneratorService.generateBatch({
+          quantity: chunkSize,
+          prefix: usernamePrefix,
+          suffix: '',
+          length: usernameLength,
+          passwordPrefix,
+          passwordLength,
+          includeSymbols: true,
+          jobId: job.id,
+          createdById: performedById ?? null,
+        });
+        candidateQueue.push(...nextChunk.candidates);
+        remainingToGenerate = Math.max(0, remainingToGenerate - nextChunk.candidates.length);
+      }
+      return candidateQueue.shift();
+    };
 
     const parsedProxies: ParsedProxy[] = [];
     if (config.useProxy && Array.isArray(config.proxyList)) {
@@ -1722,7 +1745,7 @@ export class BrowserAssistService {
 
     let proxyCursor = 0;
     let consecutiveFailures = 0;
-    const MAX_CONSECUTIVE_FAILURES = Math.max(500, quantity);
+    const MAX_CONSECUTIVE_FAILURES = Math.min(10000, Math.max(500, quantity));
 
     const workerPromises = workers.map(async (workerSlot) => {
       const resolvedVariant = this.resolveWorkerBrowserVariant(
@@ -1753,7 +1776,7 @@ export class BrowserAssistService {
       }
 
       let exhaustedStaticProxy = false;
-      while (!this.stopRequested && candidateQueue.length > 0) {
+      while (!this.stopRequested && (candidateQueue.length > 0 || remainingToGenerate > 0)) {
         while (this.pauseRequested && !this.stopRequested) {
           workerSlot.state = 'IDLE';
           workerSlot.currentUsername = null;
@@ -1764,7 +1787,7 @@ export class BrowserAssistService {
         }
         if (this.stopRequested) break;
 
-        const nextCandidate = candidateQueue.shift();
+        const nextCandidate = takeNextCandidate();
         if (!nextCandidate) break;
 
         const oneAccountOneSticky = config.proxyOneAccountOneSticky ?? true;
@@ -1915,7 +1938,7 @@ export class BrowserAssistService {
         }
         this.batchState.updatedAt = new Date().toISOString();
 
-        if (!this.stopRequested && candidateQueue.length > 0) {
+        if (!this.stopRequested && (candidateQueue.length > 0 || remainingToGenerate > 0)) {
           await new Promise((r) => setTimeout(r, 450 + Math.floor(Math.random() * 650)));
         }
       }

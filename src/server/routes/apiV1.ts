@@ -235,7 +235,7 @@ apiV1Router.get(
 // ACCOUNT DATA GENERATOR & JOBS (/api/v1/generator)
 // ============================================================================
 const generateSchema = z.object({
-  quantity: z.coerce.number().int().min(1).max(5000).default(10),
+  quantity: z.coerce.number().int().min(1).default(10),
   prefix: z
     .string()
     .max(15)
@@ -605,7 +605,7 @@ const batchStartSchema = z.object({
   birthMonth: z.string().max(10).optional().default('RANDOM'),
   birthYear: z.string().max(10).optional().default('RANDOM'),
   gender: z.enum(['MALE', 'FEMALE', 'RANDOM']).optional().default('RANDOM'),
-  quantity: z.coerce.number().int().min(1).max(5000).default(1),
+  quantity: z.coerce.number().int().min(1).default(1),
   workerCount: z.coerce.number().int().min(1).default(1),
   browserVariant: z
     .enum(['CHROME', 'EDGE', 'FIREFOX', 'FIREFOX_MAIN', 'FIREFOX_MANUAL', 'CHROMIUM', 'ROTATE'])
@@ -1417,7 +1417,7 @@ const DEFAULT_SETTINGS = {
     defaultLength: 12,
     defaultPasswordLength: 16,
     includeSymbols: true,
-    maxBatchSize: 5000,
+    maxBatchSize: 'UNLIMITED',
   },
   security: {
     passwordHashing: 'Argon2id (19 MiB, 2 iterations)',

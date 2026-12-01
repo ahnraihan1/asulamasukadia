@@ -334,7 +334,7 @@ export class GeneratorService {
     duplicatesSkipped: number;
     jobId: string | null;
   } {
-    const quantity = Math.max(1, Math.min(5000, config.quantity));
+    const quantity = Math.max(1, Math.floor(Number(config.quantity) || 1));
     const prefix = (config.prefix ?? '').trim();
     const suffix = (config.suffix ?? '').trim();
     const length = Math.max(3, Math.min(20, config.length || 12));

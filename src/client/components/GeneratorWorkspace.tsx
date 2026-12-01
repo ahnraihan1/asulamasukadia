@@ -416,9 +416,8 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   id="gen-quantity"
                   type="number"
                   min={1}
-                  max={5000}
                   value={genQuantity}
-                  onChange={(e) => setGenQuantity(Number(e.target.value))}
+                  onChange={(e) => setGenQuantity(Math.max(1, Number(e.target.value) || 1))}
                   className={`${INPUT_CLS} font-mono font-semibold tabular-nums`}
                   required
                 />
