@@ -237,39 +237,6 @@ export interface BatchRunState {
   proxyTotalBlockedRequests?: number;
 }
 
-export interface DiscordStockStatus {
-  enabled: boolean;
-  intervalMinutes: number;
-  lastDepositAt: string | null;
-  nextDepositAt: string | null;
-  lastDepositedCount: number;
-  lastBotSyncedCount: number;
-  totalDepositedCount: number;
-  availableInVault: number;
-  totalInDiscordStock: number;
-  syncedToBotCount: number;
-  pendingBotSyncCount: number;
-  botDbFound: boolean;
-  botDbPath: string;
-  remoteSyncUrl: string;
-  hasRemoteSyncSecret: boolean;
-  vpsLabel: string;
-  lastSyncError: string | null;
-  syncMode: 'REMOTE_HTTP' | 'LOCAL_SQLITE' | 'DISCONNECTED';
-}
-
-export interface DiscordStockItem {
-  id: string;
-  sourceAccountId: string | null;
-  robloxUsername: string;
-  robloxUserId: string | null;
-  sourceMode: 'AUTO_20M' | 'MANUAL';
-  discordBotSynced: boolean;
-  discordBotSyncedAt: string | null;
-  depositedAt: string;
-  hasCredential: boolean;
-}
-
 class ApiClient {
   private csrfToken: string | null = null;
 
@@ -303,11 +270,6 @@ class ApiClient {
     } catch {
       const snippet = rawText.trim().slice(0, 40).toLowerCase();
       if (snippet.startsWith('<!doctype') || snippet.startsWith('<html')) {
-        if (res.status === 530 || res.status === 502 || res.status === 504) {
-          throw new Error(
-            `Koneksi Cloudflare Tunnel terputus atau link trycloudflare.com sudah kadaluarsa (HTTP ${res.status}). Pastikan START-RAGE-REMOTE.bat masih berjalan di VPS lalu buka link https://...trycloudflare.com yang terbaru.`
-          );
-        }
         throw new Error(
           `Endpoint API mengembalikan halaman HTML (HTTP ${res.status}). Kemungkinan server backend masih menjalankan versi lama—silakan restart server RAGE.`
         );

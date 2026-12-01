@@ -3,7 +3,6 @@ import http from 'node:http';
 import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { AuthService } from './middleware/auth.js';
-import { DiscordStockService } from './services/discordStockService.js';
 
 function freePortOnWindows(port: number): void {
   if (process.platform !== 'win32') return;
@@ -51,7 +50,6 @@ async function bootstrap() {
   });
 
   server.listen(env.PORT, '0.0.0.0', () => {
-    DiscordStockService.startAutoDepositScheduler();
     console.log(
       `[Roblox Account Generator Engine] API & Server listening on http://127.0.0.1:${env.PORT}`
     );

@@ -1,91 +1,57 @@
 @echo off
-setlocal EnableDelayedExpansion
-title RAGE - Remote Access (Cloudflare Tunnel HTTPS)
+title RAGE - Remote HP Access (Cloudflare Tunnel)
 cd /d "%~dp0"
 
-set "NODE_USER_DIR=%LOCALAPPDATA%\Programs\nodejs"
-set "CF_USER_DIR=%LOCALAPPDATA%\Programs\cloudflared"
-set "PATH=%PATH%;%NODE_USER_DIR%;C:\Program Files\nodejs;%CF_USER_DIR%"
-
-echo ======================================================================
-echo   RAGE // REMOTE ACCESS PC ^& HP (HTTPS VIA CLOUDFLARE TUNNEL)
-echo ======================================================================
-echo.
+echo ==========================================================
+echo   RAGE // REMOTE ACCESS UNTUK HP (HTTPS VIA CLOUDFLARE)
+echo ==========================================================
 
 where node >nul 2>nul
-if errorlevel 1 (
-    echo [ERROR] Node.js belum terdeteksi! Jalankan SETUP-AND-RUN-VPS.bat dulu.
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] Node.js belum terinstal!
     pause
     exit /b 1
 )
 
-if not exist "node_modules" (
-    echo [1/4] Menginstal dependensi npm...
-    call npm install
-    if !ERRORLEVEL! NEQ 0 (
-        echo [ERROR] Gagal menjalankan npm install.
-        pause
-        exit /b 1
-    )
-)
-
 if not exist "dist\server\index.js" (
-    echo [1/4] Membangun bundle client ^& server...
+    echo [1/3] Membangun bundle client dan server...
     call npm run build
-    if !ERRORLEVEL! NEQ 0 (
+    if %ERRORLEVEL% NEQ 0 (
         echo [ERROR] Gagal build RAGE.
         pause
         exit /b 1
     )
 )
 
-:: 2. Deteksi atau Auto-Download cloudflared (tanpa butuh winget / UAC)
 set "CF_BIN="
 where cloudflared >nul 2>nul
-if not errorlevel 1 (
+if %ERRORLEVEL% EQU 0 (
     for /f "delims=" %%I in ('where cloudflared') do if not defined CF_BIN set "CF_BIN=%%I"
 )
-if not defined CF_BIN if exist "%CF_USER_DIR%\cloudflared.exe" set "CF_BIN=%CF_USER_DIR%\cloudflared.exe"
-if not defined CF_BIN if exist "C:\Windows\System32\cloudflared.exe" set "CF_BIN=C:\Windows\System32\cloudflared.exe"
-if not defined CF_BIN if exist "C:\Program Files\cloudflared\cloudflared.exe" set "CF_BIN=C:\Program Files\cloudflared\cloudflared.exe"
 if not defined CF_BIN if exist "C:\Program Files (x86)\cloudflared\cloudflared.exe" set "CF_BIN=C:\Program Files (x86)\cloudflared\cloudflared.exe"
+if not defined CF_BIN if exist "C:\Program Files\cloudflared\cloudflared.exe" set "CF_BIN=C:\Program Files\cloudflared\cloudflared.exe"
 
-if not defined CF_BIN call :install_cloudflared
-
-if not exist "%CF_BIN%" (
-    echo [ERROR] cloudflared gagal diunduh otomatis. Cek koneksi internet VPS.
+if not defined CF_BIN (
+    echo [ERROR] cloudflared tidak ditemukan!
+    echo Instal sekali lewat terminal PowerShell:
+    echo   winget install Cloudflare.cloudflared
     pause
     exit /b 1
 )
 
-:: 3. Pastikan server RAGE terbaru berjalan sehat di port 4000 (restart proses lama agar tidak stale)
-echo [2/4] Memastikan server RAGE terbaru aktif di http://127.0.0.1:4000 ...
-powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 4000 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"
-timeout /t 1 /nobreak >nul
-start "RAGE Core Server" /min cmd /k node dist\server\index.js
-
-echo [3/4] Menunggu RAGE Core Server siap...
-powershell -NoProfile -Command "$ok=$false; for($i=0;$i -lt 20;$i++){ try { $r=Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:4000/api/v1/system/health' -TimeoutSec 2; if($r.StatusCode -eq 200){ $ok=$true; break } } catch {}; Start-Sleep -Milliseconds 500 }; if(-not $ok){ exit 1 }"
-if errorlevel 1 (
-    echo [ERROR] Server RAGE tidak merespons di port 4000. Cek jendela "RAGE Core Server".
-    pause
-    exit /b 1
+powershell -NoProfile -Command "try { (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:4000/api/v1/system/health -TimeoutSec 2) | Out-Null; exit 0 } catch { exit 1 }"
+if %ERRORLEVEL% NEQ 0 (
+    echo [2/3] Menyalakan server RAGE di port 4000...
+    start "RAGE Core Server" /min cmd /c "node dist/server/index.js"
+    timeout /t 3 /nobreak >nul
+) else (
+    echo [2/3] Server RAGE sudah aktif di port 4000.
 )
-echo [OK] Server RAGE aktif dan sehat di port 4000!
-echo.
 
-:: 4. Buka Cloudflare Tunnel dengan HTTP/2 (lebih stabil di VPS dibanding QUIC UDP, anti-HTTP 530)
-echo [4/4] Membuka HTTPS Tunnel Cloudflare (HTTP/2 Stabil) ke http://127.0.0.1:4000 ...
-echo       Salin link https://xxxx.trycloudflare.com di bawah lalu buka di PC / HP!
-echo       CATATAN: Biarkan jendela ini ^& "RAGE Core Server" tetap terbuka (jangan ditutup).
-echo       Jika muncul HTTP 530 di browser, berarti link lama sudah kadaluarsa — pakai link baru dari jendela ini.
+echo [3/3] Membuka HTTPS Tunnel Cloudflare ke http://127.0.0.1:4000 ...
+echo       Salin link https://xxxx.trycloudflare.com di bawah dan buka di browser HP!
+echo       PENTING: Segera ubah password admin di menu Settings jika link aktif.
+echo       Tekan Ctrl+C kapan saja untuk menutup akses dari luar jaringan.
 echo.
-"%CF_BIN%" tunnel --url http://127.0.0.1:4000 --protocol http2 --no-autoupdate
+"%CF_BIN%" tunnel --url http://127.0.0.1:4000 --no-autoupdate
 pause
-exit /b 0
-
-:install_cloudflared
-echo [SETUP] cloudflared belum ada. Mengunduh cloudflared-windows-amd64.exe (tanpa winget)...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $dir=Join-Path $env:LOCALAPPDATA 'Programs\cloudflared'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $exe=Join-Path $dir 'cloudflared.exe'; (New-Object Net.WebClient).DownloadFile('https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe', $exe)"
-set "CF_BIN=%CF_USER_DIR%\cloudflared.exe"
-exit /b 0

@@ -15,8 +15,6 @@ import {
   BrowserVariant,
   ChromeExtensionInfo,
   FirefoxProfileInfo,
-  DiscordStockStatus,
-  DiscordStockItem,
 } from './api.js';
 import {
   ActiveTab,
@@ -32,7 +30,6 @@ import { SidebarLayout } from './components/SidebarLayout.js';
 import { GeneratorWorkspace } from './components/GeneratorWorkspace.js';
 import { JobsView } from './components/JobsView.js';
 import { AccountsView } from './components/AccountsView.js';
-import { DiscordStockView } from './components/DiscordStockView.js';
 import { LogsView } from './components/LogsView.js';
 import { SettingsView } from './components/SettingsView.js';
 import { Modals } from './components/Modals.js';
@@ -52,17 +49,6 @@ export function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('generator');
   const [toast, setToast] = useState<ToastMessage | null>(null);
-  const [discordStockStatus, setDiscordStockStatus] = useState<DiscordStockStatus | null>(null);
-  const [discordStockItems, setDiscordStockItems] = useState<DiscordStockItem[]>([]);
-  const [discordStockMeta, setDiscordStockMeta] = useState<PaginatedMeta>({
-    total: 0,
-    page: 1,
-    limit: 25,
-    totalPages: 1,
-  });
-  const [discordStockSearch, setDiscordStockSearch] = useState('');
-  const [discordStockSyncFilter, setDiscordStockSyncFilter] = useState<'ALL' | 'SYNCED' | 'PENDING'>('ALL');
-  const [discordStockBusy, setDiscordStockBusy] = useState(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Generator & Multi-Worker Configuration (persisted in localStorage)
@@ -327,262 +313,6 @@ export function App() {
     }
   }, [showToast]);
 
-  const loadDiscordStockStatus = useCallback(async () => {
-    try {
-      const res = await api.request<DiscordStockStatus>('/discord-stock/status');
-      setDiscordStockStatus(res.data);
-    } catch {
-      // non-fatal during polling
-    }
-  }, []);
-
-  const loadDiscordStockList = useCallback(
-    async (page = 1) => {
-      try {
-        const q = new URLSearchParams({
-          page: String(page),
-          limit: '25',
-          syncFilter: discordStockSyncFilter,
-        });
-        if (discordStockSearch.trim()) q.set('search', discordStockSearch.trim());
-        const [listRes, stRes] = await Promise.all([
-          api.request<DiscordStockItem[]>(`/discord-stock?${q.toString()}`),
-          api.request<DiscordStockStatus>('/discord-stock/status'),
-        ]);
-        setDiscordStockItems(listRes.data);
-        if (listRes.meta) setDiscordStockMeta(listRes.meta);
-        setDiscordStockStatus(stRes.data);
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Gagal memuat Stock Akun Discord');
-      }
-    },
-    [discordStockSearch, discordStockSyncFilter, showToast]
-  );
-
-  const handleToggleAutoDepositDiscord = useCallback(
-    async (enabled: boolean) => {
-      setDiscordStockBusy(true);
-      try {
-        const res = await api.request<DiscordStockStatus>('/discord-stock/config', {
-          method: 'PATCH',
-          body: JSON.stringify({ enabled }),
-        });
-        setDiscordStockStatus(res.data);
-        showToast(
-          'success',
-          enabled
-            ? `Auto-setor ke Stock Akun Discord AKTIF (setiap ${res.data.intervalMinutes} menit)!`
-            : 'Auto-setor ke Stock Akun Discord DIMATIKAN.'
-        );
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Gagal mengubah status auto-setor');
-      } finally {
-        setDiscordStockBusy(false);
-      }
-    },
-    [showToast]
-  );
-
-  const handleUpdateDiscordInterval = useCallback(
-    async (intervalMinutes: number) => {
-      const clamped = Math.max(1, Math.min(1440, Math.floor(Number(intervalMinutes) || 20)));
-      setDiscordStockBusy(true);
-      try {
-        const res = await api.request<DiscordStockStatus>('/discord-stock/config', {
-          method: 'PATCH',
-          body: JSON.stringify({ intervalMinutes: clamped }),
-        });
-        setDiscordStockStatus(res.data);
-        showToast('success', `Interval auto-setor diubah menjadi setiap ${res.data.intervalMinutes} menit!`);
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Gagal mengubah interval auto-setor');
-      } finally {
-        setDiscordStockBusy(false);
-      }
-    },
-    [showToast]
-  );
-
-  const handleSaveRemoteDiscordConfig = useCallback(
-    async (cfg: { remoteSyncUrl: string; remoteSyncSecret: string; vpsLabel: string }) => {
-      setDiscordStockBusy(true);
-      try {
-        const res = await api.request<DiscordStockStatus>('/discord-stock/config', {
-          method: 'PATCH',
-          body: JSON.stringify({
-            remoteSyncUrl: cfg.remoteSyncUrl,
-            remoteSyncSecret: cfg.remoteSyncSecret || undefined,
-            vpsLabel: cfg.vpsLabel,
-          }),
-        });
-        setDiscordStockStatus(res.data);
-        showToast(
-          'success',
-          res.data.syncMode === 'REMOTE_HTTP'
-            ? `Remote Sync VPS Hub tersimpan (${res.data.vpsLabel})!`
-            : 'Mode sync dikembalikan ke Bot Discord Lokal (SQLite).'
-        );
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi Remote Sync');
-      } finally {
-        setDiscordStockBusy(false);
-      }
-    },
-    [showToast]
-  );
-
-  const handleTestRemoteDiscordConnection = useCallback(
-    async (cfg: { remoteSyncUrl: string; remoteSyncSecret: string }) => {
-      setDiscordStockBusy(true);
-      try {
-        const res = await api.request<{
-          ok: boolean;
-          brand?: string;
-          availableStock?: number;
-          soldCount?: number;
-          error?: string;
-        }>('/discord-stock/test-remote', {
-          method: 'POST',
-          body: JSON.stringify({
-            remoteSyncUrl: cfg.remoteSyncUrl,
-            remoteSyncSecret: cfg.remoteSyncSecret || undefined,
-          }),
-        });
-        if (res.data.ok) {
-          showToast(
-            'success',
-            `Terhubung ke Bot ${res.data.brand || 'Discord'}! Stok saat ini: ${res.data.availableStock ?? 0} (Sold: ${res.data.soldCount ?? 0})`
-          );
-        } else {
-          showToast('error', res.data.error || 'Koneksi Remote Sync gagal.');
-        }
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Gagal tes koneksi Remote Sync');
-      } finally {
-        setDiscordStockBusy(false);
-      }
-    },
-    [showToast]
-  );
-
-  const handleDepositDiscordNow = useCallback(async () => {
-    setDiscordStockBusy(true);
-    try {
-      const res = await api.request<{
-        movedCount: number;
-        botAddedCount: number;
-        botDuplicates: number;
-        botDbFound: boolean;
-        syncMode: string;
-        syncError: string | null;
-        status: DiscordStockStatus;
-      }>('/discord-stock/deposit-now', {
-        method: 'POST',
-        body: JSON.stringify({}),
-      });
-      setDiscordStockStatus(res.data.status);
-      if (res.data.syncError) {
-        showToast(
-          'error',
-          `Pindah ${res.data.movedCount} akun ke tabel lokal, tapi sync remote gagal: ${res.data.syncError}`
-        );
-      } else if (res.data.movedCount === 0) {
-        showToast('error', 'Belum ada akun REGISTERED di Accounts Vault untuk disetor.');
-      } else {
-        showToast(
-          'success',
-          `Berhasil setor ${res.data.movedCount} akun ke Stock Akun Discord${
-            res.data.botDbFound ? ` (+${res.data.botAddedCount} masuk ke Bot Discord)!` : '!'
-          }`
-        );
-      }
-      await Promise.all([loadAccounts(1), loadDiscordStockList(1)]);
-    } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Gagal setor akun ke Discord');
-    } finally {
-      setDiscordStockBusy(false);
-    }
-  }, [loadAccounts, loadDiscordStockList, showToast]);
-
-  const handleSyncPendingDiscordBot = useCallback(async () => {
-    setDiscordStockBusy(true);
-    try {
-      const res = await api.request<{
-        syncedRows: number;
-        botAddedCount: number;
-        botDbFound: boolean;
-        status: DiscordStockStatus;
-      }>('/discord-stock/sync-bot', { method: 'POST' });
-      setDiscordStockStatus(res.data.status);
-      if (!res.data.botDbFound) {
-        showToast('error', 'Database Bot Discord belum ditemukan (nyalakan START-DISCORD-BOT.bat dulu).');
-      } else {
-        showToast('success', `Sync selesai: +${res.data.botAddedCount} stok baru masuk ke Bot Discord!`);
-      }
-      await loadDiscordStockList(discordStockMeta.page);
-    } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Gagal sync ke Bot Discord');
-    } finally {
-      setDiscordStockBusy(false);
-    }
-  }, [discordStockMeta.page, loadDiscordStockList, showToast]);
-
-  const handleExportDiscordStock = useCallback(async () => {
-    try {
-      const q = discordStockSearch.trim()
-        ? `?search=${encodeURIComponent(discordStockSearch.trim())}`
-        : '';
-      const res = await api.request<{ count: number; text: string }>(`/discord-stock/export${q}`);
-      if (res.data.count === 0) {
-        showToast('error', 'Tidak ada data di Stock Akun Discord untuk diekspor.');
-        return;
-      }
-      downloadExportFile(`discord-stock-${Date.now()}.txt`, res.data.text);
-      showToast('success', `Berhasil export ${res.data.count} akun dari Stock Akun Discord!`);
-    } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Gagal export Stock Akun Discord');
-    }
-  }, [discordStockSearch, showToast]);
-
-  const handleDeleteDiscordStockItem = useCallback(
-    async (id: string) => {
-      setDiscordStockBusy(true);
-      try {
-        await api.request('/discord-stock', {
-          method: 'DELETE',
-          body: JSON.stringify({ ids: [id] }),
-        });
-        showToast('success', 'Akun dihapus dari tabel Stock Akun Discord.');
-        await loadDiscordStockList(discordStockMeta.page);
-      } catch (err) {
-        showToast('error', err instanceof Error ? err.message : 'Gagal menghapus item');
-      } finally {
-        setDiscordStockBusy(false);
-      }
-    },
-    [discordStockMeta.page, loadDiscordStockList, showToast]
-  );
-
-  const handleClearAllDiscordStock = useCallback(async () => {
-    setDiscordStockBusy(true);
-    try {
-      const res = await api.request<{ deletedCount: number; status: DiscordStockStatus }>(
-        '/discord-stock',
-        {
-          method: 'DELETE',
-          body: JSON.stringify({ clearAll: true }),
-        }
-      );
-      setDiscordStockStatus(res.data.status);
-      showToast('success', `Berhasil membersihkan ${res.data.deletedCount} akun dari tabel Stock Akun Discord.`);
-      await loadDiscordStockList(1);
-    } catch (err) {
-      showToast('error', err instanceof Error ? err.message : 'Gagal membersihkan Stock Akun Discord');
-    } finally {
-      setDiscordStockBusy(false);
-    }
-  }, [loadDiscordStockList, showToast]);
-
   const loadFirefoxProfileInfo = useCallback(async () => {
     try {
       const [res, bmRes, proxyRes, chrRes] = await Promise.all([
@@ -681,13 +411,11 @@ export function App() {
 
   useEffect(() => {
     if (!user) return;
-    void loadDiscordStockStatus();
     if (activeTab === 'generator') {
       void loadFirefoxProfileInfo();
     }
     if (activeTab === 'jobs') void loadJobs(1);
     if (activeTab === 'accounts') void loadAccounts(1);
-    if (activeTab === 'discord-stock') void loadDiscordStockList(1);
     if (activeTab === 'logs') void loadLogsAndHistory(1);
     if (activeTab === 'settings') void loadSettingsAndHealth();
   }, [
@@ -695,20 +423,10 @@ export function App() {
     activeTab,
     loadJobs,
     loadAccounts,
-    loadDiscordStockStatus,
-    loadDiscordStockList,
     loadLogsAndHistory,
     loadSettingsAndHealth,
     loadFirefoxProfileInfo,
   ]);
-
-  useEffect(() => {
-    if (!user) return;
-    const timer = setInterval(() => {
-      void loadDiscordStockStatus();
-    }, 30_000);
-    return () => clearInterval(timer);
-  }, [user, loadDiscordStockStatus]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1017,7 +735,6 @@ export function App() {
           autoSplitWindow,
           windowSplitMode,
           workerTimeoutSeconds,
-          autoDepositToDiscord: discordStockStatus?.enabled,
         }),
       });
       setBatchState(res.data);
@@ -1621,7 +1338,6 @@ export function App() {
       batchState={batchState}
       jobsTotal={jobsMeta.total}
       accountsTotal={accountsMeta.total}
-      discordStockTotal={discordStockStatus?.totalInDiscordStock ?? discordStockMeta.total}
       toast={toast}
       onDismissToast={() => setToast(null)}
       onExportAll={() => void handleExportAllFormatted()}
@@ -1704,11 +1420,6 @@ export function App() {
           onStartAssistedBrowser={(id) => void handleStartAssistedBrowser(id)}
           onOpenSupervisedWorkflow={(id) => void openSupervisedWorkflow(id)}
           onNotify={showToast}
-          discordStockStatus={discordStockStatus}
-          discordStockBusy={discordStockBusy}
-          onToggleAutoDepositDiscord={(enabled) => void handleToggleAutoDepositDiscord(enabled)}
-          onUpdateDiscordInterval={(m) => void handleUpdateDiscordInterval(m)}
-          onDepositDiscordNow={() => void handleDepositDiscordNow()}
         />
       )}
 
@@ -1759,30 +1470,6 @@ export function App() {
           onBulkDeleteSelected={() => void handleBulkDeleteSelected()}
           onDeleteAllAccounts={() => void handleDeleteAllAccounts()}
           onTakeAndDeleteAccounts={(qty, ord) => void handleTakeAndDeleteAccounts(qty, ord)}
-        />
-      )}
-
-      {activeTab === 'discord-stock' && (
-        <DiscordStockView
-          user={user}
-          status={discordStockStatus}
-          items={discordStockItems}
-          meta={discordStockMeta}
-          search={discordStockSearch}
-          setSearch={setDiscordStockSearch}
-          syncFilter={discordStockSyncFilter}
-          setSyncFilter={setDiscordStockSyncFilter}
-          busy={discordStockBusy}
-          onToggleAutoDeposit={(enabled) => void handleToggleAutoDepositDiscord(enabled)}
-          onUpdateIntervalMinutes={(m) => void handleUpdateDiscordInterval(m)}
-          onSaveRemoteConfig={(cfg) => void handleSaveRemoteDiscordConfig(cfg)}
-          onTestRemoteConnection={(cfg) => void handleTestRemoteDiscordConnection(cfg)}
-          onDepositNow={() => void handleDepositDiscordNow()}
-          onSyncPendingToBot={() => void handleSyncPendingDiscordBot()}
-          onLoadPage={(p) => void loadDiscordStockList(p)}
-          onExportAll={() => void handleExportDiscordStock()}
-          onDeleteItem={(id) => void handleDeleteDiscordStockItem(id)}
-          onClearAll={() => void handleClearAllDiscordStock()}
         />
       )}
 

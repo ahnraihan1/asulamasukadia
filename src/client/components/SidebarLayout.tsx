@@ -14,7 +14,6 @@ import {
   Clock,
   Moon,
   Sun,
-  Send,
 } from 'lucide-react';
 import { UserInfo, BatchRunState } from '../api.js';
 import {
@@ -32,7 +31,6 @@ interface SidebarLayoutProps {
   batchState: BatchRunState | null;
   jobsTotal: number;
   accountsTotal: number;
-  discordStockTotal: number;
   toast: ToastMessage | null;
   onDismissToast: () => void;
   onExportAll: () => void;
@@ -57,12 +55,6 @@ const NAV_ITEMS: Array<{
     label: 'Accounts Vault',
     subtitle: 'Repositori akun terdaftar & terenkripsi AES-256-GCM Vault',
     icon: Users,
-  },
-  {
-    id: 'discord-stock',
-    label: 'Stock Akun Discord',
-    subtitle: 'Tabel stok akun yang disetor otomatis (tiap 20 menit) ke Bot Discord Store',
-    icon: Send,
   },
   {
     id: 'logs',
@@ -91,7 +83,6 @@ export function SidebarLayout({
   setActiveTab,
   batchState,
   accountsTotal,
-  discordStockTotal,
   toast,
   onDismissToast,
   onExportAll,
@@ -107,7 +98,6 @@ export function SidebarLayout({
       return `${batchState.activeWorkerCount} ON`;
     }
     if (id === 'accounts' && accountsTotal > 0) return String(accountsTotal);
-    if (id === 'discord-stock' && discordStockTotal > 0) return String(discordStockTotal);
     return null;
   };
 

@@ -14,7 +14,6 @@ import { JobManager } from '../queue/jobManager.js';
 import { RegistrationService } from '../services/registrationService.js';
 import { AccountService } from '../services/accountService.js';
 import { BrowserAssistService } from '../services/browserAssistService.js';
-import { DiscordStockService } from '../services/discordStockService.js';
 import {
   buildManualBookmarkletHref,
   buildManualUserscriptSource,
@@ -623,7 +622,6 @@ const batchStartSchema = z.object({
   windowSplitMode: z.enum(['AUTO', 'COLUMNS', 'GRID']).optional().default('AUTO'),
   workerTimeoutSeconds: z.coerce.number().int().min(0).max(3600).optional().default(120),
   proxyOneAccountOneSticky: z.boolean().optional().default(true),
-  autoDepositToDiscord: z.boolean().optional(),
 });
 
 apiV1Router.get(
@@ -745,12 +743,6 @@ apiV1Router.post(
   requireRole('ADMIN', 'OPERATOR'),
   asyncHandler(async (req, res) => {
     const parsed = batchStartSchema.parse(req.body ?? {});
-    if (typeof parsed.autoDepositToDiscord === 'boolean') {
-      DiscordStockService.updateAutoDepositConfig({
-        enabled: parsed.autoDepositToDiscord,
-        performedById: req.user?.id ?? null,
-      });
-    }
     const state = await BrowserAssistService.startBatchWorkers(
       parsed,
       req.user?.id ?? null
@@ -1517,168 +1509,6 @@ apiV1Router.patch(
     res.json({
       success: true,
       data: merged,
-    });
-  })
-);
-
-// ============================================================================
-// DISCORD ACCOUNT STOCK & AUTO-DEPOSIT (20 MINUTES) (/api/v1/discord-stock)
-// ============================================================================
-const discordStockConfigSchema = z.object({
-  enabled: z.boolean().optional(),
-  intervalMinutes: z.coerce.number().int().min(1).max(1440).optional(),
-  remoteSyncUrl: z.string().max(512).optional(),
-  remoteSyncSecret: z.string().max(256).optional(),
-  clearRemoteSyncSecret: z.boolean().optional(),
-  vpsLabel: z.string().max(48).optional(),
-});
-
-const discordStockTestRemoteSchema = z.object({
-  remoteSyncUrl: z.string().max(512).optional(),
-  remoteSyncSecret: z.string().max(256).optional(),
-});
-
-const discordStockDepositSchema = z.object({
-  quantity: z.coerce.number().int().min(1).optional(),
-});
-
-const discordStockDeleteSchema = z.object({
-  ids: z.array(z.string().trim().min(1)).optional(),
-  clearAll: z.boolean().optional(),
-});
-
-apiV1Router.get(
-  '/discord-stock/status',
-  requireAuth,
-  asyncHandler((_req, res) => {
-    res.json({
-      success: true,
-      data: DiscordStockService.getStatus(),
-    });
-  })
-);
-
-apiV1Router.patch(
-  '/discord-stock/config',
-  requireAuth,
-  requireRole('ADMIN', 'OPERATOR'),
-  asyncHandler((req, res) => {
-    const parsed = discordStockConfigSchema.parse(req.body ?? {});
-    const status = DiscordStockService.updateAutoDepositConfig({
-      ...parsed,
-      performedById: req.user?.id ?? null,
-    });
-    res.json({
-      success: true,
-      data: status,
-    });
-  })
-);
-
-apiV1Router.post(
-  '/discord-stock/test-remote',
-  requireAuth,
-  requireRole('ADMIN', 'OPERATOR'),
-  asyncHandler(async (req, res) => {
-    const parsed = discordStockTestRemoteSchema.parse(req.body ?? {});
-    const result = await DiscordStockService.testRemoteConnection(parsed);
-    res.json({
-      success: true,
-      data: result,
-    });
-  })
-);
-
-apiV1Router.post(
-  '/discord-stock/deposit-now',
-  requireAuth,
-  requireRole('ADMIN', 'OPERATOR'),
-  asyncHandler(async (req, res) => {
-    const parsed = discordStockDepositSchema.parse(req.body ?? {});
-    const result = await DiscordStockService.depositAccountsToDiscordStock({
-      quantity: parsed.quantity,
-      mode: 'MANUAL',
-      performedById: req.user?.id ?? null,
-    });
-    res.json({
-      success: true,
-      data: result,
-    });
-  })
-);
-
-apiV1Router.post(
-  '/discord-stock/sync-bot',
-  requireAuth,
-  requireRole('ADMIN', 'OPERATOR'),
-  asyncHandler(async (_req, res) => {
-    const syncRes = await DiscordStockService.retrySyncPendingToBot();
-    res.json({
-      success: true,
-      data: {
-        ...syncRes,
-        status: DiscordStockService.getStatus(),
-      },
-    });
-  })
-);
-
-apiV1Router.get(
-  '/discord-stock',
-  requireAuth,
-  asyncHandler((req, res) => {
-    const page = Math.max(1, Number(req.query.page) || 1);
-    const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 25));
-    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-    const syncFilter =
-      req.query.syncFilter === 'SYNCED' || req.query.syncFilter === 'PENDING'
-        ? req.query.syncFilter
-        : 'ALL';
-    const data = DiscordStockService.listDiscordStock({ page, limit, search, syncFilter });
-    res.json({
-      success: true,
-      data: data.items,
-      meta: {
-        total: data.total,
-        page: data.page,
-        limit: data.limit,
-        totalPages: data.totalPages,
-      },
-    });
-  })
-);
-
-apiV1Router.get(
-  '/discord-stock/export',
-  requireAuth,
-  requireRole('ADMIN', 'OPERATOR'),
-  asyncHandler((req, res) => {
-    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-    const exported = DiscordStockService.exportDiscordStockFormatted({ search });
-    res.json({
-      success: true,
-      data: exported,
-    });
-  })
-);
-
-apiV1Router.delete(
-  '/discord-stock',
-  requireAuth,
-  requireRole('ADMIN'),
-  asyncHandler((req, res) => {
-    const parsed = discordStockDeleteSchema.parse(req.body ?? {});
-    const result = DiscordStockService.deleteDiscordStock({
-      ids: parsed.ids,
-      clearAll: parsed.clearAll,
-      performedById: req.user?.id ?? null,
-    });
-    res.json({
-      success: true,
-      data: {
-        ...result,
-        status: DiscordStockService.getStatus(),
-      },
     });
   })
 );
