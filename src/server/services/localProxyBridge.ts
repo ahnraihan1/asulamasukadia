@@ -341,21 +341,14 @@ export class LocalProxyBridge {
       const oldToken = extractEmbeddedStickyToken(user) || 'st';
       const basePrefix = oldToken.replace(/r\d+[0-9a-f]{4,}$/i, '').slice(0, 10) || 'st';
       const freshToken = allocateFreshStickyToken(`${basePrefix}r${attempt + 1}`);
-      let nextUser = replaceEmbeddedStickySession(user, freshToken);
-      if (isHProxy && attempt >= 3 && /-country-[a-z]{2}/i.test(nextUser)) {
-        nextUser = nextUser.replace(/-country-[a-z]{2}/gi, '');
-      }
+      const nextUser = replaceEmbeddedStickySession(user, freshToken);
       this.setAuth(nextUser, this.password);
       return true;
     }
 
     if (isHProxy) {
       const freshToken = allocateFreshStickyToken(`hpr${attempt + 1}`);
-      let base = user;
-      if (attempt >= 3 && /-country-[a-z]{2}/i.test(base)) {
-        base = base.replace(/-country-[a-z]{2}/gi, '');
-      }
-      const nextUser = base ? `${base}-session-${freshToken}` : `session-${freshToken}`;
+      const nextUser = user ? `${user}-session-${freshToken}` : `session-${freshToken}`;
       this.setAuth(nextUser, this.password);
       return true;
     }

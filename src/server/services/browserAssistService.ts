@@ -227,6 +227,7 @@ export class BrowserAssistService {
   private static activeMarionetteSessions = new Map<string, FirefoxMarionetteSession>();
   private static persistentManualBridges = new Map<number, LocalProxyBridge>();
   private static manualHomeRedirectSignals = new Map<number, number>();
+  private static manualErrorSignals = new Map<number, { at: number; reason: string }>();
   private static homeSignalWaiters = new Map<number, Set<() => void>>();
   private static launchActiveCount = 0;
   private static launchWaitQueue: Array<() => void> = [];
@@ -273,9 +274,51 @@ export class BrowserAssistService {
     }
   }
 
+  public static notifyManualSignupError(workerId?: number, reason?: string): void {
+    const now = Date.now();
+    const key = workerId && workerId > 0 ? workerId : 0;
+    const cleanReason = (reason || 'Roblox Step 2 unknown error').trim().slice(0, 180);
+    this.manualErrorSignals.set(key, { at: now, reason: cleanReason });
+
+    const waiters = this.homeSignalWaiters.get(key);
+    if (waiters && waiters.size > 0) {
+      const list = Array.from(waiters);
+      waiters.clear();
+      for (const resolve of list) resolve();
+    }
+    if (key === 0) {
+      const w1 = this.homeSignalWaiters.get(1);
+      if (w1 && w1.size > 0) {
+        const list = Array.from(w1);
+        w1.clear();
+        for (const resolve of list) resolve();
+      }
+    }
+  }
+
+  public static consumeManualSignupError(
+    workerId: number,
+    sinceMs: number,
+    allowGlobalFallback = false
+  ): string | null {
+    const exact = this.manualErrorSignals.get(workerId);
+    if (exact && exact.at >= sinceMs) {
+      this.manualErrorSignals.delete(workerId);
+      return exact.reason;
+    }
+    if (allowGlobalFallback) {
+      const globalSig = this.manualErrorSignals.get(0);
+      if (globalSig && globalSig.at >= sinceMs) {
+        this.manualErrorSignals.delete(0);
+        return globalSig.reason;
+      }
+    }
+    return null;
+  }
+
   /**
-   * Menunggu sinyal redirect `/home` secara reaktif (terbangun seketika saat userscript memanggil
-   * `manual-home-signal`) dengan batas tunggu maksimal `maxWaitMs`.
+   * Menunggu sinyal redirect `/home` atau sinyal error cepat secara reaktif (terbangun seketika saat
+   * userscript memanggil `manual-home-signal` / `manual-error-signal`) dengan batas tunggu maksimal `maxWaitMs`.
    */
   public static waitForHomeRedirectSignal(
     workerId: number,
@@ -283,7 +326,8 @@ export class BrowserAssistService {
     sinceMs?: number
   ): Promise<boolean> {
     const sig = this.manualHomeRedirectSignals.get(workerId) ?? 0;
-    if (sinceMs !== undefined && sig >= sinceMs) {
+    const errSig = this.manualErrorSignals.get(workerId)?.at ?? 0;
+    if (sinceMs !== undefined && (sig >= sinceMs || errSig >= sinceMs)) {
       return Promise.resolve(true);
     }
 
@@ -2575,6 +2619,7 @@ export class BrowserAssistService {
       const pollIntervalMs = totalWorkers <= 15 ? 500 : totalWorkers <= 30 ? 750 : 1000;
       let lastCookieSignature: string | null = null;
       let lastForceReadAt = Date.now();
+      let fastErrorReason: string | null = null;
 
       while (!this.stopRequested) {
         if (Date.now() >= deadline) {
@@ -2607,6 +2652,13 @@ export class BrowserAssistService {
           break;
         }
 
+        const fastErr = this.consumeManualSignupError(workerId, sessionStartMs, totalWorkers <= 1);
+        if (fastErr) {
+          fastErrorReason = fastErr;
+          this.activeAutofillTargets.delete(workerId);
+          break;
+        }
+
         if (canDetectWindowClose) {
           const lockedNow = isFirefoxProfileLocked(profileDirToUse);
           if (lockedNow) {
@@ -2636,10 +2688,12 @@ export class BrowserAssistService {
         await new Promise((r) => setTimeout(r, 200));
         await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
         return this.updateStatus(candidate.id, {
-          status: timedOut ? 'TIMEOUT' : 'CANCELED',
-          message: timedOut
-            ? `Worker #${workerId}: Batas waktu ${timeoutSec} detik habis (${candidate.candidate_username}) — browser ditutup.`
-            : `Worker #${workerId}: Firefox ditutup / dihentikan sebelum selesai (${candidate.candidate_username}).`,
+          status: fastErrorReason ? 'ERROR' : timedOut ? 'TIMEOUT' : 'CANCELED',
+          message: fastErrorReason
+            ? `Worker #${workerId}: Fast-abort (${fastErrorReason}) — langsung ganti IP & akun baru!`
+            : timedOut
+              ? `Worker #${workerId}: Batas waktu ${timeoutSec} detik habis (${candidate.candidate_username}) — browser ditutup.`
+              : `Worker #${workerId}: Firefox ditutup / dihentikan sebelum selesai (${candidate.candidate_username}).`,
         });
       }
 

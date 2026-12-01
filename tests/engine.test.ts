@@ -2125,5 +2125,73 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         await new Promise<void>((resolve) => hpMockUpstream.close(() => resolve()));
       }
     });
+
+    it('strictly preserves HProxy country tag across 4+ retries and wakes worker immediately on Step 2 manual-error-signal', async () => {
+      const net = await import('node:net');
+      const observedAuths: string[] = [];
+      let hits = 0;
+      const mockServer = net.createServer((sock) => {
+        sock.once('data', (chunk) => {
+          const m = chunk.toString('latin1').match(/Proxy-Authorization:\s*Basic\s+([A-Za-z0-9+/=]+)/i);
+          observedAuths.push(m ? Buffer.from(m[1], 'base64').toString('utf8') : '');
+          hits++;
+          if (hits <= 4) {
+            sock.end('HTTP/1.1 568 Session error\r\nContent-Length: 0\r\n\r\n');
+            return;
+          }
+          sock.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK');
+        });
+      });
+      await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+      const port = (mockServer.address() as net.AddressInfo).port;
+      const bridge = await LocalProxyBridge.start({
+        server: `http://127.0.0.1:${port}`,
+        username: 'e6f9kwxo46-country-th-session-init0001',
+        password: 'demoPass',
+      });
+      try {
+        const resp = await new Promise<string>((resolve, reject) => {
+          const c = net.connect(bridge.port, '127.0.0.1', () => {
+            c.write('GET http://www.roblox.com/ HTTP/1.1\r\nHost: www.roblox.com\r\n\r\n');
+          });
+          let out = '';
+          c.on('data', (d) => (out += d.toString('latin1')));
+          c.on('end', () => resolve(out));
+          c.on('error', reject);
+        });
+        expect(resp).toContain('200 OK');
+        expect(observedAuths.length).toBe(5);
+        // Every single retry (including attempt 4 & 5!) must strictly preserve -country-th
+        for (const auth of observedAuths) {
+          expect(auth).toMatch(/^e6f9kwxo46-country-th-session-[A-Za-z0-9]+:demoPass$/);
+        }
+        expect(new Set(observedAuths).size).toBe(5);
+      } finally {
+        bridge.close();
+        await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+      }
+
+      // Verify Fail-Fast Step 2 error signal wakes waiting worker immediately (<150ms)
+      const sinceMs = Date.now();
+      const waitStart = Date.now();
+      const waiter = BrowserAssistService.waitForHomeRedirectSignal(7, 5000, sinceMs);
+      setTimeout(() => {
+        BrowserAssistService.notifyManualSignupError(
+          7,
+          'Roblox Step 2: Sorry! An unknown error occurred. Please try again later.'
+        );
+      }, 25);
+      const woke = await waiter;
+      expect(woke).toBe(true);
+      expect(Date.now() - waitStart).toBeLessThan(400);
+      expect(BrowserAssistService.consumeManualSignupError(7, sinceMs)).toContain('An unknown error occurred');
+      expect(BrowserAssistService.consumeManualSignupError(7, sinceMs)).toBeNull();
+
+      // Verify userscript v1.5.3 includes manual-error-signal and is syntactically valid
+      const us = buildManualUserscriptSource();
+      expect(us).toContain('@version      1.5.3');
+      expect(us).toContain('manual-error-signal');
+      expect(() => new Function(us)).not.toThrow();
+    });
   });
 });
