@@ -9,8 +9,10 @@ import {
   BSC_USDT_CONTRACT,
   ERC20_TRANSFER_TOPIC,
   extractBinanceOffchainId,
+  extractBinancePayOrderId,
   extractTxidFromInput,
   matchBinanceDepositRecord,
+  matchBinancePayTransaction,
   normalizeClaimKey,
   parseBscUsdtTransferReceipt,
   parseLitecoinspaceTx,
@@ -403,4 +405,58 @@ test('Binance Off-chain ID extraction & deposit matching handles Transfer Off-ch
     nowMs,
   });
   assert.equal(under.ok, false);
+});
+
+test('Binance Pay Order ID extraction & transaction matching validates incoming USDT & canonical claim key', () => {
+  assert.equal(extractBinancePayOrderId('Order ID: 71505104267788288'), '71505104267788288');
+  assert.equal(extractBinancePayOrderId('M_P_71505104267788288'), 'M_P_71505104267788288');
+
+  const nowMs = Date.UTC(2026, 11, 1, 17, 0, 0);
+  const sampleTxs = [
+    {
+      orderType: 'C2C',
+      transactionId: 'M_P_71505104267788288',
+      transactionTime: nowMs - 30_000,
+      amount: '0.17000000',
+      currency: 'USDT',
+    },
+    {
+      orderType: 'C2C',
+      transactionId: 'M_P_99999999999999999',
+      transactionTime: nowMs - 20_000,
+      amount: '-0.17000000', // outgoing payment must be ignored!
+      currency: 'USDT',
+    },
+  ];
+
+  // Matches both numeric portion & full M_P_ ID to the EXACT same canonical key
+  const byNum = matchBinancePayTransaction({
+    transactions: sampleTxs,
+    orderIdInput: '71505104267788288',
+    expectedAmount: 0.17,
+    maxAgeHours: 24,
+    nowMs,
+  });
+  const byFull = matchBinancePayTransaction({
+    transactions: sampleTxs,
+    orderIdInput: 'M_P_71505104267788288',
+    expectedAmount: 0.17,
+    maxAgeHours: 24,
+    nowMs,
+  });
+  assert.equal(byNum.ok, true);
+  assert.equal(byFull.ok, true);
+  assert.equal(byNum.normalizedTxid, 'binance_pay:m_p_71505104267788288');
+  assert.equal(byFull.normalizedTxid, byNum.normalizedTxid);
+  assert.equal(byNum.amountReceived, 0.17);
+
+  // Outgoing (negative amount) must NEVER pass
+  const outgoing = matchBinancePayTransaction({
+    transactions: sampleTxs,
+    orderIdInput: '99999999999999999',
+    expectedAmount: 0.17,
+    maxAgeHours: 24,
+    nowMs,
+  });
+  assert.equal(outgoing.ok, false);
 });

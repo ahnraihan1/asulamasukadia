@@ -30,6 +30,17 @@ export interface BinanceDepositRecord {
   insertTime?: number;
 }
 
+export interface BinancePayTransaction {
+  orderType?: string;
+  transactionId: string;
+  orderId?: string;
+  transactionTime?: number;
+  amount: string;
+  currency: string;
+  payerInfo?: { name?: string; binanceId?: string };
+  receiverInfo?: { name?: string; binanceId?: string };
+}
+
 export interface TxVerificationResult {
   ok: boolean;
   normalizedTxid: string;
@@ -93,11 +104,31 @@ export function extractBinanceOffchainId(rawInput: string): string | null {
   return match ? match[1] : null;
 }
 
+export function extractBinancePayOrderId(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  // Match M_P_... / P_... / C2C_... style IDs first
+  const prefixed = trimmed.match(/\b([A-Za-z]{1,4}_[A-Za-z0-9_]{6,40})\b/);
+  if (prefixed) return prefixed[1];
+  // Otherwise match numeric Binance Pay Order / Payment ID (8-28 digits)
+  const numeric = trimmed.match(/\b(\d{8,28})\b/);
+  return numeric ? numeric[1] : null;
+}
+
 export function normalizeClaimKey(rawInput: string, currency: PaymentCurrency): {
-  kind: 'ONCHAIN' | 'BINANCE_OFFCHAIN';
+  kind: 'ONCHAIN' | 'BINANCE_OFFCHAIN' | 'BINANCE_PAY';
   rawId: string;
   claimKey: string;
 } | null {
+  if (currency === 'BINANCE_PAY') {
+    const payId = extractBinancePayOrderId(rawInput);
+    if (!payId) return null;
+    return {
+      kind: 'BINANCE_PAY',
+      rawId: payId,
+      claimKey: `binance_pay:${payId.toLowerCase()}`,
+    };
+  }
   const onchain = extractTxidFromInput(rawInput, currency);
   if (onchain) {
     return { kind: 'ONCHAIN', rawId: onchain, claimKey: onchain.toLowerCase() };
@@ -114,6 +145,9 @@ export function normalizeClaimKey(rawInput: string, currency: PaymentCurrency): 
 }
 
 export function getExplorerUrl(currency: PaymentCurrency, txid: string): string {
+  if (txid.startsWith('binance_pay:')) {
+    return 'https://www.binance.com/en/my/wallet/account/payment/transactions';
+  }
   if (txid.startsWith('binance_offchain:')) {
     return 'https://www.binance.com/en/my/wallet/history/deposit-crypto';
   }
@@ -121,6 +155,143 @@ export function getExplorerUrl(currency: PaymentCurrency, txid: string): string 
     return `https://bscscan.com/tx/${txid}`;
   }
   return `https://litecoinspace.org/tx/${txid}`;
+}
+
+export function matchBinancePayTransaction(params: {
+  transactions: BinancePayTransaction[];
+  orderIdInput: string;
+  expectedAmount: number;
+  maxAgeHours: number;
+  nowMs?: number;
+}): TxVerificationResult {
+  const inputLower = params.orderIdInput.trim().toLowerCase();
+  const fallbackKey = `binance_pay:${inputLower}`;
+  const explorerUrl = getExplorerUrl('BINANCE_PAY', fallbackKey);
+  const boundaryRegex = new RegExp(`(^|[^a-z0-9])${inputLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`, 'i');
+
+  const matched = params.transactions.find((tx) => {
+    const amt = Number(tx.amount);
+    if (!Number.isFinite(amt) || amt <= 0) return false; // Incoming payments only
+    if ((tx.currency || '').toUpperCase() !== 'USDT') return false;
+    if ((tx.orderType || '').toUpperCase().includes('REFUND')) return false;
+
+    const txId = String(tx.transactionId || '').trim();
+    const ordId = String(tx.orderId || '').trim();
+    if (txId.toLowerCase() === inputLower || ordId.toLowerCase() === inputLower) return true;
+    // Allow matching numeric portion of "M_P_71505104267788288" -> "71505104267788288"
+    const strippedTxId = txId.replace(/^[A-Za-z]+_[A-Za-z]*_?/i, '');
+    if (strippedTxId && strippedTxId.toLowerCase() === inputLower) return true;
+    return boundaryRegex.test(txId);
+  });
+
+  if (!matched) {
+    return {
+      ok: false,
+      normalizedTxid: fallbackKey,
+      amountReceived: 0,
+      confirmations: 0,
+      explorerUrl,
+      error: `Binance Pay transaction \`${params.orderIdInput}\` (USDT) not found in incoming Pay history yet. Wait 5 seconds and click **Submit TXID** again, or double-check your Order ID.`,
+    };
+  }
+
+  // Canonical claim key based on Binance's official transactionId prevents submitting both "M_P_123" and "123"
+  const canonicalKey = `binance_pay:${String(matched.transactionId).trim().toLowerCase()}`;
+  const nowMs = params.nowMs ?? Date.now();
+  if (matched.transactionTime && nowMs - matched.transactionTime > params.maxAgeHours * 3600 * 1000) {
+    return {
+      ok: false,
+      normalizedTxid: canonicalKey,
+      amountReceived: 0,
+      confirmations: 1,
+      explorerUrl,
+      error: `Binance Pay transaction \`${matched.transactionId}\` is too old (older than ${params.maxAgeHours} hours). Please submit a fresh payment.`,
+    };
+  }
+
+  const amountReceived = Number(Number(matched.amount).toFixed(6));
+  const minAcceptable = Number((params.expectedAmount * 0.99).toFixed(6));
+  if (amountReceived < minAcceptable) {
+    return {
+      ok: false,
+      normalizedTxid: canonicalKey,
+      amountReceived,
+      confirmations: 1,
+      explorerUrl,
+      error: `Insufficient Binance Pay amount! Received **${amountReceived} USDT**, required at least **${params.expectedAmount} USDT**.`,
+    };
+  }
+
+  return {
+    ok: true,
+    normalizedTxid: canonicalKey,
+    amountReceived,
+    confirmations: 1,
+    explorerUrl,
+  };
+}
+
+export async function fetchBinancePayTransactions(params: {
+  apiKey: string;
+  apiSecret: string;
+  startTimeMs?: number;
+  limit?: number;
+}): Promise<BinancePayTransaction[]> {
+  const qsParams = new URLSearchParams();
+  if (params.startTimeMs) qsParams.set('startTime', String(Math.floor(params.startTimeMs)));
+  qsParams.set('limit', String(Math.min(100, params.limit ?? 100)));
+  qsParams.set('recvWindow', '15000');
+  qsParams.set('timestamp', String(Date.now()));
+
+  const queryString = qsParams.toString();
+  const signature = crypto
+    .createHmac('sha256', params.apiSecret.trim())
+    .update(queryString)
+    .digest('hex');
+
+  let lastErr: unknown = null;
+  for (const base of BINANCE_API_BASES) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    try {
+      const url = `${base}/sapi/v1/pay/transactions?${queryString}&signature=${signature}`;
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: {
+          'X-MBX-APIKEY': params.apiKey.trim(),
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+      const json = (await res.json().catch(() => null)) as
+        | { code?: string | number; msg?: string; message?: string; data?: BinancePayTransaction[]; success?: boolean }
+        | null;
+
+      if (!res.ok || !json || !Array.isArray(json.data)) {
+        const msg =
+          json?.msg || json?.message
+            ? `Binance Pay API (${json.code ?? res.status}): ${json.msg || json.message}`
+            : `Binance Pay API HTTP ${res.status}`;
+        if (res.status === 400 || res.status === 401 || res.status === 403) {
+          throw new Error(msg);
+        }
+        lastErr = new Error(msg);
+        continue;
+      }
+      return json.data;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/Binance Pay API \(|Invalid API-key|Signature|IP/i.test(msg)) {
+        throw err;
+      }
+      lastErr = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(
+    `Failed to reach Binance Pay API: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`
+  );
 }
 
 export function matchBinanceDepositRecord(params: {
@@ -546,10 +717,42 @@ export async function verifyCryptoTxid(params: {
       confirmations: 0,
       explorerUrl: '',
       error:
-        params.currency === 'USDT_BEP20'
-          ? 'Invalid TXID format. Paste a 64-character BEP20 hash (`0x...`), a BscScan link, or a Binance Off-chain Transfer ID (e.g. `437419340165`).'
-          : 'Invalid TXID format. Paste a 64-character LTC hash, a Litecoinspace link, or a Binance Off-chain Transfer ID.',
+        params.currency === 'BINANCE_PAY'
+          ? 'Invalid Binance Pay Order ID format. Paste the Order ID / Transaction ID from your Binance Pay receipt (e.g. `345678901234` or `M_P_...`).'
+          : params.currency === 'USDT_BEP20'
+            ? 'Invalid TXID format. Paste a 64-character BEP20 hash (`0x...`), a BscScan link, or a Binance Off-chain Transfer ID (e.g. `437419340165`).'
+            : 'Invalid TXID format. Paste a 64-character LTC hash, a Litecoinspace link, or a Binance Off-chain Transfer ID.',
     };
+  }
+
+  // Handle Binance Pay (0-Fee Instant via Binance UID)
+  if (parsed.kind === 'BINANCE_PAY') {
+    const apiKey = (params.binanceApiKey || '').trim();
+    const apiSecret = (params.binanceApiSecret || '').trim();
+    if (!apiKey || !apiSecret) {
+      return {
+        ok: false,
+        normalizedTxid: parsed.claimKey,
+        amountReceived: 0,
+        confirmations: 0,
+        explorerUrl: getExplorerUrl('BINANCE_PAY', parsed.claimKey),
+        error:
+          'Binance Read-Only API is not configured yet (`/setbinance`). Please open a ticket in `#open-ticket` with your Binance Pay receipt.',
+      };
+    }
+
+    const transactions = await fetchBinancePayTransactions({
+      apiKey,
+      apiSecret,
+      startTimeMs: Date.now() - params.maxAgeHours * 3600 * 1000,
+      limit: 100,
+    });
+    return matchBinancePayTransaction({
+      transactions,
+      orderIdInput: parsed.rawId,
+      expectedAmount: params.expectedAmount,
+      maxAgeHours: params.maxAgeHours,
+    });
   }
 
   // Handle Binance Internal / Off-chain Transfer IDs via Read-Only Binance Deposit History API

@@ -26,6 +26,7 @@ import {
 import { BotConfig, loadConfig } from './config.js';
 import {
   fetchBinanceDeposits,
+  fetchBinancePayTransactions,
   getExplorerUrl,
   normalizeClaimKey,
   verifyCryptoTxid,
@@ -109,20 +110,21 @@ const slashCommands = [
 
   new SlashCommandBuilder()
     .setName('setwallet')
-    .setDescription('Set the store deposit wallet for USDT (BEP20) or LTC')
+    .setDescription('Set the store deposit wallet for USDT (BEP20), LTC, or Binance Pay (UID)')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
     .addStringOption((opt) =>
       opt
         .setName('currency')
-        .setDescription('Cryptocurrency network')
+        .setDescription('Payment method')
         .setRequired(true)
         .addChoices(
           { name: '💵 USDT (BEP20 / BSC)', value: 'USDT_BEP20' },
-          { name: '🪙 LTC (Litecoin Mainnet)', value: 'LTC' }
+          { name: '🪙 LTC (Litecoin Mainnet)', value: 'LTC' },
+          { name: '🟡 Binance Pay (Binance ID / UID)', value: 'BINANCE_PAY' }
         )
     )
     .addStringOption((opt) =>
-      opt.setName('address').setDescription('Deposit wallet address').setRequired(true)
+      opt.setName('address').setDescription('Deposit wallet address or Binance ID (UID)').setRequired(true)
     ),
 
   new SlashCommandBuilder()
@@ -443,6 +445,12 @@ async function handleSlashCommand(interaction: ChatInputCommandInteraction): Pro
         );
         return;
       }
+      if (currency === 'BINANCE_PAY' && !/^(\d{6,20}|[^\s@]+@[^\s@]+\.[^\s@]+)$/.test(address)) {
+        await interaction.editReply(
+          '❌ Invalid Binance Pay ID! Enter your numeric **Binance ID (UID)** (e.g. `123456789`) or Binance email.'
+        );
+        return;
+      }
 
       store.setWallet(currency, address);
       await upsertPersistentMessage({
@@ -454,6 +462,7 @@ async function handleSlashCommand(interaction: ChatInputCommandInteraction): Pro
               brandName: config.brandName,
               usdtWallet: store.getWallet('USDT_BEP20', config.wallets.usdtBep20),
               ltcWallet: store.getWallet('LTC', config.wallets.ltc),
+              binancePayId: store.getWallet('BINANCE_PAY', config.wallets.binancePay),
               minLtcConfirmations: config.minLtcConfirmations,
               instantBuyChannelId: config.channels.instantBuy,
             }),
@@ -461,8 +470,17 @@ async function handleSlashCommand(interaction: ChatInputCommandInteraction): Pro
         },
       }).catch(() => {});
 
+      const binanceReady = Boolean(
+        (store.getSetting('binance_api_key') || config.binanceApiKey) &&
+          (store.getSetting('binance_api_secret') || config.binanceApiSecret)
+      );
+      const extraNote =
+        currency === 'BINANCE_PAY' && !binanceReady
+          ? '\n⚠️ Remember to run `/setbinance` with your Read-Only Binance API Key & Secret so Binance Pay orders verify automatically!'
+          : '';
+
       await interaction.editReply(
-        `✅ **${formatCurrencyName(currency)}** deposit wallet updated to:\n\`\`\`\n${address}\n\`\`\``
+        `✅ **${formatCurrencyName(currency)}** deposit destination updated to:\n\`\`\`\n${address}\n\`\`\`${extraNote}`
       );
       return;
     }
@@ -471,6 +489,11 @@ async function handleSlashCommand(interaction: ChatInputCommandInteraction): Pro
       const stats = store.getStats();
       const usdtWallet = store.getWallet('USDT_BEP20', config.wallets.usdtBep20);
       const ltcWallet = store.getWallet('LTC', config.wallets.ltc);
+      const binancePayId = store.getWallet('BINANCE_PAY', config.wallets.binancePay);
+      const binanceApiReady = Boolean(
+        (store.getSetting('binance_api_key') || config.binanceApiKey) &&
+          (store.getSetting('binance_api_secret') || config.binanceApiSecret)
+      );
 
       const prodLines = stats.products.map(
         (p) =>
@@ -490,8 +513,12 @@ async function handleSlashCommand(interaction: ChatInputCommandInteraction): Pro
             inline: true,
           },
           {
-            name: '📥 Active Deposit Wallets',
-            value: `• **USDT (BEP20):** \`${usdtWallet || 'NOT SET'}\`\n• **LTC:** \`${ltcWallet || 'NOT SET'}\``,
+            name: '📥 Active Deposit Destinations',
+            value: [
+              `• **USDT (BEP20):** \`${usdtWallet || 'NOT SET'}\``,
+              `• **LTC:** \`${ltcWallet || 'NOT SET'}\``,
+              `• **Binance Pay (UID):** \`${binancePayId || 'NOT SET'}\` *(API: ${binanceApiReady ? '✅ Connected' : '❌ Not set'})*`,
+            ].join('\n'),
             inline: false,
           }
         )
@@ -641,6 +668,7 @@ async function handleSlashCommand(interaction: ChatInputCommandInteraction): Pro
                 brandName: config.brandName,
                 usdtWallet: store.getWallet('USDT_BEP20', config.wallets.usdtBep20),
                 ltcWallet: store.getWallet('LTC', config.wallets.ltc),
+                binancePayId: store.getWallet('BINANCE_PAY', config.wallets.binancePay),
                 minLtcConfirmations: config.minLtcConfirmations,
                 instantBuyChannelId: config.channels.instantBuy,
               }),
@@ -729,10 +757,16 @@ async function handleSlashCommand(interaction: ChatInputCommandInteraction): Pro
           apiSecret,
           limit: 1,
         });
+        let payStatus = '✅ Binance Pay History OK';
+        try {
+          await fetchBinancePayTransactions({ apiKey, apiSecret, limit: 1 });
+        } catch (payErr) {
+          payStatus = `⚠️ Binance Pay API note: ${payErr instanceof Error ? payErr.message : String(payErr)}`;
+        }
         store.setSetting('binance_api_key', apiKey);
         store.setSetting('binance_api_secret', apiSecret);
         await interaction.editReply(
-          `✅ **Binance Read-Only API Connected!**\n• Deposit history check succeeded (${deposits.length} recent sample checked).\n• Buyers sending **Binance Off-chain / Internal Transfer IDs** (e.g. \`437419340165\`) will now be verified automatically in ~2 seconds!`
+          `✅ **Binance Read-Only API Connected!**\n• Off-chain Deposit History: ✅ OK (${deposits.length} recent sample checked)\n• ${payStatus}\n• Buyers can now auto-verify **Binance Off-chain IDs** & **Binance Pay (0 Fee)** in ~2 seconds! (Set your Binance UID with \`/setwallet currency:Binance Pay address:<UID>\`).`
         );
       } catch (err) {
         await interaction.editReply(
@@ -895,8 +929,14 @@ async function handleButtonInteraction(interaction: ButtonInteraction): Promise<
 
     const usdtWallet = store.getWallet('USDT_BEP20', config.wallets.usdtBep20);
     const ltcWallet = store.getWallet('LTC', config.wallets.ltc);
+    const binancePayId = store.getWallet('BINANCE_PAY', config.wallets.binancePay);
+    const binanceApiReady = Boolean(
+      (store.getSetting('binance_api_key') || config.binanceApiKey) &&
+        (store.getSetting('binance_api_secret') || config.binanceApiSecret)
+    );
+    const showBinancePay = Boolean(binancePayId && binanceApiReady);
 
-    if (!usdtWallet && !ltcWallet) {
+    if (!usdtWallet && !ltcWallet && !showBinancePay) {
       await interaction.reply({
         content: '⚠️ Deposit wallets are not configured yet (`/setwallet`). Please try again shortly.',
         flags: MessageFlags.Ephemeral,
@@ -923,6 +963,15 @@ async function handleButtonInteraction(interaction: ButtonInteraction): Promise<
           .setStyle(ButtonStyle.Primary)
       );
     }
+    if (showBinancePay) {
+      row.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`pay:${productCode}:BINANCE_PAY`)
+          .setLabel(`Binance Pay (0 Fee) • ${prod.priceUsdt}/pcs`)
+          .setEmoji('🟡')
+          .setStyle(ButtonStyle.Secondary)
+      );
+    }
 
     const embed = new EmbedBuilder()
       .setColor(PANEL_ACCENT_COLOR)
@@ -930,9 +979,9 @@ async function handleButtonInteraction(interaction: ButtonInteraction): Promise<
       .setDescription(
         [
           `• **Available Stock:** \`${prod.availableStock.toLocaleString('en-US')}\``,
-          `• **Unit Price:** \`${prod.priceUsdt} USDT (BEP20)\` or \`${prod.priceLtc} LTC\``,
+          `• **Unit Price:** \`${prod.priceUsdt} USDT\` or \`${prod.priceLtc} LTC\``,
           '',
-          'Select your preferred crypto below to enter your **Quantity**:',
+          'Select your preferred payment method below to enter your **Quantity**:',
         ].join('\n')
       );
 
@@ -1001,14 +1050,18 @@ async function handleButtonInteraction(interaction: ButtonInteraction): Promise<
     const txidInput = new TextInputBuilder()
       .setCustomId('txid')
       .setLabel(
-        order.currency === 'USDT_BEP20'
-          ? 'TXID / BscScan Link / Binance Off-chain ID'
-          : 'LTC TXID / Explorer Link / Binance Off-chain ID'
+        order.currency === 'BINANCE_PAY'
+          ? 'Binance Pay Order ID / Transaction ID'
+          : order.currency === 'USDT_BEP20'
+            ? 'TXID / BscScan Link / Binance Off-chain ID'
+            : 'LTC TXID / Explorer Link / Binance Off-chain ID'
       )
       .setPlaceholder(
-        order.currency === 'USDT_BEP20'
-          ? '0x... or Binance Off-chain ID (e.g. 437419340165)'
-          : '64-char LTC TXID or Binance Off-chain ID (e.g. 437419340165)'
+        order.currency === 'BINANCE_PAY'
+          ? 'e.g. 345678901234567890 or M_P_...'
+          : order.currency === 'USDT_BEP20'
+            ? '0x... or Binance Off-chain ID (e.g. 437419340165)'
+            : '64-char LTC TXID or Binance Off-chain ID (e.g. 437419340165)'
       )
       .setStyle(TextInputStyle.Short)
       .setRequired(true)
@@ -1132,7 +1185,11 @@ async function handleModalSubmit(interaction: ModalSubmitInteraction): Promise<v
 
     const walletAddress = store.getWallet(
       currency,
-      currency === 'USDT_BEP20' ? config.wallets.usdtBep20 : config.wallets.ltc
+      currency === 'USDT_BEP20'
+        ? config.wallets.usdtBep20
+        : currency === 'LTC'
+          ? config.wallets.ltc
+          : config.wallets.binancePay
     );
     if (!walletAddress) {
       await interaction.reply({
@@ -1209,7 +1266,11 @@ async function handleModalSubmit(interaction: ModalSubmitInteraction): Promise<v
 
     const expectedWallet = store.getWallet(
       order.currency,
-      order.currency === 'USDT_BEP20' ? config.wallets.usdtBep20 : config.wallets.ltc
+      order.currency === 'USDT_BEP20'
+        ? config.wallets.usdtBep20
+        : order.currency === 'LTC'
+          ? config.wallets.ltc
+          : config.wallets.binancePay
     );
     const binanceApiKey = store.getSetting('binance_api_key') || config.binanceApiKey;
     const binanceApiSecret = store.getSetting('binance_api_secret') || config.binanceApiSecret;

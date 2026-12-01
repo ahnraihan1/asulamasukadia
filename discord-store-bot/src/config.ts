@@ -30,6 +30,7 @@ export interface BotConfig {
   wallets: {
     usdtBep20: string;
     ltc: string;
+    binancePay: string;
   };
   orderExpiryMinutes: number;
   minLtcConfirmations: number;
@@ -80,6 +81,7 @@ export function loadConfig(): BotConfig {
     wallets: {
       usdtBep20: (process.env.WALLET_USDT_BEP20 || '').trim(),
       ltc: (process.env.WALLET_LTC || '').trim(),
+      binancePay: (process.env.WALLET_BINANCE_PAY || '').trim(),
     },
     orderExpiryMinutes: Math.max(3, Number(process.env.ORDER_EXPIRY_MINUTES) || 15),
     minLtcConfirmations: Math.max(0, Number(process.env.MIN_LTC_CONFIRMATIONS ?? 1)),

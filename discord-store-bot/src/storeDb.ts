@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 export type ProductCode = 'fresh';
-export type PaymentCurrency = 'USDT_BEP20' | 'LTC';
+export type PaymentCurrency = 'USDT_BEP20' | 'LTC' | 'BINANCE_PAY';
 
 export interface ProductRecord {
   code: ProductCode;
@@ -152,13 +152,23 @@ export class StoreDatabase {
   }
 
   public getWallet(currency: PaymentCurrency, fallback: string): string {
-    const key = currency === 'USDT_BEP20' ? 'wallet_usdt_bep20' : 'wallet_ltc';
+    const key =
+      currency === 'USDT_BEP20'
+        ? 'wallet_usdt_bep20'
+        : currency === 'LTC'
+          ? 'wallet_ltc'
+          : 'wallet_binance_pay';
     const stored = this.getSetting(key);
     return (stored && stored.trim()) || fallback.trim();
   }
 
   public setWallet(currency: PaymentCurrency, address: string): void {
-    const key = currency === 'USDT_BEP20' ? 'wallet_usdt_bep20' : 'wallet_ltc';
+    const key =
+      currency === 'USDT_BEP20'
+        ? 'wallet_usdt_bep20'
+        : currency === 'LTC'
+          ? 'wallet_ltc'
+          : 'wallet_binance_pay';
     this.setSetting(key, address.trim());
   }
 
@@ -416,8 +426,8 @@ export class StoreDatabase {
         );
       }
 
-      const unitPrice = params.currency === 'USDT_BEP20' ? prod.price_usdt : prod.price_ltc;
-      const decimals = params.currency === 'USDT_BEP20' ? 6 : 8;
+      const unitPrice = params.currency === 'LTC' ? prod.price_ltc : prod.price_usdt;
+      const decimals = params.currency === 'LTC' ? 8 : 6;
       const expectedAmount = Number((unitPrice * qty).toFixed(decimals));
 
       this.db
@@ -621,7 +631,7 @@ export class StoreDatabase {
         SELECT
           SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END) AS completed_orders,
           SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END) AS pending_orders,
-          COALESCE(SUM(CASE WHEN status = 'COMPLETED' AND currency = 'USDT_BEP20' THEN COALESCE(amount_received, expected_amount) ELSE 0 END), 0) AS total_usdt,
+          COALESCE(SUM(CASE WHEN status = 'COMPLETED' AND currency IN ('USDT_BEP20', 'BINANCE_PAY') THEN COALESCE(amount_received, expected_amount) ELSE 0 END), 0) AS total_usdt,
           COALESCE(SUM(CASE WHEN status = 'COMPLETED' AND currency = 'LTC' THEN COALESCE(amount_received, expected_amount) ELSE 0 END), 0) AS total_ltc
         FROM orders
       `)

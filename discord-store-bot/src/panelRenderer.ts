@@ -69,9 +69,9 @@ export function buildStorePanelMessage(params: {
       {
         name: '🧭 Instant Crypto Checkout',
         value: [
-          `\`1\` Click **Buy Now** ▸ \`2\` Select **USDT (BEP20)** or **LTC** & quantity`,
+          `\`1\` Click **Buy Now** ▸ \`2\` Select **USDT (BEP20)**, **LTC**, or **Binance Pay (0 Fee)**`,
           `\`3\` Transfer & click **Submit TXID** ▸ \`4\` Instant \`.txt\` delivery to your DM`,
-          `-# Supported networks & wallet addresses: ${payRef} • 0% gateway fee`,
+          `-# Supported networks & deposit addresses: ${payRef} • 0% gateway fee`,
         ].join('\n'),
         inline: false,
       },
@@ -164,17 +164,29 @@ export function buildInvoiceMessage(params: {
   components: ActionRowBuilder<ButtonBuilder>[];
 } {
   const expiresUnix = Math.floor(new Date(params.order.expiresAt).getTime() / 1000);
+  const isBinancePay = params.order.currency === 'BINANCE_PAY';
   const isUsdt = params.order.currency === 'USDT_BEP20';
-  const currencyLabel = isUsdt ? 'USDT — BNB Smart Chain (BEP20)' : 'LTC — Litecoin Mainnet';
-  const amountStr = isUsdt
-    ? `${fmtCrypto(params.order.expectedAmount, 6)} USDT`
-    : `${fmtCrypto(params.order.expectedAmount, 8)} LTC`;
-  const networkWarn = isUsdt
-    ? '⚠️ **BEP20 / BSC ONLY:** Send **USDT** strictly on **BNB Smart Chain (BEP20)**. Wrong network transfers cannot be verified.'
-    : `⚠️ **LTC MAINNET ONLY:** Send **Litecoin (LTC)** on mainnet. Requires **${params.minLtcConfirmations} confirmation** (~2–3 min).`;
+  const currencyLabel = isBinancePay
+    ? 'Binance Pay (USDT • 0 Fee)'
+    : isUsdt
+      ? 'USDT — BNB Smart Chain (BEP20)'
+      : 'LTC — Litecoin Mainnet';
+  const amountStr =
+    isUsdt || isBinancePay
+      ? `${fmtCrypto(params.order.expectedAmount, 6)} USDT`
+      : `${fmtCrypto(params.order.expectedAmount, 8)} LTC`;
+  const networkWarn = isBinancePay
+    ? '🟡 **BINANCE PAY (0 FEE • INSTANT):** Open **Binance App / Web → Pay → Send → Binance ID**, send exact **USDT** to the Binance ID below, then submit your **Order ID / Payment ID**!'
+    : isUsdt
+      ? '⚠️ **BEP20 / BSC ONLY:** Send **USDT** strictly on **BNB Smart Chain (BEP20)**. Wrong network transfers cannot be verified.'
+      : `⚠️ **LTC MAINNET ONLY:** Send **Litecoin (LTC)** on mainnet. Requires **${params.minLtcConfirmations} confirmation** (~2–3 min).`;
+  const addrFieldTitle = isBinancePay ? '🟡 Store Binance ID (UID)' : '📥 Deposit Address';
+  const stepsText = isBinancePay
+    ? '1. Open **Binance → Pay → Send** and select **Binance ID**.\n2. Enter the Store Binance ID above and send the **exact USDT amount** (0 fee, no minimum!).\n3. Click **✅ Submit TXID** below and paste your **Binance Pay Order ID / Transaction ID**.\n4. Your `.txt` file will drop straight into your **DM** in ~2 seconds!'
+    : '1. Transfer the **exact amount** above (make sure your exchange withdrawal fee is added on top).\n2. Wait until the transaction is broadcasted/confirmed (Binance-to-Binance **Off-chain / Internal** transfers are instant!).\n3. Click **✅ Submit TXID** below and paste your **on-chain TXID**, explorer link, or **Binance Off-chain ID** (e.g. `437419340165`).\n4. Your `.txt` file will drop straight into your **DM**.';
 
   const embed = new EmbedBuilder()
-    .setColor(0xf59e0b)
+    .setColor(isBinancePay ? 0xf0b90b : 0xf59e0b)
     .setTitle(`🧾 Checkout Invoice • \`${params.order.id}\``)
     .setDescription(
       [
@@ -184,17 +196,16 @@ export function buildInvoiceMessage(params: {
       ].join('\n')
     )
     .addFields(
-      { name: '💳 Network', value: currencyLabel, inline: true },
+      { name: '💳 Method', value: currencyLabel, inline: true },
       { name: '💰 Exact Amount', value: `\`${amountStr}\``, inline: true },
       {
-        name: '📥 Deposit Address',
+        name: addrFieldTitle,
         value: `\`\`\`\n${params.walletAddress}\n\`\`\``,
         inline: false,
       },
       {
         name: '📌 Next Steps',
-        value:
-          '1. Transfer the **exact amount** above (make sure your exchange withdrawal fee is added on top).\n2. Wait until the transaction is broadcasted/confirmed (Binance-to-Binance **Off-chain / Internal** transfers are instant!).\n3. Click **✅ Submit TXID** below and paste your **on-chain TXID**, explorer link, or **Binance Off-chain ID** (e.g. `437419340165`).\n4. Your `.txt` file will drop straight into your **DM**.',
+        value: stepsText,
         inline: false,
       }
     )
@@ -223,52 +234,69 @@ export function buildPaymentMethodsEmbed(params: {
   brandName: string;
   usdtWallet: string;
   ltcWallet: string;
+  binancePayId?: string;
   minLtcConfirmations: number;
   instantBuyChannelId?: string;
 }): EmbedBuilder {
   const buyRef = params.instantBuyChannelId ? `<#${params.instantBuyChannelId}>` : '#instant-buy';
+
+  const fields = [
+    {
+      name: '💵 Option 1 — USDT (BNB Smart Chain / BEP20)',
+      value: [
+        '• **Network:** `BEP20 (BNB Smart Chain)` **ONLY** *(Do NOT send TRC20 / ERC20 / SOL)*',
+        '• **Verification Speed:** Instant (~3–5s on-chain, or **0-fee instant** via Binance Off-chain Transfer ID)',
+        '• **Official Deposit Address:**',
+        `\`\`\`\n${params.usdtWallet || 'Not configured yet (/setwallet)'}\n\`\`\``,
+      ].join('\n'),
+      inline: false,
+    },
+    {
+      name: '🪙 Option 2 — Litecoin (LTC Mainnet)',
+      value: [
+        '• **Network:** `Litecoin Mainnet (LTC)` **ONLY**',
+        `• **Verification Speed:** Automatic after **${params.minLtcConfirmations} confirmation** (~2–3m) or instant via Binance Off-chain Transfer ID`,
+        '• **Official Deposit Address:**',
+        `\`\`\`\n${params.ltcWallet || 'Not configured yet (/setwallet)'}\n\`\`\``,
+      ].join('\n'),
+      inline: false,
+    },
+  ];
+
+  if (params.binancePayId && params.binancePayId.trim()) {
+    fields.push({
+      name: '🟡 Option 3 — Binance Pay (USDT • 0 Fee • No Minimum)',
+      value: [
+        '• **How to Send:** Binance App / Web → **Pay → Send → Binance ID** (Currency: `USDT`)',
+        '• **Verification Speed:** Instant (~2 seconds) using your **Binance Pay Order ID**',
+        '• **Official Binance ID (UID):**',
+        `\`\`\`\n${params.binancePayId.trim()}\n\`\`\``,
+      ].join('\n'),
+      inline: false,
+    });
+  }
+
+  fields.push({
+    name: '⚠️ Important Payment Rules',
+    value: [
+      `• Always create an order in ${buyRef} **before** transferring so your stock is reserved.`,
+      '• Send the **exact invoice amount** (ensure exchange/network withdrawal fees are covered on your side).',
+      '• Each TXID / Order ID can only be claimed **once** and must be submitted within **15 minutes** of creating your order.',
+    ].join('\n'),
+    inline: false,
+  });
 
   return new EmbedBuilder()
     .setColor(PANEL_ACCENT_COLOR)
     .setTitle(`💳 ${params.brandName.toUpperCase()} • PAYMENT METHODS`)
     .setDescription(
       [
-        '> **Crypto-Only Direct Settlement • 0% Gateway Fees • 24/7 On-Chain Verification**',
+        '> **Crypto-Only Direct Settlement • 0% Gateway Fees • 24/7 Automated Verification**',
         '',
-        'We accept **USDT (BEP20)** and **Litecoin (LTC)** with instant automated TXID verification directly against the blockchain.',
+        'We accept **USDT (BEP20)**, **Litecoin (LTC)**, and **Binance Pay (0 Fee)** with instant automated verification.',
       ].join('\n')
     )
-    .addFields(
-      {
-        name: '💵 Option 1 — USDT (BNB Smart Chain / BEP20)',
-        value: [
-          '• **Network:** `BEP20 (BNB Smart Chain)` **ONLY** *(Do NOT send TRC20 / ERC20 / SOL)*',
-          '• **Verification Speed:** Instant (~3–5s on-chain, or **0-fee instant** via Binance Off-chain Transfer ID)',
-          '• **Official Deposit Address:**',
-          `\`\`\`\n${params.usdtWallet || 'Not configured yet (/setwallet)'}\n\`\`\``,
-        ].join('\n'),
-        inline: false,
-      },
-      {
-        name: '🪙 Option 2 — Litecoin (LTC Mainnet)',
-        value: [
-          '• **Network:** `Litecoin Mainnet (LTC)` **ONLY**',
-          `• **Verification Speed:** Automatic after **${params.minLtcConfirmations} confirmation** (~2–3m) or instant via Binance Off-chain Transfer ID`,
-          '• **Official Deposit Address:**',
-          `\`\`\`\n${params.ltcWallet || 'Not configured yet (/setwallet)'}\n\`\`\``,
-        ].join('\n'),
-        inline: false,
-      },
-      {
-        name: '⚠️ Important Payment Rules',
-        value: [
-          `• Always create an order in ${buyRef} **before** transferring so your stock is reserved.`,
-          '• Send the **exact invoice amount** (ensure exchange/network withdrawal fees are covered on your side).',
-          '• Each TXID can only be claimed **once** and must be submitted within **15 minutes** of creating your order.',
-        ].join('\n'),
-        inline: false,
-      }
-    )
+    .addFields(fields)
     .setFooter({ text: `${params.brandName} • Double-check network & address before sending` })
     .setTimestamp();
 }
@@ -298,8 +326,8 @@ export function buildHowToBuyEmbed(params: {
       {
         name: '02 ▸ Choose Crypto & Quantity',
         value: [
-          'Pick **💵 USDT (BEP20)** or **🪙 LTC**, then enter the quantity you want (e.g. `10`, `50`, `100`).',
-          'The bot will **lock your stock for 15 minutes** and display your private invoice with the exact total & deposit address.',
+          'Pick **💵 USDT (BEP20)**, **🪙 LTC**, or **🟡 Binance Pay (0 Fee)**, then enter the quantity you want (e.g. `10`, `50`, `100`).',
+          'The bot will **lock your stock for 15 minutes** and display your private invoice with the exact total & deposit address / Binance ID.',
         ].join('\n'),
         inline: false,
       },
@@ -391,5 +419,6 @@ export function buildTicketPanelMessage(brandName: string): {
 }
 
 export function formatCurrencyName(currency: PaymentCurrency): string {
+  if (currency === 'BINANCE_PAY') return 'Binance Pay (USDT)';
   return currency === 'USDT_BEP20' ? 'USDT (BEP20)' : 'LTC';
 }
