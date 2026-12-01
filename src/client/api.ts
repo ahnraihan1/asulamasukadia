@@ -237,6 +237,34 @@ export interface BatchRunState {
   proxyTotalBlockedRequests?: number;
 }
 
+export interface DiscordStockStatus {
+  enabled: boolean;
+  intervalMinutes: number;
+  lastDepositAt: string | null;
+  nextDepositAt: string | null;
+  lastDepositedCount: number;
+  lastBotSyncedCount: number;
+  totalDepositedCount: number;
+  availableInVault: number;
+  totalInDiscordStock: number;
+  syncedToBotCount: number;
+  pendingBotSyncCount: number;
+  botDbFound: boolean;
+  botDbPath: string;
+}
+
+export interface DiscordStockItem {
+  id: string;
+  sourceAccountId: string | null;
+  robloxUsername: string;
+  robloxUserId: string | null;
+  sourceMode: 'AUTO_20M' | 'MANUAL';
+  discordBotSynced: boolean;
+  discordBotSyncedAt: string | null;
+  depositedAt: string;
+  hasCredential: boolean;
+}
+
 class ApiClient {
   private csrfToken: string | null = null;
 

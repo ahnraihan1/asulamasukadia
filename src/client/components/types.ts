@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BatchRunState } from '../api.js';
 
-export type ActiveTab = 'generator' | 'jobs' | 'accounts' | 'logs' | 'settings';
+export type ActiveTab = 'generator' | 'jobs' | 'accounts' | 'discord-stock' | 'logs' | 'settings';
 
 export type WindowSplitMode = 'AUTO' | 'COLUMNS' | 'GRID';
 export type BirthGender = 'MALE' | 'FEMALE' | 'RANDOM';

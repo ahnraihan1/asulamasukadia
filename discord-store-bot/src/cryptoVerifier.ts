@@ -1,0 +1,446 @@
+import { PaymentCurrency } from './storeDb.js';
+
+export const BSC_USDT_CONTRACT = '0x55d398326f99059ff775485246999027b3197955';
+export const ERC20_TRANSFER_TOPIC =
+  '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+const BSC_RPC_ENDPOINTS = [
+  'https://bsc-dataseed.binance.org',
+  'https://bsc-dataseed1.defibit.io',
+  'https://bsc-dataseed1.ninicoin.io',
+  'https://bsc-rpc.publicnode.com',
+];
+
+export interface TxVerificationResult {
+  ok: boolean;
+  normalizedTxid: string;
+  amountReceived: number;
+  confirmations: number;
+  explorerUrl: string;
+  error?: string;
+}
+
+export interface BscTxReceipt {
+  status?: string;
+  blockNumber?: string;
+  logs?: Array<{
+    address?: string;
+    topics?: string[];
+    data?: string;
+  }>;
+}
+
+export interface LitecoinspaceTx {
+  txid: string;
+  status?: {
+    confirmed: boolean;
+    block_height?: number;
+    block_time?: number;
+  };
+  vout?: Array<{
+    scriptpubkey_address?: string;
+    value?: number;
+  }>;
+}
+
+/**
+ * Extracts a clean TXID even if the buyer pasted a full explorer URL (BscScan / Litecoinspace / etc.)
+ */
+export function extractTxidFromInput(rawInput: string, currency: PaymentCurrency): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  if (currency === 'USDT_BEP20') {
+    const match = trimmed.match(/(?:0x)?([0-9a-fA-F]{64})/);
+    if (!match) return null;
+    return `0x${match[1].toLowerCase()}`;
+  }
+
+  // LTC: 64-char hex without 0x prefix
+  const match = trimmed.match(/\b([0-9a-fA-F]{64})\b/);
+  if (!match) return null;
+  return match[1].toLowerCase();
+}
+
+export function getExplorerUrl(currency: PaymentCurrency, txid: string): string {
+  if (currency === 'USDT_BEP20') {
+    return `https://bscscan.com/tx/${txid}`;
+  }
+  return `https://litecoinspace.org/tx/${txid}`;
+}
+
+export function parseBscUsdtTransferReceipt(params: {
+  receipt: BscTxReceipt | null;
+  txid: string;
+  expectedWallet: string;
+  expectedAmount: number;
+  blockTimestampSec?: number | null;
+  maxAgeHours: number;
+  nowMs?: number;
+}): TxVerificationResult {
+  const explorerUrl = getExplorerUrl('USDT_BEP20', params.txid);
+
+  if (!params.receipt) {
+    return {
+      ok: false,
+      normalizedTxid: params.txid,
+      amountReceived: 0,
+      confirmations: 0,
+      explorerUrl,
+      error:
+        'USDT BEP20 transaction not found on BNB Smart Chain yet. Please ensure the transfer is confirmed and sent on the **BEP20 (BSC)** network.',
+    };
+  }
+
+  if (params.receipt.status !== '0x1') {
+    return {
+      ok: false,
+      normalizedTxid: params.txid,
+      amountReceived: 0,
+      confirmations: 0,
+      explorerUrl,
+      error: 'This BSC transaction failed / reverted on-chain.',
+    };
+  }
+
+  const nowSec = Math.floor((params.nowMs ?? Date.now()) / 1000);
+  if (params.blockTimestampSec && nowSec - params.blockTimestampSec > params.maxAgeHours * 3600) {
+    return {
+      ok: false,
+      normalizedTxid: params.txid,
+      amountReceived: 0,
+      confirmations: 1,
+      explorerUrl,
+      error: `Transaction is too old (older than ${params.maxAgeHours} hours). Please submit a fresh transfer for this order.`,
+    };
+  }
+
+  const targetAddr = params.expectedWallet.trim().toLowerCase().replace(/^0x/, '');
+  let totalRawWei = 0n;
+
+  for (const log of params.receipt.logs ?? []) {
+    const contract = (log.address || '').toLowerCase();
+    const topic0 = (log.topics?.[0] || '').toLowerCase();
+    const topicTo = (log.topics?.[2] || '').toLowerCase().replace(/^0x/, '');
+
+    if (contract !== BSC_USDT_CONTRACT) continue;
+    if (topic0 !== ERC20_TRANSFER_TOPIC) continue;
+    if (topicTo.length < 40) continue;
+
+    const toAddr = topicTo.slice(-40);
+    if (toAddr !== targetAddr) continue;
+
+    try {
+      const value = BigInt(log.data || '0x0');
+      totalRawWei += value;
+    } catch {
+      // ignore malformed log data
+    }
+  }
+
+  // BSC USDT has 18 decimals: divide by 10^12 first, then by 1e6 for 6-decimal precision
+  const amountReceived = Number(totalRawWei / 1_000_000_000_000n) / 1_000_000;
+
+  if (amountReceived <= 0) {
+    return {
+      ok: false,
+      normalizedTxid: params.txid,
+      amountReceived: 0,
+      confirmations: 1,
+      explorerUrl,
+      error:
+        'No USDT (BEP20) transfer to the store deposit address was found in this TXID. Make sure you sent USDT (not BNB/another token) to the exact invoice address.',
+    };
+  }
+
+  const minAcceptable = Number((params.expectedAmount * 0.99).toFixed(6));
+  if (amountReceived < minAcceptable) {
+    return {
+      ok: false,
+      normalizedTxid: params.txid,
+      amountReceived,
+      confirmations: 1,
+      explorerUrl,
+      error: `Insufficient transfer amount! Received **${amountReceived} USDT**, required at least **${params.expectedAmount} USDT**.`,
+    };
+  }
+
+  return {
+    ok: true,
+    normalizedTxid: params.txid,
+    amountReceived,
+    confirmations: 1,
+    explorerUrl,
+  };
+}
+
+export function parseLitecoinspaceTx(params: {
+  tx: LitecoinspaceTx | null;
+  tipHeight: number | null;
+  txid: string;
+  expectedWallet: string;
+  expectedAmount: number;
+  minConfirmations: number;
+  maxAgeHours: number;
+  nowMs?: number;
+}): TxVerificationResult {
+  const explorerUrl = getExplorerUrl('LTC', params.txid);
+
+  if (!params.tx) {
+    return {
+      ok: false,
+      normalizedTxid: params.txid,
+      amountReceived: 0,
+      confirmations: 0,
+      explorerUrl,
+      error: 'Litecoin TXID not found on-chain. Double-check your TXID or wait a few seconds.',
+    };
+  }
+
+  const expectedTrim = params.expectedWallet.trim();
+  const isBech32 = expectedTrim.toLowerCase().startsWith('ltc1');
+
+  let totalLitoshis = 0;
+  for (const out of params.tx.vout ?? []) {
+    const addr = (out.scriptpubkey_address || '').trim();
+    if (!addr) continue;
+    const matches = isBech32
+      ? addr.toLowerCase() === expectedTrim.toLowerCase()
+      : addr === expectedTrim;
+    if (matches) {
+      totalLitoshis += Number(out.value || 0);
+    }
+  }
+
+  const amountReceived = Number((totalLitoshis / 1e8).toFixed(8));
+  const confirmed = Boolean(params.tx.status?.confirmed);
+  const blockHeight = params.tx.status?.block_height;
+  const confirmations =
+    confirmed && blockHeight && params.tipHeight && params.tipHeight >= blockHeight
+      ? params.tipHeight - blockHeight + 1
+      : confirmed
+        ? 1
+        : 0;
+
+  if (amountReceived <= 0) {
+    return {
+      ok: false,
+      normalizedTxid: params.txid,
+      amountReceived: 0,
+      confirmations,
+      explorerUrl,
+      error: 'No LTC output to the store deposit address was found in this TXID.',
+    };
+  }
+
+  if (confirmations < params.minConfirmations) {
+    return {
+      ok: false,
+      normalizedTxid: params.txid,
+      amountReceived,
+      confirmations,
+      explorerUrl,
+      error: `Transfer of **${amountReceived} LTC** detected, currently at **${confirmations}/${params.minConfirmations}** confirmations. Please wait ~2 minutes and click **Submit TXID** again.`,
+    };
+  }
+
+  const nowSec = Math.floor((params.nowMs ?? Date.now()) / 1000);
+  const blockTime = params.tx.status?.block_time;
+  if (blockTime && nowSec - blockTime > params.maxAgeHours * 3600) {
+    return {
+      ok: false,
+      normalizedTxid: params.txid,
+      amountReceived,
+      confirmations,
+      explorerUrl,
+      error: `LTC transaction is too old (older than ${params.maxAgeHours} hours). Please submit a fresh transfer for this order.`,
+    };
+  }
+
+  const minAcceptable = Number((params.expectedAmount * 0.99).toFixed(8));
+  if (amountReceived < minAcceptable) {
+    return {
+      ok: false,
+      normalizedTxid: params.txid,
+      amountReceived,
+      confirmations,
+      explorerUrl,
+      error: `Insufficient transfer amount! Received **${amountReceived} LTC**, required at least **${params.expectedAmount} LTC**.`,
+    };
+  }
+
+  return {
+    ok: true,
+    normalizedTxid: params.txid,
+    amountReceived,
+    confirmations,
+    explorerUrl,
+  };
+}
+
+async function callBscRpc<T>(method: string, params: unknown[]): Promise<T> {
+  let lastError: unknown = null;
+  for (const endpoint of BSC_RPC_ENDPOINTS) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as { result?: T; error?: { message?: string } };
+      if (json.error) throw new Error(json.error.message || 'RPC error');
+      return json.result as T;
+    } catch (err) {
+      lastError = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(
+    `Failed to reach BSC RPC nodes: ${lastError instanceof Error ? lastError.message : String(lastError)}`
+  );
+}
+
+export async function verifyCryptoTxid(params: {
+  currency: PaymentCurrency;
+  rawTxid: string;
+  expectedWallet: string;
+  expectedAmount: number;
+  minLtcConfirmations: number;
+  maxAgeHours: number;
+}): Promise<TxVerificationResult> {
+  const wallet = params.expectedWallet.trim();
+  if (!wallet) {
+    return {
+      ok: false,
+      normalizedTxid: params.rawTxid.trim(),
+      amountReceived: 0,
+      confirmations: 0,
+      explorerUrl: '',
+      error: `Store deposit wallet for ${params.currency} is not configured yet (/setwallet).`,
+    };
+  }
+
+  const normalized = extractTxidFromInput(params.rawTxid, params.currency);
+  if (!normalized) {
+    return {
+      ok: false,
+      normalizedTxid: params.rawTxid.trim(),
+      amountReceived: 0,
+      confirmations: 0,
+      explorerUrl: '',
+      error:
+        params.currency === 'USDT_BEP20'
+          ? 'Invalid USDT BEP20 TXID format. Must be a 64-character hex hash (e.g. `0x...`).'
+          : 'Invalid LTC TXID format. Must be a 64-character hex hash.',
+    };
+  }
+
+  if (params.currency === 'USDT_BEP20') {
+    const receipt = await callBscRpc<BscTxReceipt | null>('eth_getTransactionReceipt', [normalized]);
+    let blockTimestampSec: number | null = null;
+    if (receipt?.blockNumber) {
+      try {
+        const block = await callBscRpc<{ timestamp?: string } | null>('eth_getBlockByNumber', [
+          receipt.blockNumber,
+          false,
+        ]);
+        if (block?.timestamp) {
+          blockTimestampSec = Number(BigInt(block.timestamp));
+        }
+      } catch {
+        // non-fatal if timestamp lookup fails
+      }
+    }
+
+    return parseBscUsdtTransferReceipt({
+      receipt,
+      txid: normalized,
+      expectedWallet: wallet,
+      expectedAmount: params.expectedAmount,
+      blockTimestampSec,
+      maxAgeHours: params.maxAgeHours,
+    });
+  }
+
+  // LTC via Litecoinspace (with BlockCypher fallback)
+  let tx: LitecoinspaceTx | null = null;
+  let tipHeight: number | null = null;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    try {
+      const [txRes, tipRes] = await Promise.all([
+        fetch(`https://litecoinspace.org/api/tx/${normalized}`, { signal: controller.signal }),
+        fetch('https://litecoinspace.org/api/blocks/tip/height', { signal: controller.signal }),
+      ]);
+      if (txRes.status === 404) {
+        tx = null;
+      } else if (txRes.ok) {
+        tx = (await txRes.json()) as LitecoinspaceTx;
+      } else {
+        throw new Error(`litecoinspace HTTP ${txRes.status}`);
+      }
+      if (tipRes.ok) {
+        const tipNum = Number(await tipRes.text());
+        if (Number.isFinite(tipNum)) tipHeight = tipNum;
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // Fallback to BlockCypher public LTC API
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    try {
+      const res = await fetch(`https://api.blockcypher.com/v1/ltc/main/txs/${normalized}`, {
+        signal: controller.signal,
+      });
+      if (res.status === 404) {
+        tx = null;
+      } else if (res.ok) {
+        const data = (await res.json()) as {
+          hash: string;
+          confirmations?: number;
+          confirmed?: string;
+          block_height?: number;
+          outputs?: Array<{ value: number; addresses?: string[] }>;
+        };
+        const confs = Number(data.confirmations || 0);
+        tx = {
+          txid: data.hash,
+          status: {
+            confirmed: confs > 0,
+            block_height: data.block_height,
+            block_time: data.confirmed ? Math.floor(new Date(data.confirmed).getTime() / 1000) : undefined,
+          },
+          vout: (data.outputs || []).flatMap((o) =>
+            (o.addresses || []).map((addr) => ({ scriptpubkey_address: addr, value: o.value }))
+          ),
+        };
+        if (data.block_height && confs > 0) {
+          tipHeight = data.block_height + confs - 1;
+        }
+      } else {
+        throw new Error(`blockcypher HTTP ${res.status}`);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return parseLitecoinspaceTx({
+    tx,
+    tipHeight,
+    txid: normalized,
+    expectedWallet: wallet,
+    expectedAmount: params.expectedAmount,
+    minConfirmations: params.minLtcConfirmations,
+    maxAgeHours: params.maxAgeHours,
+  });
+}

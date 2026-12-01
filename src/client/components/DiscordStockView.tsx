@@ -1,0 +1,367 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Send,
+  RefreshCw,
+  Download,
+  Trash2,
+  Search,
+  Clock,
+  CheckCircle2,
+  AlertTriangle,
+  Power,
+} from 'lucide-react';
+import { DiscordStockItem, DiscordStockStatus, PaginatedMeta, UserInfo } from '../api.js';
+
+interface DiscordStockViewProps {
+  user: UserInfo;
+  status: DiscordStockStatus | null;
+  items: DiscordStockItem[];
+  meta: PaginatedMeta;
+  search: string;
+  setSearch: (v: string) => void;
+  syncFilter: 'ALL' | 'SYNCED' | 'PENDING';
+  setSyncFilter: (v: 'ALL' | 'SYNCED' | 'PENDING') => void;
+  busy: boolean;
+  onToggleAutoDeposit: (enabled: boolean) => void;
+  onDepositNow: () => void;
+  onSyncPendingToBot: () => void;
+  onLoadPage: (page: number) => void;
+  onExportAll: () => void;
+  onDeleteItem: (id: string) => void;
+  onClearAll: () => void;
+}
+
+function formatRemainingCountdown(nextIso: string | null, nowMs: number): string {
+  if (!nextIso) return '—';
+  const diffSec = Math.max(0, Math.floor((new Date(nextIso).getTime() - nowMs) / 1000));
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  return `${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`;
+}
+
+export function DiscordStockView({
+  user,
+  status,
+  items,
+  meta,
+  search,
+  setSearch,
+  syncFilter,
+  setSyncFilter,
+  busy,
+  onToggleAutoDeposit,
+  onDepositNow,
+  onSyncPendingToBot,
+  onLoadPage,
+  onExportAll,
+  onDeleteItem,
+  onClearAll,
+}: DiscordStockViewProps) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const enabled = Boolean(status?.enabled);
+
+  return (
+    <div className="space-y-4">
+      {/* Top Status & Controls Card */}
+      <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/55 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Send className="h-5 w-5 text-cyan-400" />
+            <div>
+              <h2 className="text-sm font-black tracking-tight text-zinc-100">
+                Table Stock Akun Discord (Auto-Setor 20 Menit)
+              </h2>
+              <p className="text-xs text-zinc-400">
+                Akun hasil generate di Accounts Vault otomatis berpindah ke tabel ini tiap 20 menit &amp; langsung masuk stok Bot Discord Store.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onToggleAutoDeposit(!enabled)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 font-mono text-xs font-black transition cursor-pointer disabled:opacity-50 ${
+                enabled
+                  ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                  : 'border-zinc-700 bg-zinc-950/70 text-zinc-300 hover:bg-zinc-800'
+              }`}
+            >
+              <Power className="h-3.5 w-3.5" />
+              <span>{enabled ? 'AUTO-SETOR 20 MENIT: ON' : 'AUTO-SETOR 20 MENIT: OFF'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy || (status?.availableInVault ?? 0) === 0}
+              onClick={onDepositNow}
+              className="aax-btn-gold inline-flex items-center gap-1.5 px-4 py-2 font-mono text-xs disabled:opacity-50 cursor-pointer"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>SETOR SEKARANG ({status?.availableInVault ?? 0})</span>
+            </button>
+          </div>
+        </div>
+
+        {/* KPI Grid */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3">
+            <div className="font-mono text-[11px] text-zinc-400">Siap Disetor (Vault)</div>
+            <div className="mt-1 font-mono text-xl font-black text-amber-300 tabular-nums">
+              {(status?.availableInVault ?? 0).toLocaleString('id-ID')}
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">Akun REGISTERED di Vault</div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3">
+            <div className="font-mono text-[11px] text-zinc-400">Total Stock Akun Discord</div>
+            <div className="mt-1 font-mono text-xl font-black text-cyan-300 tabular-nums">
+              {(status?.totalInDiscordStock ?? 0).toLocaleString('id-ID')}
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">
+              Tersync Bot: {status?.syncedToBotCount ?? 0} • Pending: {status?.pendingBotSyncCount ?? 0}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3">
+            <div className="flex items-center gap-1 font-mono text-[11px] text-zinc-400">
+              <Clock className="h-3 w-3 text-emerald-400" />
+              <span>Jadwal Setor Berikutnya</span>
+            </div>
+            <div className="mt-1 font-mono text-xl font-black text-emerald-300 tabular-nums">
+              {enabled ? formatRemainingCountdown(status?.nextDepositAt ?? null, nowMs) : 'OFF'}
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500">
+              Interval: {status?.intervalMinutes ?? 20} menit
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3">
+            <div className="font-mono text-[11px] text-zinc-400">Koneksi Bot Discord</div>
+            <div className="mt-1 flex items-center gap-1.5 font-mono text-sm font-black">
+              {status?.botDbFound ? (
+                <>
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                  <span className="text-emerald-300">TERHUBUNG</span>
+                </>
+              ) : (
+                <>
+                  <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+                  <span className="text-amber-300">DB BOT BELUM ADA</span>
+                </>
+              )}
+            </div>
+            <div className="mt-0.5 text-[11px] text-zinc-500 truncate" title={status?.botDbPath}>
+              discord-store-bot/data/store.sqlite
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Filter, Toolbar & Table */}
+      <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/55 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
+            <div className="relative flex-1 max-w-xs">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') onLoadPage(1);
+                }}
+                placeholder="Cari username di stock Discord..."
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950/70 pl-8 pr-3 py-2 text-xs text-zinc-100"
+              />
+            </div>
+
+            <select
+              value={syncFilter}
+              onChange={(e) => setSyncFilter(e.target.value as 'ALL' | 'SYNCED' | 'PENDING')}
+              className="rounded-xl border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-100"
+            >
+              <option value="ALL">Semua Status Sync</option>
+              <option value="SYNCED">Sudah Masuk Bot Discord</option>
+              <option value="PENDING">Pending Sync Bot</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => onLoadPage(1)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950/70 px-3 py-2 font-mono text-xs text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Refresh</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {(status?.pendingBotSyncCount ?? 0) > 0 && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onSyncPendingToBot}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 py-2 font-mono text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Sync {status?.pendingBotSyncCount} Pending ke Bot</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={busy || meta.total === 0}
+              onClick={onExportAll}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 font-mono text-xs font-bold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export .txt ({meta.total})</span>
+            </button>
+
+            {user.role === 'ADMIN' && meta.total > 0 && (
+              confirmClear ? (
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-950/50 px-2.5 py-1.5">
+                  <span className="font-mono text-[11px] text-rose-200">Hapus semua?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmClear(false);
+                      onClearAll();
+                    }}
+                    className="rounded-lg bg-rose-600 px-2 py-0.5 font-mono text-[11px] font-bold text-white cursor-pointer"
+                  >
+                    YA
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(false)}
+                    className="rounded-lg bg-zinc-800 px-2 py-0.5 font-mono text-[11px] text-zinc-200 cursor-pointer"
+                  >
+                    BATAL
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmClear(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-950/40 px-3 py-2 font-mono text-xs font-bold text-rose-200 hover:bg-rose-900/50 cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Hapus Semua</span>
+                </button>
+              )
+            )}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto rounded-xl border border-zinc-800/80 bg-zinc-950/50">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-zinc-800 bg-zinc-900/70 font-mono text-[11px] uppercase text-zinc-400">
+              <tr>
+                <th className="px-3.5 py-2.5">Username</th>
+                <th className="px-3.5 py-2.5">Mode Setor</th>
+                <th className="px-3.5 py-2.5">Status Bot Discord</th>
+                <th className="px-3.5 py-2.5">Waktu Disetor</th>
+                <th className="px-3.5 py-2.5 text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-800/60">
+              {items.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-8 text-center text-zinc-400">
+                    Belum ada akun di tabel <strong>Stock Akun Discord</strong>. Aktifkan tombol{' '}
+                    <strong>Setor ke Akun Discord</strong> sebelum generate atau klik <strong>Setor Sekarang</strong>.
+                  </td>
+                </tr>
+              ) : (
+                items.map((item) => (
+                  <tr key={item.id} className="hover:bg-zinc-800/30">
+                    <td className="px-3.5 py-2.5 font-mono font-bold text-zinc-100">
+                      {item.robloxUsername}
+                    </td>
+                    <td className="px-3.5 py-2.5">
+                      <span
+                        className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                          item.sourceMode === 'AUTO_20M'
+                            ? 'border-cyan-500/35 bg-cyan-500/15 text-cyan-200'
+                            : 'border-amber-500/35 bg-amber-500/15 text-amber-200'
+                        }`}
+                      >
+                        {item.sourceMode === 'AUTO_20M' ? 'AUTO 20 MENIT' : 'MANUAL'}
+                      </span>
+                    </td>
+                    <td className="px-3.5 py-2.5">
+                      {item.discordBotSynced ? (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-200">
+                          <CheckCircle2 className="h-3 w-3" />
+                          SYNCED TO BOT
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200">
+                          <Clock className="h-3 w-3" />
+                          PENDING SYNC
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3.5 py-2.5 font-mono text-[11px] text-zinc-400">
+                      {new Date(item.depositedAt).toLocaleString('id-ID')}
+                    </td>
+                    <td className="px-3.5 py-2.5 text-right">
+                      {user.role === 'ADMIN' && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteItem(item.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-950/35 px-2 py-1 font-mono text-[11px] text-rose-200 hover:bg-rose-900/45 cursor-pointer"
+                          title="Hapus dari tabel Stock Akun Discord"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Pagination */}
+        {meta.totalPages > 1 && (
+          <div className="flex items-center justify-between pt-1 font-mono text-xs text-zinc-400">
+            <span>
+              Halaman {meta.page} / {meta.totalPages} ({meta.total} akun)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={meta.page <= 1}
+                onClick={() => onLoadPage(meta.page - 1)}
+                className="rounded-lg border border-zinc-700 px-3 py-1 disabled:opacity-40 cursor-pointer"
+              >
+                Prev
+              </button>
+              <button
+                type="button"
+                disabled={meta.page >= meta.totalPages}
+                onClick={() => onLoadPage(meta.page + 1)}
+                className="rounded-lg border border-zinc-700 px-3 py-1 disabled:opacity-40 cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
