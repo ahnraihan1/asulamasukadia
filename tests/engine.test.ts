@@ -2281,5 +2281,84 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
     });
+
+    it('strictly locks HProxy country across 4+ retries and immediately aborts roblox.cn China redirects', async () => {
+      const net = await import('node:net');
+
+      // 1) HProxy must NEVER drop -country-th even after 4+ retries (prevents leaking into global/CN pool)
+      const observedAuths: string[] = [];
+      let hits = 0;
+      const mockServer = net.createServer((sock) => {
+        sock.once('data', (chunk) => {
+          const m = chunk.toString('latin1').match(/Proxy-Authorization:\s*Basic\s+([A-Za-z0-9+/=]+)/i);
+          observedAuths.push(m ? Buffer.from(m[1], 'base64').toString('utf8') : '');
+          hits++;
+          if (hits <= 4) {
+            sock.end('HTTP/1.1 568 Session error\r\nContent-Length: 0\r\n\r\n');
+            return;
+          }
+          sock.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK');
+        });
+      });
+      await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+      const port = (mockServer.address() as net.AddressInfo).port;
+      const chinaHosts: string[] = [];
+      const bridge = await LocalProxyBridge.start({
+        server: `http://127.0.0.1:${port}`,
+        username: 'e6f9kwxo46-country-th-session-init0001',
+        password: 'demoPass',
+        onChinaRedirect: (host) => {
+          chinaHosts.push(host);
+          BrowserAssistService.notifyManualSignupError(9, `IP China (${host})`);
+        },
+      });
+
+      try {
+        // Verify roblox.cn is blocked locally with 403 and wakes the worker immediately
+        const sinceMs = Date.now();
+        const waiter = BrowserAssistService.waitForHomeRedirectSignal(9, 4000, sinceMs);
+        const cnResp = await new Promise<string>((resolve, reject) => {
+          const c = net.connect(bridge.port, '127.0.0.1', () => {
+            c.write('CONNECT www.roblox.cn:443 HTTP/1.1\r\nHost: www.roblox.cn:443\r\n\r\n');
+          });
+          let out = '';
+          c.on('data', (d) => (out += d.toString('latin1')));
+          c.on('end', () => resolve(out));
+          c.on('error', reject);
+        });
+        expect(cnResp).toContain('403 Forbidden');
+        expect(cnResp).toContain('X-RAGE-Blocked: roblox-cn-geo');
+        expect(chinaHosts).toEqual(['www.roblox.cn']);
+        expect(await waiter).toBe(true);
+        expect(BrowserAssistService.consumeManualSignupError(9, sinceMs)).toContain('www.roblox.cn');
+
+        // Verify strict -country-th preservation across 5 attempts
+        const okResp = await new Promise<string>((resolve, reject) => {
+          const c = net.connect(bridge.port, '127.0.0.1', () => {
+            c.write('GET http://www.roblox.com/ HTTP/1.1\r\nHost: www.roblox.com\r\n\r\n');
+          });
+          let out = '';
+          c.on('data', (d) => (out += d.toString('latin1')));
+          c.on('end', () => resolve(out));
+          c.on('error', reject);
+        });
+        expect(okResp).toContain('200 OK');
+        expect(observedAuths.length).toBe(5);
+        for (const auth of observedAuths) {
+          expect(auth).toMatch(/^e6f9kwxo46-country-th-session-[A-Za-z0-9]+:demoPass$/);
+        }
+        expect(new Set(observedAuths).size).toBe(5);
+      } finally {
+        bridge.close();
+        await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+      }
+
+      // 2) Verify userscript v1.5.3 includes roblox.cn fast-abort and is syntactically valid
+      const us = buildManualUserscriptSource();
+      expect(us).toContain('@version      1.5.3');
+      expect(us).toContain('https://www.roblox.cn/*');
+      expect(us).toContain('manual-error-signal');
+      expect(() => new Function(us)).not.toThrow();
+    });
   });
 });

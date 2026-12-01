@@ -955,6 +955,20 @@ apiV1Router.post(
   })
 );
 
+apiV1Router.post(
+  '/registration/manual-error-signal',
+  asyncHandler((req, res) => {
+    if (!isLoopbackRequest(req)) {
+      throw new ApiError(403, 'FORBIDDEN_NON_LOOPBACK', 'Signal endpoint only accessible on loopback');
+    }
+    const body = (req.body ?? {}) as { workerId?: unknown; reason?: unknown };
+    const workerId = resolveManualWorkerId(req, body.workerId);
+    const reason = typeof body.reason === 'string' ? body.reason : undefined;
+    BrowserAssistService.notifyManualSignupError(workerId, reason);
+    res.json({ success: true, data: { received: true, workerId: workerId ?? 0 } });
+  })
+);
+
 apiV1Router.get(
   '/registration/manual-autofill-bridge',
   asyncHandler((req, res) => {

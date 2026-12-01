@@ -1070,13 +1070,17 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.5.2
-// @description  Isi otomatis form CreateAccount Roblox per-worker (cookie loopback bersih, warmup PX, auto-recovery username, watchdog klik Continue/Add password/Sign Up, & cutoff /home 0-kuota)
+// @version      1.5.3
+// @description  Isi otomatis form CreateAccount Roblox per-worker (cookie loopback bersih, warmup PX, auto-recovery username, watchdog klik Continue/Add password/Sign Up, fast-abort roblox.cn 404 nginx, & cutoff /home 0-kuota)
 // @match        https://www.roblox.com/CreateAccount*
 // @match        https://www.roblox.com/createaccount*
 // @match        https://web.roblox.com/CreateAccount*
 // @match        https://www.roblox.com/home*
 // @match        https://web.roblox.com/home*
+// @match        https://www.roblox.cn/*
+// @match        https://roblox.cn/*
+// @match        http://www.roblox.cn/*
+// @match        http://roblox.cn/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
 // @connect      localhost
@@ -1096,6 +1100,26 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
 
   var initialWorkerId = resolveWorkerId();
   var homeHalted = false;
+
+  if (/(?:^|\\.)roblox\\.cn$/i.test(location.hostname)) {
+    var cnWid = resolveWorkerId() || initialWorkerId;
+    try {
+      GM_xmlhttpRequest({
+        method: 'POST',
+        url: '${cleanBase}/api/v1/registration/manual-error-signal',
+        headers: { 'Content-Type': 'application/json' },
+        data: JSON.stringify({
+          workerId: cnWid ? Number(cnWid) : 0,
+          reason: 'IP China terdeteksi (redirect ke ' + location.hostname + location.pathname + ')'
+        })
+      });
+    } catch (_e) {}
+    try { window.stop(); } catch (_e) {}
+    setTimeout(function() {
+      try { window.location.replace('about:blank'); } catch (_e) {}
+    }, 50);
+    return;
+  }
 
   function haltHomeAndSignal() {
     if (homeHalted) return;

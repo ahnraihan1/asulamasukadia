@@ -4,6 +4,7 @@ import net from 'node:net';
 export interface ProxyBridgeOptions {
   dataSaver?: boolean;
   blockHeavyMedia?: boolean;
+  onChinaRedirect?: (host: string) => void;
 }
 
 export interface BridgeUpstreamConfig extends ProxyBridgeOptions {
@@ -136,6 +137,11 @@ export const HEAVY_MEDIA_BLOCKED_EXACT = new Set<string>([
   'tr.rbxcdn.com',
 ]);
 
+export function isRobloxChinaHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase();
+  return h === 'roblox.cn' || h.endsWith('.roblox.cn');
+}
+
 /**
  * Memeriksa apakah hostname aman diblokir lokal sebelum membuka koneksi proxy upstream
  * guna menghemat kuota (tanpa menyentuh endpoint auth Roblox, PerimeterX, Arkose/FunCaptcha).
@@ -265,6 +271,7 @@ export class LocalProxyBridge {
   private initialPinPromise: Promise<void> | null = null;
   private dataSaver: boolean;
   private blockHeavyMedia: boolean;
+  private onChinaRedirect?: (host: string) => void;
   private bytesTransferred = 0;
   private proxiedRequests = 0;
   private blockedRequests = 0;
@@ -281,6 +288,7 @@ export class LocalProxyBridge {
     this.upstreamPort = Number(u.port || 80);
     this.dataSaver = upstream.dataSaver ?? true;
     this.blockHeavyMedia = upstream.blockHeavyMedia ?? false;
+    this.onChinaRedirect = upstream.onChinaRedirect;
     this.setAuth(upstream.username, upstream.password);
     this.server = net.createServer((c) => this.handle(c));
   }
@@ -341,21 +349,15 @@ export class LocalProxyBridge {
       const oldToken = extractEmbeddedStickyToken(user) || 'st';
       const basePrefix = oldToken.replace(/r\d+[0-9a-f]{4,}$/i, '').slice(0, 10) || 'st';
       const freshToken = allocateFreshStickyToken(`${basePrefix}r${attempt + 1}`);
-      let nextUser = replaceEmbeddedStickySession(user, freshToken);
-      if (isHProxy && attempt >= 3 && /-country-[a-z]{2}/i.test(nextUser)) {
-        nextUser = nextUser.replace(/-country-[a-z]{2}/gi, '');
-      }
+      // JANGAN pernah menghapus tag -country-xx pada HProxy agar IP tidak bocor ke pool global/China (roblox.cn)
+      const nextUser = replaceEmbeddedStickySession(user, freshToken);
       this.setAuth(nextUser, this.password);
       return true;
     }
 
     if (isHProxy) {
       const freshToken = allocateFreshStickyToken(`hpr${attempt + 1}`);
-      let base = user;
-      if (attempt >= 3 && /-country-[a-z]{2}/i.test(base)) {
-        base = base.replace(/-country-[a-z]{2}/gi, '');
-      }
-      const nextUser = base ? `${base}-session-${freshToken}` : `session-${freshToken}`;
+      const nextUser = user ? `${user}-session-${freshToken}` : `session-${freshToken}`;
       this.setAuth(nextUser, this.password);
       return true;
     }
@@ -401,6 +403,7 @@ export class LocalProxyBridge {
     this.upstreamPort = Number(u.port || 80);
     if (upstream.dataSaver !== undefined) this.dataSaver = upstream.dataSaver;
     if (upstream.blockHeavyMedia !== undefined) this.blockHeavyMedia = upstream.blockHeavyMedia;
+    if (upstream.onChinaRedirect !== undefined) this.onChinaRedirect = upstream.onChinaRedirect;
     this.sessionPinned = false;
     this.initialPinPromise = null;
     this.setAuth(upstream.username, upstream.password);
@@ -418,6 +421,7 @@ export class LocalProxyBridge {
   public updateOptions(options: ProxyBridgeOptions): void {
     if (options.dataSaver !== undefined) this.dataSaver = options.dataSaver;
     if (options.blockHeavyMedia !== undefined) this.blockHeavyMedia = options.blockHeavyMedia;
+    if (options.onChinaRedirect !== undefined) this.onChinaRedirect = options.onChinaRedirect;
   }
 
   public getStats(): ProxyBridgeStats {
@@ -505,6 +509,20 @@ export class LocalProxyBridge {
       const method = requestLine.split(/\s+/)[0]?.toUpperCase() || '';
 
       const targetHost = this.extractTargetHost(requestLine, rawHeaders);
+      if (isRobloxChinaHost(targetHost)) {
+        this.blockedRequests++;
+        try {
+          this.onChinaRedirect?.(targetHost);
+        } catch {
+          // ignore callback errors
+        }
+        if (!client.destroyed) {
+          client.end(
+            'HTTP/1.1 403 Forbidden\r\nX-RAGE-Blocked: roblox-cn-geo\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'
+          );
+        }
+        return;
+      }
       if (
         isBlockedByDataSaver(targetHost, {
           dataSaver: this.dataSaver,
@@ -708,6 +726,9 @@ export class LocalProxyBridge {
         const statusLine = respBuf.subarray(0, respBuf.indexOf('\r\n')).toString('latin1');
         const codeMatch = statusLine.match(/^HTTP\/\d\.\d\s+(\d{3})/i);
         const statusCode = codeMatch ? Number(codeMatch[1]) : 0;
+        const headersRaw = respBuf.subarray(0, hdrEnd).toString('latin1');
+        const isNginxProxy404 =
+          statusCode === 404 && /\r\nserver:\s*(?:nginx|openresty)/i.test(headersRaw);
 
         if (statusCode === 407) {
           upstream.destroy();
@@ -715,10 +736,7 @@ export class LocalProxyBridge {
           return;
         }
 
-        if (
-          isConnect &&
-          (statusCode === 502 || statusCode === 503 || statusCode === 504 || statusCode === 568)
-        ) {
+        if (isConnect && (statusCode < 200 || statusCode >= 300)) {
           upstream.destroy();
           resolve({ kind: 'HTTP_ERROR', retryable: true, is407: false, rawResponse: respBuf });
           return;
@@ -726,7 +744,7 @@ export class LocalProxyBridge {
 
         if (
           !isConnect &&
-          ((statusCode >= 502 && statusCode <= 504) || statusCode === 568) &&
+          ((statusCode >= 500 && statusCode <= 504) || statusCode === 568 || isNginxProxy404) &&
           clientRest.length === 0
         ) {
           upstream.destroy();

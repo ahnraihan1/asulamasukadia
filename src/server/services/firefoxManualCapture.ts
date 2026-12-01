@@ -230,6 +230,7 @@ export async function closeFirefoxManualInstance(params: {
 
 export const ROBLOX_TRACKING_DOMAINS = [
   'roblox.com',
+  'roblox.cn',
   'rbxcdn.com',
   'rbx.com',
   'robloxlabs.com',
