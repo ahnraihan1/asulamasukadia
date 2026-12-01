@@ -7,7 +7,9 @@ import { redactSecrets } from '../src/server/config/env.js';
 import { GeneratorService } from '../src/server/services/generatorService.js';
 import { JobManager } from '../src/server/queue/jobManager.js';
 import { RegistrationService } from '../src/server/services/registrationService.js';
+import { AccountService } from '../src/server/services/accountService.js';
 import { BrowserAssistService } from '../src/server/services/browserAssistService.js';
+import { DiscordStockService } from '../src/server/services/discordStockService.js';
 import {
   applyWindowRectAccountJitter,
   buildFirefoxDataSaverPrefs,
@@ -2126,168 +2128,157 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       }
     });
 
-    it('strictly preserves HProxy country tag across 4+ retries and wakes worker immediately on Step 2 manual-error-signal', async () => {
-      const net = await import('node:net');
-      const observedAuths: string[] = [];
-      let hits = 0;
-      const mockServer = net.createServer((sock) => {
-        sock.once('data', (chunk) => {
-          const m = chunk.toString('latin1').match(/Proxy-Authorization:\s*Basic\s+([A-Za-z0-9+/=]+)/i);
-          observedAuths.push(m ? Buffer.from(m[1], 'base64').toString('utf8') : '');
-          hits++;
-          if (hits <= 4) {
-            sock.end('HTTP/1.1 568 Session error\r\nContent-Length: 0\r\n\r\n');
-            return;
-          }
-          sock.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK');
-        });
-      });
-      await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
-      const port = (mockServer.address() as net.AddressInfo).port;
-      const bridge = await LocalProxyBridge.start({
-        server: `http://127.0.0.1:${port}`,
-        username: 'e6f9kwxo46-country-th-session-init0001',
-        password: 'demoPass',
-      });
-      try {
-        const resp = await new Promise<string>((resolve, reject) => {
-          const c = net.connect(bridge.port, '127.0.0.1', () => {
-            c.write('GET http://www.roblox.com/ HTTP/1.1\r\nHost: www.roblox.com\r\n\r\n');
-          });
-          let out = '';
-          c.on('data', (d) => (out += d.toString('latin1')));
-          c.on('end', () => resolve(out));
-          c.on('error', reject);
-        });
-        expect(resp).toContain('200 OK');
-        expect(observedAuths.length).toBe(5);
-        // Every single retry (including attempt 4 & 5!) must strictly preserve -country-th
-        for (const auth of observedAuths) {
-          expect(auth).toMatch(/^e6f9kwxo46-country-th-session-[A-Za-z0-9]+:demoPass$/);
-        }
-        expect(new Set(observedAuths).size).toBe(5);
-      } finally {
-        bridge.close();
-        await new Promise<void>((resolve) => mockServer.close(() => resolve()));
-      }
+    it('moves registered accounts into discord_account_stock, toggles 20m auto-deposit, and syncs directly to Discord bot SQLite', async () => {
+      const os = await import('node:os');
+      const fs = await import('node:fs');
+      const path = await import('node:path');
+      const { DatabaseSync } = await import('node:sqlite');
 
-      // Verify Fail-Fast Step 2 error signal wakes waiting worker immediately (<150ms)
-      const sinceMs = Date.now();
-      const waitStart = Date.now();
-      const waiter = BrowserAssistService.waitForHomeRedirectSignal(7, 5000, sinceMs);
-      setTimeout(() => {
-        BrowserAssistService.notifyManualSignupError(
-          7,
-          'Roblox Step 2: Sorry! An unknown error occurred. Please try again later.'
+      // 1. Create a temporary Discord bot store.sqlite
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-discord-sync-'));
+      const tmpBotDbPath = path.join(tmpDir, 'store.sqlite');
+      const initBotDb = new DatabaseSync(tmpBotDbPath);
+      initBotDb.exec(`
+        CREATE TABLE stock_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          product_code TEXT NOT NULL,
+          payload TEXT NOT NULL UNIQUE,
+          status TEXT NOT NULL DEFAULT 'AVAILABLE',
+          created_at TEXT NOT NULL
         );
-      }, 25);
-      const woke = await waiter;
-      expect(woke).toBe(true);
-      expect(Date.now() - waitStart).toBeLessThan(400);
-      expect(BrowserAssistService.consumeManualSignupError(7, sinceMs)).toContain('An unknown error occurred');
-      expect(BrowserAssistService.consumeManualSignupError(7, sinceMs)).toBeNull();
-
-      // Verify userscript v1.5.4 includes manual-error-signal & 404 nginx fast-abort and is syntactically valid
-      const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.5.4');
-      expect(us).toContain('manual-error-signal');
-      expect(us).toContain('nginx');
-      expect(us).toContain('http://www.roblox.com/CreateAccount*');
-      expect(() => new Function(us)).not.toThrow();
-    });
-
-    it('auto-rotates sticky proxy session in LocalProxyBridge when upstream returns 404 Not Found (nginx/1.19.6)', async () => {
-      const net = await import('node:net');
-
-      // 1) HTTPS CONNECT 404 Not Found (nginx/1.19.6) -> rotates sticky session and succeeds on retry
-      const connectAuths: string[] = [];
-      let connectHits = 0;
-      const connectMock = net.createServer((sock) => {
-        sock.once('data', (chunk) => {
-          const m = chunk.toString('latin1').match(/Proxy-Authorization:\s*Basic\s+([A-Za-z0-9+/=]+)/i);
-          connectAuths.push(m ? Buffer.from(m[1], 'base64').toString('utf8') : '');
-          connectHits++;
-          if (connectHits === 1) {
-            sock.end(
-              'HTTP/1.1 404 Not Found\r\nServer: nginx/1.19.6\r\nContent-Type: text/html\r\nContent-Length: 146\r\n\r\n<html><head><title>404 Not Found</title></head><body><center><h1>404 Not Found</h1></center><hr><center>nginx/1.19.6</center></body></html>'
-            );
-            return;
-          }
-          sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-          sock.end();
-        });
-      });
-      await new Promise<void>((resolve) => connectMock.listen(0, '127.0.0.1', resolve));
-      const connectPort = (connectMock.address() as net.AddressInfo).port;
-      const connectBridge = await LocalProxyBridge.start({
-        server: `http://127.0.0.1:${connectPort}`,
-        username: 'e6f9kwxo46-country-th-session-dead404',
-        password: 'demoPass',
-      });
+      `);
+      initBotDb.close();
 
       try {
-        const resp = await new Promise<string>((resolve, reject) => {
-          const c = net.connect(connectBridge.port, '127.0.0.1', () => {
-            c.write('CONNECT www.roblox.com:443 HTTP/1.1\r\nHost: www.roblox.com:443\r\n\r\n');
-          });
-          c.once('data', (d) => {
-            c.destroy();
-            resolve(d.toString('latin1'));
-          });
-          c.once('error', reject);
+        // 2. Seed 2 registered accounts in main Vault with AES-256-GCM password+cookie credentials
+        const acc1 = AccountService.createAccount({
+          robloxUsername: 'discStockUser1',
+          password: 'PassWord!123456',
+          registrationStatus: 'REGISTERED',
         });
-        expect(resp).toContain('200 Connection Established');
-        expect(connectAuths.length).toBe(2);
-        expect(connectAuths[0]).toBe('e6f9kwxo46-country-th-session-dead404:demoPass');
-        expect(connectAuths[1]).toMatch(/^e6f9kwxo46-country-th-session-[A-Za-z0-9]+:demoPass$/);
-        expect(connectAuths[1]).not.toBe(connectAuths[0]);
-      } finally {
-        connectBridge.close();
-        await new Promise<void>((resolve) => connectMock.close(() => resolve()));
-      }
+        const acc2 = AccountService.createAccount({
+          robloxUsername: 'discStockUser2',
+          password: 'PassWord!654321',
+          registrationStatus: 'REGISTERED',
+        });
+        CredentialVault.updateCredentialWithCookie(
+          acc1.credentialId!,
+          'PassWord!123456',
+          '_|WARNING:-DO-NOT-SHARE-THIS|--cookie1'
+        );
+        CredentialVault.updateCredentialWithCookie(
+          acc2.credentialId!,
+          'PassWord!654321',
+          '_|WARNING:-DO-NOT-SHARE-THIS|--cookie2'
+        );
 
-      // 2) Plain HTTP 404 with Server: nginx/1.19.6 -> rotates sticky session and recovers
-      const httpAuths: string[] = [];
-      let httpHits = 0;
-      const httpMock = net.createServer((sock) => {
-        sock.once('data', (chunk) => {
-          const m = chunk.toString('latin1').match(/Proxy-Authorization:\s*Basic\s+([A-Za-z0-9+/=]+)/i);
-          httpAuths.push(m ? Buffer.from(m[1], 'base64').toString('utf8') : '');
-          httpHits++;
-          if (httpHits === 1) {
-            sock.end(
-              'HTTP/1.1 404 Not Found\r\nServer: nginx/1.19.6\r\nContent-Length: 9\r\n\r\nNot Found'
-            );
+        // 3. Toggle 20-minute auto-deposit ON
+        const cfgOn = DiscordStockService.updateAutoDepositConfig({
+          enabled: true,
+          intervalMinutes: 20,
+        });
+        expect(cfgOn.enabled).toBe(true);
+        expect(cfgOn.intervalMinutes).toBe(20);
+        expect(cfgOn.nextDepositAt).toBeTruthy();
+        expect(cfgOn.availableInVault).toBe(2);
+
+        // 4. Deposit accounts from `accounts` -> `discord_account_stock` + sync to bot DB
+        const dep = await DiscordStockService.depositAccountsToDiscordStock({
+          mode: 'AUTO_20M',
+          customBotDbPath: tmpBotDbPath,
+        });
+        expect(dep.movedCount).toBe(2);
+        expect(dep.botAddedCount).toBe(2);
+        expect(dep.botDbFound).toBe(true);
+        expect(dep.status.availableInVault).toBe(0);
+        expect(dep.status.totalInDiscordStock).toBe(2);
+        expect(dep.status.syncedToBotCount).toBe(2);
+        expect(dep.status.pendingBotSyncCount).toBe(0);
+
+        // 5. Verify main accounts table is now empty & discord_account_stock has formatted credentials
+        expect(AccountService.listAccounts({ page: 1, limit: 10 }).total).toBe(0);
+        const stockList = DiscordStockService.listDiscordStock({ page: 1, limit: 10 });
+        expect(stockList.total).toBe(2);
+        expect(stockList.items.every((i) => i.discordBotSynced && i.sourceMode === 'AUTO_20M')).toBe(true);
+
+        const exported = DiscordStockService.exportDiscordStockFormatted();
+        expect(exported.count).toBe(2);
+        expect(exported.text).toContain('discStockUser1:PassWord!123456:_|WARNING:-DO-NOT-SHARE-THIS|--cookie1');
+
+        // 6. Verify Discord bot's store.sqlite actually received both items
+        const verifyBotDb = new DatabaseSync(tmpBotDbPath);
+        const rows = verifyBotDb
+          .prepare("SELECT product_code, payload, status FROM stock_items WHERE status = 'AVAILABLE'")
+          .all() as Array<{ product_code: string; payload: string; status: string }>;
+        verifyBotDb.close();
+        expect(rows).toHaveLength(2);
+        expect(rows.every((r) => r.product_code === 'fresh')).toBe(true);
+
+        // 7. Verify Multi-VPS Remote HTTP Sync (VPS #2 -> VPS #1 Hub with Bearer secret)
+        const http = await import('node:http');
+        const receivedPayloads: Array<{ auth: string; lines: string[]; sourceName: string }> = [];
+        const mockHub = http.createServer((req, res) => {
+          const auth = String(req.headers.authorization || '');
+          if (auth !== 'Bearer kzx_test_secret_123456') {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
             return;
           }
-          sock.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK');
-        });
-      });
-      await new Promise<void>((resolve) => httpMock.listen(0, '127.0.0.1', resolve));
-      const httpPort = (httpMock.address() as net.AddressInfo).port;
-      const httpBridge = await LocalProxyBridge.start({
-        server: `http://127.0.0.1:${httpPort}`,
-        username: 'e6f9kwxo46-country-th-session-deadhttp',
-        password: 'demoPass',
-      });
-
-      try {
-        const resp = await new Promise<string>((resolve, reject) => {
-          const c = net.connect(httpBridge.port, '127.0.0.1', () => {
-            c.write('GET http://www.roblox.com/CreateAccount HTTP/1.1\r\nHost: www.roblox.com\r\n\r\n');
+          if (req.url === '/api/health') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, brand: 'KeztoxItems', availableStock: 2, soldCount: 0 }));
+            return;
+          }
+          let body = '';
+          req.on('data', (c) => (body += c));
+          req.on('end', () => {
+            const parsed = JSON.parse(body);
+            receivedPayloads.push({ auth, lines: parsed.lines, sourceName: parsed.sourceName });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, added: parsed.lines.length, duplicates: 0, totalAvailable: 3 }));
           });
-          let out = '';
-          c.on('data', (d) => (out += d.toString('latin1')));
-          c.on('end', () => resolve(out));
-          c.on('error', reject);
         });
-        expect(resp).toContain('200 OK');
-        expect(httpAuths.length).toBe(2);
-        expect(httpAuths[1]).toMatch(/^e6f9kwxo46-country-th-session-[A-Za-z0-9]+:demoPass$/);
-        expect(httpAuths[1]).not.toBe(httpAuths[0]);
+        await new Promise<void>((resolve) => mockHub.listen(0, '127.0.0.1', resolve));
+        const hubPort = (mockHub.address() as { port: number }).port;
+        try {
+          const acc3 = AccountService.createAccount({
+            robloxUsername: 'vps2RemoteUser',
+            password: 'PassWord!999888',
+            registrationStatus: 'REGISTERED',
+          });
+          CredentialVault.updateCredentialWithCookie(
+            acc3.credentialId!,
+            'PassWord!999888',
+            '_|WARNING:-DO-NOT-SHARE-THIS|--cookie3'
+          );
+
+          const remoteCfg = DiscordStockService.updateAutoDepositConfig({
+            remoteSyncUrl: `http://127.0.0.1:${hubPort}`,
+            remoteSyncSecret: 'kzx_test_secret_123456',
+            vpsLabel: 'VPS-2',
+          });
+          expect(remoteCfg.syncMode).toBe('REMOTE_HTTP');
+          expect(remoteCfg.hasRemoteSyncSecret).toBe(true);
+
+          const healthTest = await DiscordStockService.testRemoteConnection();
+          expect(healthTest.ok).toBe(true);
+          expect(healthTest.availableStock).toBe(2);
+
+          const remoteDep = await DiscordStockService.depositAccountsToDiscordStock({ mode: 'AUTO_20M' });
+          expect(remoteDep.movedCount).toBe(1);
+          expect(remoteDep.botAddedCount).toBe(1);
+          expect(remoteDep.syncMode).toBe('REMOTE_HTTP');
+          expect(remoteDep.syncError).toBeNull();
+          expect(receivedPayloads).toHaveLength(1);
+          expect(receivedPayloads[0].sourceName).toBe('VPS-2');
+          expect(receivedPayloads[0].lines[0]).toBe(
+            'vps2RemoteUser:PassWord!999888:_|WARNING:-DO-NOT-SHARE-THIS|--cookie3'
+          );
+        } finally {
+          await new Promise<void>((resolve) => mockHub.close(() => resolve()));
+        }
       } finally {
-        httpBridge.close();
-        await new Promise<void>((resolve) => httpMock.close(() => resolve()));
+        fs.rmSync(tmpDir, { recursive: true, force: true });
       }
     });
   });

@@ -341,14 +341,21 @@ export class LocalProxyBridge {
       const oldToken = extractEmbeddedStickyToken(user) || 'st';
       const basePrefix = oldToken.replace(/r\d+[0-9a-f]{4,}$/i, '').slice(0, 10) || 'st';
       const freshToken = allocateFreshStickyToken(`${basePrefix}r${attempt + 1}`);
-      const nextUser = replaceEmbeddedStickySession(user, freshToken);
+      let nextUser = replaceEmbeddedStickySession(user, freshToken);
+      if (isHProxy && attempt >= 3 && /-country-[a-z]{2}/i.test(nextUser)) {
+        nextUser = nextUser.replace(/-country-[a-z]{2}/gi, '');
+      }
       this.setAuth(nextUser, this.password);
       return true;
     }
 
     if (isHProxy) {
       const freshToken = allocateFreshStickyToken(`hpr${attempt + 1}`);
-      const nextUser = user ? `${user}-session-${freshToken}` : `session-${freshToken}`;
+      let base = user;
+      if (attempt >= 3 && /-country-[a-z]{2}/i.test(base)) {
+        base = base.replace(/-country-[a-z]{2}/gi, '');
+      }
+      const nextUser = base ? `${base}-session-${freshToken}` : `session-${freshToken}`;
       this.setAuth(nextUser, this.password);
       return true;
     }
@@ -701,9 +708,6 @@ export class LocalProxyBridge {
         const statusLine = respBuf.subarray(0, respBuf.indexOf('\r\n')).toString('latin1');
         const codeMatch = statusLine.match(/^HTTP\/\d\.\d\s+(\d{3})/i);
         const statusCode = codeMatch ? Number(codeMatch[1]) : 0;
-        const headersRaw = respBuf.subarray(0, hdrEnd).toString('latin1');
-        const isNginxProxy404 =
-          statusCode === 404 && /\r\nserver:\s*(?:nginx|openresty)/i.test(headersRaw);
 
         if (statusCode === 407) {
           upstream.destroy();
@@ -711,9 +715,10 @@ export class LocalProxyBridge {
           return;
         }
 
-        // Pada tunnel HTTPS CONNECT, respons selain 2xx (mis. 404 Not Found nginx/1.19.6, 403, 429, 500, 502-504, 568)
-        // berarti node/gateway proxy gagal membuka tunnel — rotasi sesi sticky & retry agar tidak mem-pin node mati.
-        if (isConnect && (statusCode < 200 || statusCode >= 300)) {
+        if (
+          isConnect &&
+          (statusCode === 502 || statusCode === 503 || statusCode === 504 || statusCode === 568)
+        ) {
           upstream.destroy();
           resolve({ kind: 'HTTP_ERROR', retryable: true, is407: false, rawResponse: respBuf });
           return;
@@ -721,7 +726,7 @@ export class LocalProxyBridge {
 
         if (
           !isConnect &&
-          ((statusCode >= 500 && statusCode <= 504) || statusCode === 568 || isNginxProxy404) &&
+          ((statusCode >= 502 && statusCode <= 504) || statusCode === 568) &&
           clientRest.length === 0
         ) {
           upstream.destroy();

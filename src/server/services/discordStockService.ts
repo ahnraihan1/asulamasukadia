@@ -1,0 +1,859 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { db, DiscordAccountStockRecord } from '../db/index.js';
+import { CredentialVault, EncryptedEnvelope } from '../vault/credentialVault.js';
+
+const SETTING_KEY = 'discord_auto_deposit_config';
+const DEFAULT_INTERVAL_MINUTES = 20;
+
+interface StoredAutoDepositConfig {
+  enabled: boolean;
+  intervalMinutes: number;
+  lastDepositAt: string | null;
+  nextDepositAt: string | null;
+  lastDepositedCount: number;
+  lastBotSyncedCount: number;
+  totalDepositedCount: number;
+  remoteSyncUrl: string;
+  remoteSyncSecretEnc: EncryptedEnvelope | null;
+  vpsLabel: string;
+  lastSyncError: string | null;
+}
+
+export interface DiscordAutoDepositConfig {
+  enabled: boolean;
+  intervalMinutes: number;
+  lastDepositAt: string | null;
+  nextDepositAt: string | null;
+  lastDepositedCount: number;
+  lastBotSyncedCount: number;
+  totalDepositedCount: number;
+  remoteSyncUrl: string;
+  hasRemoteSyncSecret: boolean;
+  vpsLabel: string;
+  lastSyncError: string | null;
+}
+
+export interface DiscordStockItemDTO {
+  id: string;
+  sourceAccountId: string | null;
+  robloxUsername: string;
+  robloxUserId: string | null;
+  sourceMode: 'AUTO_20M' | 'MANUAL';
+  discordBotSynced: boolean;
+  discordBotSyncedAt: string | null;
+  depositedAt: string;
+  hasCredential: boolean;
+}
+
+export interface DiscordStockStatusDTO extends DiscordAutoDepositConfig {
+  availableInVault: number;
+  totalInDiscordStock: number;
+  syncedToBotCount: number;
+  pendingBotSyncCount: number;
+  botDbFound: boolean;
+  botDbPath: string;
+  syncMode: 'REMOTE_HTTP' | 'LOCAL_SQLITE' | 'DISCONNECTED';
+}
+
+export function normalizeRemoteSyncUrls(rawUrl: string): { restockUrl: string; healthUrl: string } | null {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+
+  if (/\/api\/restock$/i.test(trimmed)) {
+    return {
+      restockUrl: trimmed,
+      healthUrl: trimmed.replace(/\/api\/restock$/i, '/api/health'),
+    };
+  }
+  if (/\/api\/health$/i.test(trimmed)) {
+    return {
+      restockUrl: trimmed.replace(/\/api\/health$/i, '/api/restock'),
+      healthUrl: trimmed,
+    };
+  }
+  return {
+    restockUrl: `${trimmed}/api/restock`,
+    healthUrl: `${trimmed}/api/health`,
+  };
+}
+
+export class DiscordStockService {
+  private static schedulerTimer: NodeJS.Timeout | null = null;
+  private static isRunningSweep = false;
+
+  public static resolveBotDbPath(customPath?: string): string {
+    if (customPath && customPath.trim()) {
+      return path.resolve(customPath.trim());
+    }
+    const fromEnv = (process.env.DISCORD_BOT_DB_PATH || '').trim();
+    if (fromEnv) {
+      return path.resolve(fromEnv);
+    }
+    return path.resolve(process.cwd(), 'discord-store-bot', 'data', 'store.sqlite');
+  }
+
+  private static loadStoredConfig(): StoredAutoDepositConfig {
+    const row = db.raw
+      .prepare('SELECT value_json FROM system_settings WHERE key = ?')
+      .get(SETTING_KEY) as { value_json: string } | undefined;
+
+    const envUrl = (process.env.DISCORD_REMOTE_SYNC_URL || '').trim();
+    const defaults: StoredAutoDepositConfig = {
+      enabled: false,
+      intervalMinutes: DEFAULT_INTERVAL_MINUTES,
+      lastDepositAt: null,
+      nextDepositAt: null,
+      lastDepositedCount: 0,
+      lastBotSyncedCount: 0,
+      totalDepositedCount: 0,
+      remoteSyncUrl: envUrl,
+      remoteSyncSecretEnc: null,
+      vpsLabel: (process.env.RAGE_VPS_LABEL || os.hostname() || 'VPS-1').slice(0, 48),
+      lastSyncError: null,
+    };
+
+    if (!row?.value_json) return defaults;
+    try {
+      const parsed = JSON.parse(row.value_json) as Partial<StoredAutoDepositConfig>;
+      return {
+        enabled: Boolean(parsed.enabled),
+        intervalMinutes: Math.max(
+          1,
+          Math.min(1440, Math.floor(Number(parsed.intervalMinutes) || DEFAULT_INTERVAL_MINUTES))
+        ),
+        lastDepositAt: typeof parsed.lastDepositAt === 'string' ? parsed.lastDepositAt : null,
+        nextDepositAt: typeof parsed.nextDepositAt === 'string' ? parsed.nextDepositAt : null,
+        lastDepositedCount: Number(parsed.lastDepositedCount) || 0,
+        lastBotSyncedCount: Number(parsed.lastBotSyncedCount) || 0,
+        totalDepositedCount: Number(parsed.totalDepositedCount) || 0,
+        remoteSyncUrl: typeof parsed.remoteSyncUrl === 'string' ? parsed.remoteSyncUrl : envUrl,
+        remoteSyncSecretEnc: parsed.remoteSyncSecretEnc ?? null,
+        vpsLabel:
+          typeof parsed.vpsLabel === 'string' && parsed.vpsLabel.trim()
+            ? parsed.vpsLabel.trim().slice(0, 48)
+            : defaults.vpsLabel,
+        lastSyncError: typeof parsed.lastSyncError === 'string' ? parsed.lastSyncError : null,
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  private static resolveRemoteSecret(stored: StoredAutoDepositConfig): string {
+    if (stored.remoteSyncSecretEnc) {
+      try {
+        return CredentialVault.decryptSecret(stored.remoteSyncSecretEnc).trim();
+      } catch {
+        // fallback to env if key rotated
+      }
+    }
+    return (process.env.DISCORD_REMOTE_SYNC_SECRET || '').trim();
+  }
+
+  private static saveStoredConfig(cfg: StoredAutoDepositConfig): void {
+    const now = new Date().toISOString();
+    db.raw
+      .prepare(
+        `INSERT INTO system_settings (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+      )
+      .run(SETTING_KEY, JSON.stringify(cfg), now);
+  }
+
+  public static getAutoDepositConfig(): DiscordAutoDepositConfig {
+    const stored = this.loadStoredConfig();
+    const secret = this.resolveRemoteSecret(stored);
+    return {
+      enabled: stored.enabled,
+      intervalMinutes: stored.intervalMinutes,
+      lastDepositAt: stored.lastDepositAt,
+      nextDepositAt: stored.nextDepositAt,
+      lastDepositedCount: stored.lastDepositedCount,
+      lastBotSyncedCount: stored.lastBotSyncedCount,
+      totalDepositedCount: stored.totalDepositedCount,
+      remoteSyncUrl: stored.remoteSyncUrl,
+      hasRemoteSyncSecret: secret.length > 0,
+      vpsLabel: stored.vpsLabel,
+      lastSyncError: stored.lastSyncError,
+    };
+  }
+
+  public static updateAutoDepositConfig(params: {
+    enabled?: boolean;
+    intervalMinutes?: number;
+    remoteSyncUrl?: string;
+    remoteSyncSecret?: string;
+    clearRemoteSyncSecret?: boolean;
+    vpsLabel?: string;
+    performedById?: string | null;
+  }): DiscordStockStatusDTO {
+    const current = this.loadStoredConfig();
+    const intervalMinutes =
+      params.intervalMinutes !== undefined
+        ? Math.max(1, Math.min(1440, Math.floor(Number(params.intervalMinutes) || DEFAULT_INTERVAL_MINUTES)))
+        : current.intervalMinutes;
+    const enabled = params.enabled !== undefined ? Boolean(params.enabled) : current.enabled;
+
+    let remoteSyncUrl = current.remoteSyncUrl;
+    if (params.remoteSyncUrl !== undefined) {
+      const cleaned = params.remoteSyncUrl.trim();
+      if (cleaned && !normalizeRemoteSyncUrls(cleaned)) {
+        throw new Error('Remote Sync URL harus diawali http:// atau https://');
+      }
+      remoteSyncUrl = cleaned;
+    }
+
+    let remoteSyncSecretEnc = current.remoteSyncSecretEnc;
+    if (params.clearRemoteSyncSecret) {
+      remoteSyncSecretEnc = null;
+    } else if (typeof params.remoteSyncSecret === 'string' && params.remoteSyncSecret.trim().length > 0) {
+      remoteSyncSecretEnc = CredentialVault.encryptSecret(params.remoteSyncSecret.trim());
+    }
+
+    const vpsLabel =
+      typeof params.vpsLabel === 'string' && params.vpsLabel.trim()
+        ? params.vpsLabel.trim().slice(0, 48)
+        : current.vpsLabel;
+
+    let nextDepositAt = current.nextDepositAt;
+    if (enabled) {
+      const nextMs = nextDepositAt ? new Date(nextDepositAt).getTime() : 0;
+      const intervalChanged = params.intervalMinutes !== undefined && intervalMinutes !== current.intervalMinutes;
+      if (!current.enabled || intervalChanged || !Number.isFinite(nextMs) || nextMs <= Date.now()) {
+        nextDepositAt = new Date(Date.now() + intervalMinutes * 60_000).toISOString();
+      }
+    } else {
+      nextDepositAt = null;
+    }
+
+    const updated: StoredAutoDepositConfig = {
+      ...current,
+      enabled,
+      intervalMinutes,
+      nextDepositAt,
+      remoteSyncUrl,
+      remoteSyncSecretEnc,
+      vpsLabel,
+      lastSyncError: params.remoteSyncUrl !== undefined || params.remoteSyncSecret !== undefined ? null : current.lastSyncError,
+    };
+    this.saveStoredConfig(updated);
+
+    db.logActivity({
+      userId: params.performedById ?? null,
+      action: 'UPDATE_DISCORD_AUTO_DEPOSIT',
+      entityType: 'DISCORD_STOCK',
+      details: {
+        enabled,
+        intervalMinutes,
+        nextDepositAt,
+        remoteSyncConfigured: Boolean(remoteSyncUrl),
+        vpsLabel,
+      },
+    });
+
+    return this.getStatus();
+  }
+
+  public static getStatus(customBotDbPath?: string): DiscordStockStatusDTO {
+    const cfg = this.getAutoDepositConfig();
+    const botDbPath = this.resolveBotDbPath(customBotDbPath);
+    const botDbFound = fs.existsSync(botDbPath);
+    const hasRemoteUrl = Boolean(normalizeRemoteSyncUrls(cfg.remoteSyncUrl));
+
+    const vaultRow = db.raw
+      .prepare("SELECT COUNT(*) AS cnt FROM accounts WHERE deleted_at IS NULL AND registration_status = 'REGISTERED'")
+      .get() as { cnt: number };
+
+    const stockAgg = db.raw
+      .prepare(
+        `SELECT
+           COUNT(*) AS total,
+           COALESCE(SUM(CASE WHEN discord_bot_synced = 1 THEN 1 ELSE 0 END), 0) AS synced
+         FROM discord_account_stock
+         WHERE deleted_at IS NULL`
+      )
+      .get() as { total: number; synced: number };
+
+    const totalInDiscordStock = Number(stockAgg?.total ?? 0);
+    const syncedToBotCount = Number(stockAgg?.synced ?? 0);
+
+    const syncMode: DiscordStockStatusDTO['syncMode'] = hasRemoteUrl
+      ? 'REMOTE_HTTP'
+      : botDbFound
+        ? 'LOCAL_SQLITE'
+        : 'DISCONNECTED';
+
+    return {
+      ...cfg,
+      availableInVault: Number(vaultRow?.cnt ?? 0),
+      totalInDiscordStock,
+      syncedToBotCount,
+      pendingBotSyncCount: Math.max(0, totalInDiscordStock - syncedToBotCount),
+      botDbFound,
+      botDbPath,
+      syncMode,
+    };
+  }
+
+  public static async testRemoteConnection(override?: {
+    remoteSyncUrl?: string;
+    remoteSyncSecret?: string;
+  }): Promise<{
+    ok: boolean;
+    brand?: string;
+    availableStock?: number;
+    soldCount?: number;
+    error?: string;
+  }> {
+    const stored = this.loadStoredConfig();
+    const rawUrl = (override?.remoteSyncUrl ?? stored.remoteSyncUrl).trim();
+    const secret = (override?.remoteSyncSecret?.trim() || this.resolveRemoteSecret(stored)).trim();
+    const urls = normalizeRemoteSyncUrls(rawUrl);
+
+    if (!urls) {
+      return { ok: false, error: 'Remote Sync URL belum diisi atau tidak valid (harus http:// atau https://).' };
+    }
+    if (!secret) {
+      return { ok: false, error: 'Sync Secret Key belum diisi.' };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    try {
+      const res = await fetch(urls.healthUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${secret}` },
+        signal: controller.signal,
+      });
+      const json = (await res.json().catch(() => null)) as
+        | { ok?: boolean; brand?: string; availableStock?: number; soldCount?: number; error?: string }
+        | null;
+      if (!res.ok || !json?.ok) {
+        return {
+          ok: false,
+          error: json?.error || `HTTP ${res.status} dari server Bot Discord`,
+        };
+      }
+      return {
+        ok: true,
+        brand: json.brand,
+        availableStock: Number(json.availableStock ?? 0),
+        soldCount: Number(json.soldCount ?? 0),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Tidak bisa menghubungi Bot Discord Hub: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Moves registered accounts from `accounts` -> `discord_account_stock`,
+   * then pushes them to the Discord bot (via Remote HTTP Sync if configured, else local SQLite).
+   */
+  public static async depositAccountsToDiscordStock(params?: {
+    quantity?: number;
+    mode?: 'AUTO_20M' | 'MANUAL';
+    performedById?: string | null;
+    customBotDbPath?: string;
+  }): Promise<{
+    movedCount: number;
+    botAddedCount: number;
+    botDuplicates: number;
+    botDbFound: boolean;
+    syncMode: DiscordStockStatusDTO['syncMode'];
+    syncError: string | null;
+    status: DiscordStockStatusDTO;
+  }> {
+    const mode = params?.mode ?? 'MANUAL';
+    const limit =
+      params?.quantity && params.quantity > 0 ? Math.floor(params.quantity) : 100_000;
+    const now = new Date().toISOString();
+
+    let movedCount = 0;
+
+    db.transaction(() => {
+      const rows = db.raw
+        .prepare(
+          `SELECT id, roblox_username, roblox_user_id, credential_id
+           FROM accounts
+           WHERE deleted_at IS NULL AND registration_status = 'REGISTERED'
+           ORDER BY created_at ASC, rowid ASC
+           LIMIT ?`
+        )
+        .all(limit) as Array<{
+        id: string;
+        roblox_username: string;
+        roblox_user_id: string | null;
+        credential_id: string | null;
+      }>;
+
+      if (rows.length === 0) return;
+
+      const insertStock = db.raw.prepare(`
+        INSERT INTO discord_account_stock (
+          id, source_account_id, roblox_username, roblox_user_id, credential_id,
+          source_mode, discord_bot_synced, discord_bot_synced_at, deposited_by_id, deposited_at, deleted_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, NULL)
+      `);
+
+      const softDeleteAccount = db.raw.prepare(
+        'UPDATE accounts SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL'
+      );
+
+      for (const row of rows) {
+        const stockId = crypto.randomUUID();
+        insertStock.run(
+          stockId,
+          row.id,
+          row.roblox_username,
+          row.roblox_user_id,
+          row.credential_id,
+          mode,
+          params?.performedById ?? null,
+          now
+        );
+        softDeleteAccount.run(now, now, row.id);
+        movedCount++;
+      }
+
+      db.logActivity({
+        userId: params?.performedById ?? null,
+        action: mode === 'AUTO_20M' ? 'AUTO_DEPOSIT_DISCORD_STOCK' : 'MANUAL_DEPOSIT_DISCORD_STOCK',
+        entityType: 'DISCORD_STOCK',
+        details: { movedCount, mode },
+      });
+    });
+
+    const syncRes = await this.retrySyncPendingToBot(params?.customBotDbPath);
+
+    const stored = this.loadStoredConfig();
+    const updatedStored: StoredAutoDepositConfig = {
+      ...stored,
+      lastDepositAt: now,
+      nextDepositAt: stored.enabled
+        ? new Date(Date.now() + stored.intervalMinutes * 60_000).toISOString()
+        : null,
+      lastDepositedCount: movedCount,
+      lastBotSyncedCount: syncRes.botAddedCount,
+      totalDepositedCount: stored.totalDepositedCount + movedCount,
+      lastSyncError: syncRes.syncError,
+    };
+    this.saveStoredConfig(updatedStored);
+
+    const status = this.getStatus(params?.customBotDbPath);
+    return {
+      movedCount,
+      botAddedCount: syncRes.botAddedCount,
+      botDuplicates: syncRes.botDuplicates,
+      botDbFound: syncRes.botDbFound,
+      syncMode: status.syncMode,
+      syncError: syncRes.syncError,
+      status,
+    };
+  }
+
+  /**
+   * Pushes all unsynced `discord_account_stock` rows into the Discord bot:
+   * - If `remoteSyncUrl` is configured: pushes via HTTPS/HTTP POST `/api/restock` (Multi-VPS Hub).
+   * - Otherwise: writes directly to local `discord-store-bot/data/store.sqlite`.
+   */
+  public static async retrySyncPendingToBot(customBotDbPath?: string): Promise<{
+    syncedRows: number;
+    botAddedCount: number;
+    botDuplicates: number;
+    botDbFound: boolean;
+    syncMode: DiscordStockStatusDTO['syncMode'];
+    syncError: string | null;
+  }> {
+    const stored = this.loadStoredConfig();
+    const remoteUrls = normalizeRemoteSyncUrls(stored.remoteSyncUrl);
+
+    const pending = db.raw
+      .prepare(
+        `SELECT id, roblox_username, credential_id
+         FROM discord_account_stock
+         WHERE deleted_at IS NULL AND discord_bot_synced = 0
+         ORDER BY deposited_at ASC, rowid ASC`
+      )
+      .all() as Array<{
+      id: string;
+      roblox_username: string;
+      credential_id: string | null;
+    }>;
+
+    // 1. Remote HTTP Sync Mode (for VPS #2, VPS #3, etc.)
+    if (remoteUrls) {
+      if (pending.length === 0) {
+        return {
+          syncedRows: 0,
+          botAddedCount: 0,
+          botDuplicates: 0,
+          botDbFound: true,
+          syncMode: 'REMOTE_HTTP',
+          syncError: null,
+        };
+      }
+
+      const secret = this.resolveRemoteSecret(stored);
+      if (!secret) {
+        const errMsg = 'Sync Secret Key belum diisi untuk Remote Sync.';
+        this.saveStoredConfig({ ...stored, lastSyncError: errMsg });
+        return {
+          syncedRows: 0,
+          botAddedCount: 0,
+          botDuplicates: 0,
+          botDbFound: false,
+          syncMode: 'REMOTE_HTTP',
+          syncError: errMsg,
+        };
+      }
+
+      const formattedPairs = pending
+        .map((item) => ({
+          id: item.id,
+          line: CredentialVault.formatAccountCredentialLine(
+            item.roblox_username,
+            item.credential_id
+          ).trim(),
+        }))
+        .filter((x) => x.line.length > 0);
+
+      if (formattedPairs.length === 0) {
+        return {
+          syncedRows: 0,
+          botAddedCount: 0,
+          botDuplicates: 0,
+          botDbFound: true,
+          syncMode: 'REMOTE_HTTP',
+          syncError: null,
+        };
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15_000);
+      try {
+        const res = await fetch(remoteUrls.restockUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${secret}`,
+          },
+          body: JSON.stringify({
+            lines: formattedPairs.map((p) => p.line),
+            sourceName: stored.vpsLabel,
+            ping: true,
+          }),
+          signal: controller.signal,
+        });
+        const json = (await res.json().catch(() => null)) as
+          | { ok?: boolean; added?: number; duplicates?: number; error?: string }
+          | null;
+
+        if (!res.ok || !json?.ok) {
+          const errMsg = json?.error || `Remote Sync gagal (HTTP ${res.status})`;
+          this.saveStoredConfig({ ...stored, lastSyncError: errMsg });
+          return {
+            syncedRows: 0,
+            botAddedCount: 0,
+            botDuplicates: 0,
+            botDbFound: false,
+            syncMode: 'REMOTE_HTTP',
+            syncError: errMsg,
+          };
+        }
+
+        const now = new Date().toISOString();
+        db.transaction(() => {
+          const markSynced = db.raw.prepare(
+            'UPDATE discord_account_stock SET discord_bot_synced = 1, discord_bot_synced_at = ? WHERE id = ?'
+          );
+          for (const pair of formattedPairs) {
+            markSynced.run(now, pair.id);
+          }
+        });
+
+        this.saveStoredConfig({ ...stored, lastSyncError: null });
+        return {
+          syncedRows: formattedPairs.length,
+          botAddedCount: Number(json.added ?? 0),
+          botDuplicates: Number(json.duplicates ?? 0),
+          botDbFound: true,
+          syncMode: 'REMOTE_HTTP',
+          syncError: null,
+        };
+      } catch (err) {
+        const errMsg = `Gagal konek ke Bot Discord Hub: ${err instanceof Error ? err.message : String(err)}`;
+        this.saveStoredConfig({ ...stored, lastSyncError: errMsg });
+        return {
+          syncedRows: 0,
+          botAddedCount: 0,
+          botDuplicates: 0,
+          botDbFound: false,
+          syncMode: 'REMOTE_HTTP',
+          syncError: errMsg,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    // 2. Local SQLite Mode (same PC / VPS #1 running Discord Bot)
+    const botDbPath = this.resolveBotDbPath(customBotDbPath);
+    if (!fs.existsSync(botDbPath)) {
+      return {
+        syncedRows: 0,
+        botAddedCount: 0,
+        botDuplicates: 0,
+        botDbFound: false,
+        syncMode: 'DISCONNECTED',
+        syncError: null,
+      };
+    }
+
+    if (pending.length === 0) {
+      return {
+        syncedRows: 0,
+        botAddedCount: 0,
+        botDuplicates: 0,
+        botDbFound: true,
+        syncMode: 'LOCAL_SQLITE',
+        syncError: null,
+      };
+    }
+
+    const now = new Date().toISOString();
+    let botAddedCount = 0;
+    let botDuplicates = 0;
+    const syncedIds: string[] = [];
+
+    const botDb = new DatabaseSync(botDbPath);
+    try {
+      botDb.exec('PRAGMA busy_timeout = 5000;');
+      const insertBotItem = botDb.prepare(`
+        INSERT OR IGNORE INTO stock_items (product_code, payload, status, created_at)
+        VALUES ('fresh', ?, 'AVAILABLE', ?)
+      `);
+
+      botDb.exec('BEGIN IMMEDIATE');
+      try {
+        for (const item of pending) {
+          const formatted = CredentialVault.formatAccountCredentialLine(
+            item.roblox_username,
+            item.credential_id
+          ).trim();
+          if (!formatted) continue;
+          const res = insertBotItem.run(formatted, now);
+          if (Number(res.changes) > 0) botAddedCount++;
+          else botDuplicates++;
+          syncedIds.push(item.id);
+        }
+        botDb.exec('COMMIT');
+      } catch (err) {
+        botDb.exec('ROLLBACK');
+        throw err;
+      }
+    } finally {
+      botDb.close();
+    }
+
+    if (syncedIds.length > 0) {
+      db.transaction(() => {
+        const markSynced = db.raw.prepare(
+          'UPDATE discord_account_stock SET discord_bot_synced = 1, discord_bot_synced_at = ? WHERE id = ?'
+        );
+        for (const id of syncedIds) {
+          markSynced.run(now, id);
+        }
+      });
+    }
+
+    return {
+      syncedRows: syncedIds.length,
+      botAddedCount,
+      botDuplicates,
+      botDbFound: true,
+      syncMode: 'LOCAL_SQLITE',
+      syncError: null,
+    };
+  }
+
+  public static listDiscordStock(params?: {
+    page?: number;
+    limit?: number;
+    search?: string;
+    syncFilter?: 'ALL' | 'SYNCED' | 'PENDING';
+  }): {
+    items: DiscordStockItemDTO[];
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+  } {
+    const page = Math.max(1, params?.page ?? 1);
+    const limit = Math.max(1, Math.min(200, params?.limit ?? 25));
+    const offset = (page - 1) * limit;
+
+    const conditions: string[] = ['deleted_at IS NULL'];
+    const values: Array<string | number> = [];
+
+    if (params?.search && params.search.trim()) {
+      conditions.push("(LOWER(roblox_username) LIKE ? OR LOWER(COALESCE(roblox_user_id, '')) LIKE ?)");
+      const pat = `%${params.search.trim().toLowerCase()}%`;
+      values.push(pat, pat);
+    }
+    if (params?.syncFilter === 'SYNCED') {
+      conditions.push('discord_bot_synced = 1');
+    } else if (params?.syncFilter === 'PENDING') {
+      conditions.push('discord_bot_synced = 0');
+    }
+
+    const whereClause = `WHERE ${conditions.join(' AND ')}`;
+    const countRow = db.raw
+      .prepare(`SELECT COUNT(*) AS total FROM discord_account_stock ${whereClause}`)
+      .get(...values) as { total: number };
+    const total = Number(countRow?.total ?? 0);
+
+    const rows = db.raw
+      .prepare(
+        `SELECT * FROM discord_account_stock
+         ${whereClause}
+         ORDER BY deposited_at DESC, rowid DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...values, limit, offset) as unknown as DiscordAccountStockRecord[];
+
+    return {
+      items: rows.map((r) => ({
+        id: r.id,
+        sourceAccountId: r.source_account_id,
+        robloxUsername: r.roblox_username,
+        robloxUserId: r.roblox_user_id,
+        sourceMode: r.source_mode,
+        discordBotSynced: r.discord_bot_synced === 1,
+        discordBotSyncedAt: r.discord_bot_synced_at,
+        depositedAt: r.deposited_at,
+        hasCredential: Boolean(r.credential_id),
+      })),
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+    };
+  }
+
+  public static exportDiscordStockFormatted(params?: { search?: string }): {
+    count: number;
+    lines: string[];
+    text: string;
+  } {
+    const conditions: string[] = ['deleted_at IS NULL'];
+    const values: string[] = [];
+
+    if (params?.search && params.search.trim()) {
+      conditions.push('LOWER(roblox_username) LIKE ?');
+      values.push(`%${params.search.trim().toLowerCase()}%`);
+    }
+
+    const rows = db.raw
+      .prepare(
+        `SELECT roblox_username, credential_id
+         FROM discord_account_stock
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY deposited_at DESC, rowid DESC`
+      )
+      .all(...values) as Array<{ roblox_username: string; credential_id: string | null }>;
+
+    const lines = rows.map((r) =>
+      CredentialVault.formatAccountCredentialLine(r.roblox_username, r.credential_id)
+    );
+    return {
+      count: lines.length,
+      lines,
+      text: lines.join('\n'),
+    };
+  }
+
+  public static deleteDiscordStock(params: {
+    ids?: string[];
+    clearAll?: boolean;
+    performedById?: string | null;
+  }): { deletedCount: number } {
+    const now = new Date().toISOString();
+    let deletedCount = 0;
+
+    db.transaction(() => {
+      if (params.clearAll) {
+        const res = db.raw
+          .prepare('UPDATE discord_account_stock SET deleted_at = ? WHERE deleted_at IS NULL')
+          .run(now);
+        deletedCount = Number(res.changes ?? 0);
+      } else if (Array.isArray(params.ids) && params.ids.length > 0) {
+        const stmt = db.raw.prepare(
+          'UPDATE discord_account_stock SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL'
+        );
+        for (const id of params.ids) {
+          const res = stmt.run(now, id);
+          deletedCount += Number(res.changes ?? 0);
+        }
+      }
+
+      if (deletedCount > 0) {
+        db.logActivity({
+          userId: params.performedById ?? null,
+          action: 'DELETE_DISCORD_STOCK',
+          entityType: 'DISCORD_STOCK',
+          details: { deletedCount, clearAll: Boolean(params.clearAll) },
+        });
+      }
+    });
+
+    return { deletedCount };
+  }
+
+  public static startAutoDepositScheduler(): void {
+    if (this.schedulerTimer) return;
+    this.schedulerTimer = setInterval(() => {
+      if (this.isRunningSweep) return;
+      this.isRunningSweep = true;
+      void (async () => {
+        try {
+          const cfg = this.getAutoDepositConfig();
+          if (!cfg.enabled) return;
+
+          const nextMs = cfg.nextDepositAt ? new Date(cfg.nextDepositAt).getTime() : 0;
+          if (!Number.isFinite(nextMs) || Date.now() >= nextMs) {
+            const res = await this.depositAccountsToDiscordStock({ mode: 'AUTO_20M' });
+            if (res.movedCount > 0 || res.botAddedCount > 0 || res.syncError) {
+              console.log(
+                `[DISCORD-AUTO-DEPOSIT] Moved ${res.movedCount} account(s) -> discord_account_stock (${res.syncMode}: +${res.botAddedCount}${res.syncError ? `, err=${res.syncError}` : ''})`
+              );
+            }
+          }
+        } catch (err) {
+          console.error('[DISCORD-AUTO-DEPOSIT] Scheduler error:', err);
+        } finally {
+          this.isRunningSweep = false;
+        }
+      })();
+    }, 20_000);
+    this.schedulerTimer.unref?.();
+  }
+
+  public static stopAutoDepositScheduler(): void {
+    if (this.schedulerTimer) {
+      clearInterval(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
+  }
+}

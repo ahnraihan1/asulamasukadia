@@ -1070,14 +1070,11 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.5.4
-// @description  Isi otomatis form CreateAccount Roblox per-worker (cookie loopback bersih, warmup PX, auto-recovery username, watchdog klik Continue/Add password/Sign Up, fail-fast unknown error Step 2 & 404 nginx proxy, & cutoff /home 0-kuota)
+// @version      1.5.2
+// @description  Isi otomatis form CreateAccount Roblox per-worker (cookie loopback bersih, warmup PX, auto-recovery username, watchdog klik Continue/Add password/Sign Up, & cutoff /home 0-kuota)
 // @match        https://www.roblox.com/CreateAccount*
 // @match        https://www.roblox.com/createaccount*
 // @match        https://web.roblox.com/CreateAccount*
-// @match        https://web.roblox.com/createaccount*
-// @match        http://www.roblox.com/CreateAccount*
-// @match        http://www.roblox.com/createaccount*
 // @match        https://www.roblox.com/home*
 // @match        https://web.roblox.com/home*
 // @grant        GM_xmlhttpRequest
@@ -1136,63 +1133,6 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
   var fill = ${ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN};
   var started = false;
   var fetchAttempt = 0;
-  var errorWatcherStarted = false;
-
-  function startStep2ErrorWatcher(workerIdForErr) {
-    if (errorWatcherStarted) return;
-    errorWatcherStarted = true;
-    var retriedOnce = false;
-    var retryAtMs = 0;
-    var watchTicks = 0;
-    var errSignalSent = false;
-    var fatalErrRegex = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts\\.?\\s*please try again|something went wrong\\.?\\s*please try again/i;
-
-    var errWatch = setInterval(function() {
-      watchTicks++;
-      if (errSignalSent || homeHalted || /\\/home/i.test(location.pathname) || watchTicks >= 160) {
-        clearInterval(errWatch);
-        return;
-      }
-
-      var hasCaptcha = Boolean(document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]'));
-      if (hasCaptcha) return;
-
-      var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document.body;
-      var txt = (panel2 && panel2.innerText) ? panel2.innerText : '';
-      if (!fatalErrRegex.test(txt)) return;
-
-      if (!retriedOnce) {
-        retriedOnce = true;
-        retryAtMs = Date.now() + 1500;
-        setTimeout(function() {
-          if (errSignalSent || homeHalted || /\\/home/i.test(location.pathname)) return;
-          if (document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]')) return;
-          var apBtn = document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"], #signup-button');
-          if (apBtn && !apBtn.disabled) {
-            try { apBtn.click(); } catch (_e) {}
-          }
-        }, 1500);
-        return;
-      }
-
-      if (Date.now() - retryAtMs >= 3500) {
-        errSignalSent = true;
-        clearInterval(errWatch);
-        var wid = workerIdForErr || resolveWorkerId() || initialWorkerId;
-        try {
-          GM_xmlhttpRequest({
-            method: 'POST',
-            url: '${cleanBase}/api/v1/registration/manual-error-signal',
-            headers: { 'Content-Type': 'application/json' },
-            data: JSON.stringify({
-              workerId: wid ? Number(wid) : 0,
-              reason: 'Roblox Step 2: Sorry! An unknown error occurred. Please try again later.'
-            })
-          });
-        } catch (_e) {}
-      }
-    }, 750);
-  }
 
   function fetchAndFill() {
     if (started || fetchAttempt >= 8) return;
@@ -1228,12 +1168,7 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
             try { window.sessionStorage.setItem('rage_worker_id', String(t.workerId)); } catch (_e) {}
           }
           window.sessionStorage.setItem('rage_af_done', t.candidateId);
-          var p = fill(t);
-          if (p && typeof p.then === 'function') {
-            p.then(function() { startStep2ErrorWatcher(t.workerId); });
-          } else {
-            startStep2ErrorWatcher(t.workerId);
-          }
+          fill(t);
         } catch (_e) {
           if (!started && fetchAttempt < 8) setTimeout(fetchAndFill, 900);
         }
@@ -1246,34 +1181,11 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
 
   var tries = 0;
   var domReadyAt = 0;
-  var brokenPageSignalSent = false;
-  var brokenProxyPageRegex = /(?:^|\\n)\\s*(?:404\\s+not\\s+found|502\\s+bad\\s+gateway|503\\s+service|504\\s+gateway|403\\s+forbidden|500\\s+internal\\s+server\\s+error)|nginx\\/\\d|openresty|bad\\s+gateway|proxy\\s+error/i;
   var minPx3JitterMs = 1500 + Math.floor(Math.random() * 950);
   var maxPx3WaitMs = 4500 + Math.floor(Math.random() * 750);
   var waitTimer = setInterval(function() {
     tries++;
     var uReady = Boolean(document.querySelector('#signup-username, input[name="signupUsername"]'));
-    if (!uReady && !brokenPageSignalSent && tries >= 4 && document.readyState === 'complete') {
-      var titleAndBody = ((document.title || '') + '\\n' + ((document.body && document.body.innerText) || '')).trim();
-      if (titleAndBody.length > 0 && titleAndBody.length < 900 && brokenProxyPageRegex.test(titleAndBody)) {
-        brokenPageSignalSent = true;
-        clearInterval(waitTimer);
-        var brokenWid = resolveWorkerId() || initialWorkerId;
-        var snippet = titleAndBody.replace(/\\s+/g, ' ').slice(0, 80);
-        try {
-          GM_xmlhttpRequest({
-            method: 'POST',
-            url: '${cleanBase}/api/v1/registration/manual-error-signal',
-            headers: { 'Content-Type': 'application/json' },
-            data: JSON.stringify({
-              workerId: brokenWid ? Number(brokenWid) : 0,
-              reason: 'Proxy/Halaman rusak: ' + snippet
-            })
-          });
-        } catch (_e) {}
-        return;
-      }
-    }
     var selReady = Array.from(document.querySelectorAll('select')).some(function(s) { return s.options.length >= 12; });
     var layoutBtnReady = Boolean(
       document.querySelector('button[aria-label="Continue"], form[data-testid="signup-form-v2"] button[type="submit"]') ||

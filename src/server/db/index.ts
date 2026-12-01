@@ -117,6 +117,20 @@ export interface ActivityLogRecord {
   created_at: string;
 }
 
+export interface DiscordAccountStockRecord {
+  id: string;
+  source_account_id: string | null;
+  roblox_username: string;
+  roblox_user_id: string | null;
+  credential_id: string | null;
+  source_mode: 'AUTO_20M' | 'MANUAL';
+  discord_bot_synced: number;
+  discord_bot_synced_at: string | null;
+  deposited_by_id: string | null;
+  deposited_at: string;
+  deleted_at: string | null;
+}
+
 class DatabaseManager {
   private db: DatabaseSync;
   private dbPath: string;
@@ -275,6 +289,26 @@ class DatabaseManager {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS discord_account_stock (
+        id TEXT PRIMARY KEY,
+        source_account_id TEXT,
+        roblox_username TEXT NOT NULL,
+        roblox_user_id TEXT,
+        credential_id TEXT,
+        source_mode TEXT NOT NULL DEFAULT 'AUTO_20M',
+        discord_bot_synced INTEGER NOT NULL DEFAULT 0,
+        discord_bot_synced_at TEXT,
+        deposited_by_id TEXT,
+        deposited_at TEXT NOT NULL,
+        deleted_at TEXT,
+        FOREIGN KEY (credential_id) REFERENCES credential_metadata(id) ON DELETE SET NULL,
+        FOREIGN KEY (deposited_by_id) REFERENCES users(id) ON DELETE SET NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_discord_stock_deleted ON discord_account_stock(deleted_at);
+      CREATE INDEX IF NOT EXISTS idx_discord_stock_deposited ON discord_account_stock(deposited_at);
+      CREATE INDEX IF NOT EXISTS idx_discord_stock_synced ON discord_account_stock(discord_bot_synced, deleted_at);
+
       CREATE INDEX IF NOT EXISTS idx_users_role_active ON users(role, is_active);
       CREATE INDEX IF NOT EXISTS idx_users_deleted ON users(deleted_at);
       CREATE INDEX IF NOT EXISTS idx_cred_fingerprint ON credential_metadata(fingerprint_sha256);
@@ -372,6 +406,7 @@ class DatabaseManager {
     this.db.exec(`
       DELETE FROM registration_events;
       DELETE FROM activity_logs;
+      DELETE FROM discord_account_stock;
       DELETE FROM generated_account_data;
       DELETE FROM account_generation_jobs;
       DELETE FROM accounts;

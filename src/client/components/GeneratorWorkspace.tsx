@@ -23,11 +23,13 @@ import {
   Filter,
   Pause,
   Download,
+  Send,
 } from 'lucide-react';
 import {
   BatchRunState,
   BrowserVariant,
   ChromeExtensionInfo,
+  DiscordStockStatus,
   FirefoxProfileInfo,
   GeneratedCandidate,
   PaginatedMeta,
@@ -121,6 +123,11 @@ interface GeneratorWorkspaceProps {
   onStartAssistedBrowser: (id: string) => void;
   onOpenSupervisedWorkflow: (id: string) => void;
   onNotify: (type: 'success' | 'error', text: string) => void;
+  discordStockStatus: DiscordStockStatus | null;
+  discordStockBusy: boolean;
+  onToggleAutoDepositDiscord: (enabled: boolean) => void;
+  onUpdateDiscordInterval: (minutes: number) => void;
+  onDepositDiscordNow: () => void;
 }
 
 /**
@@ -206,10 +213,23 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     onStartAssistedBrowser,
     onOpenSupervisedWorkflow,
     onNotify,
+    discordStockStatus,
+    discordStockBusy,
+    onToggleAutoDepositDiscord,
+    onUpdateDiscordInterval,
+    onDepositDiscordNow,
   } = props;
 
   const [browserSectionOpen, setBrowserSectionOpen] = useState(true);
   const [proxySectionOpen, setProxySectionOpen] = useState(true);
+  const [intervalDraft, setIntervalDraft] = useState<string>(
+    String(discordStockStatus?.intervalMinutes ?? 20)
+  );
+  React.useEffect(() => {
+    if (discordStockStatus?.intervalMinutes) {
+      setIntervalDraft(String(discordStockStatus.intervalMinutes));
+    }
+  }, [discordStockStatus?.intervalMinutes]);
   const stopwatch = useBatchStopwatch(batchState);
 
   const proxyLineCount = proxyText
@@ -916,7 +936,85 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
           </section>
 
           {/* Action CTA Panel */}
-          <div className="aax-card p-4 space-y-2.5">
+          <div className="aax-card p-4 space-y-3">
+            {/* Tombol Setor ke Akun Discord (Auto interval custom) */}
+            <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={discordStockBusy}
+                  onClick={() => onToggleAutoDepositDiscord(!discordStockStatus?.enabled)}
+                  className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl border px-3.5 py-2.5 font-mono text-xs font-black transition cursor-pointer disabled:opacity-50 ${
+                    discordStockStatus?.enabled
+                      ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                      : 'border-zinc-700 bg-zinc-950/75 text-zinc-200 hover:bg-zinc-800'
+                  }`}
+                >
+                  <Send className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {discordStockStatus?.enabled
+                      ? `SETOR KE AKUN DISCORD: ON (TIAP ${discordStockStatus.intervalMinutes} MENIT)`
+                      : 'SETOR KE AKUN DISCORD: OFF'}
+                  </span>
+                </button>
+
+                <div className="inline-flex items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-950/80 px-2 py-1">
+                  <Clock className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    value={intervalDraft}
+                    onChange={(e) => setIntervalDraft(e.target.value)}
+                    onBlur={() => {
+                      const n = Math.max(1, Math.min(1440, Math.floor(Number(intervalDraft) || 20)));
+                      setIntervalDraft(String(n));
+                      if (n !== (discordStockStatus?.intervalMinutes ?? 20)) {
+                        onUpdateDiscordInterval(n);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const n = Math.max(1, Math.min(1440, Math.floor(Number(intervalDraft) || 20)));
+                        setIntervalDraft(String(n));
+                        onUpdateDiscordInterval(n);
+                      }
+                    }}
+                    className="w-14 !border-0 !bg-transparent px-1 py-1 text-center font-mono text-xs font-black text-zinc-100"
+                    title="Atur interval auto-setor dalam menit (1 - 1440)"
+                  />
+                  <span className="font-mono text-[10px] text-zinc-400 pr-1">mnt</span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={discordStockBusy || (discordStockStatus?.availableInVault ?? 0) === 0}
+                  onClick={onDepositDiscordNow}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2.5 font-mono text-[11px] font-black text-amber-200 hover:bg-amber-500/25 disabled:opacity-45 cursor-pointer"
+                  title="Pindahkan akun terdaftar di Vault ke Table Stock Akun Discord sekarang juga"
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  <span>Setor Sekarang ({discordStockStatus?.availableInVault ?? 0})</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-zinc-400">
+                <span>
+                  Stock Discord: <strong className="text-cyan-300">{discordStockStatus?.totalInDiscordStock ?? 0}</strong> akun
+                  {discordStockStatus?.syncMode === 'REMOTE_HTTP'
+                    ? ' • Remote VPS Hub'
+                    : discordStockStatus?.syncMode === 'LOCAL_SQLITE'
+                      ? ' • Bot Lokal Terhubung'
+                      : ''}
+                </span>
+                {discordStockStatus?.enabled && discordStockStatus.nextDepositAt && (
+                  <span className="text-emerald-300">
+                    Auto-setor berikutnya: {new Date(discordStockStatus.nextDepositAt).toLocaleTimeString('id-ID')}
+                  </span>
+                )}
+              </div>
+            </div>
+
             <button
               type="submit"
               disabled={genLoading || batchState?.running}
