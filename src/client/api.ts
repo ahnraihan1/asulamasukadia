@@ -303,6 +303,11 @@ class ApiClient {
     } catch {
       const snippet = rawText.trim().slice(0, 40).toLowerCase();
       if (snippet.startsWith('<!doctype') || snippet.startsWith('<html')) {
+        if (res.status === 530 || res.status === 502 || res.status === 504) {
+          throw new Error(
+            `Koneksi Cloudflare Tunnel terputus atau link trycloudflare.com sudah kadaluarsa (HTTP ${res.status}). Pastikan START-RAGE-REMOTE.bat masih berjalan di VPS lalu buka link https://...trycloudflare.com yang terbaru.`
+          );
+        }
         throw new Error(
           `Endpoint API mengembalikan halaman HTML (HTTP ${res.status}). Kemungkinan server backend masih menjalankan versi lama—silakan restart server RAGE.`
         );
