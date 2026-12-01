@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { PaymentCurrency } from './storeDb.js';
 
 export const BSC_USDT_CONTRACT = '0x55d398326f99059ff775485246999027b3197955';
@@ -10,6 +11,24 @@ const BSC_RPC_ENDPOINTS = [
   'https://bsc-dataseed1.ninicoin.io',
   'https://bsc-rpc.publicnode.com',
 ];
+
+const BINANCE_API_BASES = [
+  'https://api.binance.com',
+  'https://api1.binance.com',
+  'https://api2.binance.com',
+  'https://api3.binance.com',
+];
+
+export interface BinanceDepositRecord {
+  id?: string;
+  amount: string;
+  coin: string;
+  network?: string;
+  status: number;
+  address?: string;
+  txId?: string;
+  insertTime?: number;
+}
 
 export interface TxVerificationResult {
   ok: boolean;
@@ -44,7 +63,7 @@ export interface LitecoinspaceTx {
 }
 
 /**
- * Extracts a clean TXID even if the buyer pasted a full explorer URL (BscScan / Litecoinspace / etc.)
+ * Extracts a clean on-chain TXID even if the buyer pasted a full explorer URL (BscScan / Litecoinspace / etc.)
  */
 export function extractTxidFromInput(rawInput: string, currency: PaymentCurrency): string | null {
   const trimmed = rawInput.trim();
@@ -62,11 +81,202 @@ export function extractTxidFromInput(rawInput: string, currency: PaymentCurrency
   return match[1].toLowerCase();
 }
 
+/**
+ * Extracts a Binance Internal / Off-chain Transfer ID (e.g. "Transfer Off-chain 437419340165" or "437419340165").
+ * Returns null if the string already contains a 64-char hex on-chain hash.
+ */
+export function extractBinanceOffchainId(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  if (/[0-9a-fA-F]{64}/.test(trimmed)) return null;
+  const match = trimmed.match(/\b(\d{8,24})\b/);
+  return match ? match[1] : null;
+}
+
+export function normalizeClaimKey(rawInput: string, currency: PaymentCurrency): {
+  kind: 'ONCHAIN' | 'BINANCE_OFFCHAIN';
+  rawId: string;
+  claimKey: string;
+} | null {
+  const onchain = extractTxidFromInput(rawInput, currency);
+  if (onchain) {
+    return { kind: 'ONCHAIN', rawId: onchain, claimKey: onchain.toLowerCase() };
+  }
+  const offchain = extractBinanceOffchainId(rawInput);
+  if (offchain) {
+    return {
+      kind: 'BINANCE_OFFCHAIN',
+      rawId: offchain,
+      claimKey: `binance_offchain:${offchain}`,
+    };
+  }
+  return null;
+}
+
 export function getExplorerUrl(currency: PaymentCurrency, txid: string): string {
+  if (txid.startsWith('binance_offchain:')) {
+    return 'https://www.binance.com/en/my/wallet/history/deposit-crypto';
+  }
   if (currency === 'USDT_BEP20') {
     return `https://bscscan.com/tx/${txid}`;
   }
   return `https://litecoinspace.org/tx/${txid}`;
+}
+
+export function matchBinanceDepositRecord(params: {
+  deposits: BinanceDepositRecord[];
+  offchainId: string;
+  currency: PaymentCurrency;
+  expectedAmount: number;
+  maxAgeHours: number;
+  nowMs?: number;
+}): TxVerificationResult {
+  const claimKey = `binance_offchain:${params.offchainId}`;
+  const explorerUrl = getExplorerUrl(params.currency, claimKey);
+  const expectedCoin = params.currency === 'USDT_BEP20' ? 'USDT' : 'LTC';
+  const idBoundaryRegex = new RegExp(`(^|\\D)${params.offchainId}(\\D|$)`);
+
+  const matched = params.deposits.find((d) => {
+    if ((d.coin || '').toUpperCase() !== expectedCoin) return false;
+    const txStr = String(d.txId || '');
+    const idStr = String(d.id || '');
+    return idStr === params.offchainId || idBoundaryRegex.test(txStr);
+  });
+
+  if (!matched) {
+    return {
+      ok: false,
+      normalizedTxid: claimKey,
+      amountReceived: 0,
+      confirmations: 0,
+      explorerUrl,
+      error: `Binance Off-chain transfer \`${params.offchainId}\` (${expectedCoin}) not found in store deposit history yet. Wait 5–10 seconds and click **Submit TXID** again, or double-check the transfer ID.`,
+    };
+  }
+
+  // Binance deposit status: 0 = pending, 1 = success, 6 = credited (valid), 7 = wrong deposit
+  if (matched.status === 0) {
+    return {
+      ok: false,
+      normalizedTxid: claimKey,
+      amountReceived: Number(matched.amount) || 0,
+      confirmations: 0,
+      explorerUrl,
+      error: `Binance transfer \`${params.offchainId}\` is still **Pending**. Wait a few seconds and click **Submit TXID** again.`,
+    };
+  }
+  if (matched.status !== 1 && matched.status !== 6) {
+    return {
+      ok: false,
+      normalizedTxid: claimKey,
+      amountReceived: 0,
+      confirmations: 0,
+      explorerUrl,
+      error: `Binance deposit \`${params.offchainId}\` has an invalid status (\`${matched.status}\`). Please contact support.`,
+    };
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  if (matched.insertTime && nowMs - matched.insertTime > params.maxAgeHours * 3600 * 1000) {
+    return {
+      ok: false,
+      normalizedTxid: claimKey,
+      amountReceived: 0,
+      confirmations: 1,
+      explorerUrl,
+      error: `Binance transfer \`${params.offchainId}\` is too old (older than ${params.maxAgeHours} hours). Please submit a fresh transfer.`,
+    };
+  }
+
+  const decimals = params.currency === 'USDT_BEP20' ? 6 : 8;
+  const amountReceived = Number((Number(matched.amount) || 0).toFixed(decimals));
+  const minAcceptable = Number((params.expectedAmount * 0.99).toFixed(decimals));
+
+  if (amountReceived < minAcceptable) {
+    return {
+      ok: false,
+      normalizedTxid: claimKey,
+      amountReceived,
+      confirmations: 1,
+      explorerUrl,
+      error: `Insufficient transfer amount! Received **${amountReceived} ${expectedCoin}**, required at least **${params.expectedAmount} ${expectedCoin}**.`,
+    };
+  }
+
+  return {
+    ok: true,
+    normalizedTxid: claimKey,
+    amountReceived,
+    confirmations: 1,
+    explorerUrl,
+  };
+}
+
+export async function fetchBinanceDeposits(params: {
+  apiKey: string;
+  apiSecret: string;
+  coin?: 'USDT' | 'LTC';
+  startTimeMs?: number;
+  limit?: number;
+}): Promise<BinanceDepositRecord[]> {
+  const qsParams = new URLSearchParams();
+  if (params.coin) qsParams.set('coin', params.coin);
+  if (params.startTimeMs) qsParams.set('startTime', String(Math.floor(params.startTimeMs)));
+  qsParams.set('limit', String(params.limit ?? 200));
+  qsParams.set('recvWindow', '15000');
+  qsParams.set('timestamp', String(Date.now()));
+
+  const queryString = qsParams.toString();
+  const signature = crypto
+    .createHmac('sha256', params.apiSecret.trim())
+    .update(queryString)
+    .digest('hex');
+
+  let lastErr: unknown = null;
+  for (const base of BINANCE_API_BASES) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    try {
+      const url = `${base}/sapi/v1/capital/deposit/hisrec?${queryString}&signature=${signature}`;
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: {
+          'X-MBX-APIKEY': params.apiKey.trim(),
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+      const data = (await res.json().catch(() => null)) as
+        | BinanceDepositRecord[]
+        | { code?: number; msg?: string }
+        | null;
+
+      if (!res.ok || !Array.isArray(data)) {
+        const msg =
+          data && !Array.isArray(data) && data.msg
+            ? `Binance API (${data.code ?? res.status}): ${data.msg}`
+            : `Binance API HTTP ${res.status}`;
+        // Auth / IP / permission error won't be fixed by trying another mirror
+        if (res.status === 400 || res.status === 401 || res.status === 403) {
+          throw new Error(msg);
+        }
+        lastErr = new Error(msg);
+        continue;
+      }
+      return data;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/Binance API \(|Invalid API-key|Signature|IP/i.test(msg)) {
+        throw err;
+      }
+      lastErr = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(
+    `Failed to reach Binance API: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`
+  );
 }
 
 export function parseBscUsdtTransferReceipt(params: {
@@ -312,6 +522,8 @@ export async function verifyCryptoTxid(params: {
   expectedAmount: number;
   minLtcConfirmations: number;
   maxAgeHours: number;
+  binanceApiKey?: string;
+  binanceApiSecret?: string;
 }): Promise<TxVerificationResult> {
   const wallet = params.expectedWallet.trim();
   if (!wallet) {
@@ -325,8 +537,8 @@ export async function verifyCryptoTxid(params: {
     };
   }
 
-  const normalized = extractTxidFromInput(params.rawTxid, params.currency);
-  if (!normalized) {
+  const parsed = normalizeClaimKey(params.rawTxid, params.currency);
+  if (!parsed) {
     return {
       ok: false,
       normalizedTxid: params.rawTxid.trim(),
@@ -335,10 +547,45 @@ export async function verifyCryptoTxid(params: {
       explorerUrl: '',
       error:
         params.currency === 'USDT_BEP20'
-          ? 'Invalid USDT BEP20 TXID format. Must be a 64-character hex hash (e.g. `0x...`).'
-          : 'Invalid LTC TXID format. Must be a 64-character hex hash.',
+          ? 'Invalid TXID format. Paste a 64-character BEP20 hash (`0x...`), a BscScan link, or a Binance Off-chain Transfer ID (e.g. `437419340165`).'
+          : 'Invalid TXID format. Paste a 64-character LTC hash, a Litecoinspace link, or a Binance Off-chain Transfer ID.',
     };
   }
+
+  // Handle Binance Internal / Off-chain Transfer IDs via Read-Only Binance Deposit History API
+  if (parsed.kind === 'BINANCE_OFFCHAIN') {
+    const apiKey = (params.binanceApiKey || '').trim();
+    const apiSecret = (params.binanceApiSecret || '').trim();
+    if (!apiKey || !apiSecret) {
+      return {
+        ok: false,
+        normalizedTxid: parsed.claimKey,
+        amountReceived: 0,
+        confirmations: 0,
+        explorerUrl: getExplorerUrl(params.currency, parsed.claimKey),
+        error:
+          'You submitted a **Binance Off-chain / Internal Transfer ID**, but the store Binance Read-Only API is not configured yet. Please open a ticket in `#open-ticket` with your Order ID & transfer screenshot for instant manual approval (or admin can configure `/setbinance`).',
+      };
+    }
+
+    const expectedCoin = params.currency === 'USDT_BEP20' ? 'USDT' : 'LTC';
+    const deposits = await fetchBinanceDeposits({
+      apiKey,
+      apiSecret,
+      coin: expectedCoin,
+      startTimeMs: Date.now() - params.maxAgeHours * 3600 * 1000,
+      limit: 200,
+    });
+    return matchBinanceDepositRecord({
+      deposits,
+      offchainId: parsed.rawId,
+      currency: params.currency,
+      expectedAmount: params.expectedAmount,
+      maxAgeHours: params.maxAgeHours,
+    });
+  }
+
+  const normalized = parsed.rawId;
 
   if (params.currency === 'USDT_BEP20') {
     const receipt = await callBscRpc<BscTxReceipt | null>('eth_getTransactionReceipt', [normalized]);

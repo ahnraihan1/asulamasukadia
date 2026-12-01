@@ -38,6 +38,8 @@ export interface BotConfig {
   dbPath: string;
   syncApiPort: number;
   syncApiSecret: string;
+  binanceApiKey: string;
+  binanceApiSecret: string;
 }
 
 export function loadConfig(): BotConfig {
@@ -86,5 +88,7 @@ export function loadConfig(): BotConfig {
     dbPath: path.resolve(process.cwd(), 'data', 'store.sqlite'),
     syncApiPort: Math.max(0, Math.min(65535, Number(process.env.SYNC_API_PORT ?? 4050))),
     syncApiSecret: (process.env.SYNC_API_SECRET || '').trim(),
+    binanceApiKey: (process.env.BINANCE_API_KEY || '').trim(),
+    binanceApiSecret: (process.env.BINANCE_API_SECRET || '').trim(),
   };
 }

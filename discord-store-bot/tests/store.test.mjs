@@ -8,7 +8,10 @@ import { resolveOrCreateSyncSecret, startRemoteSyncServer } from '../dist/syncSe
 import {
   BSC_USDT_CONTRACT,
   ERC20_TRANSFER_TOPIC,
+  extractBinanceOffchainId,
   extractTxidFromInput,
+  matchBinanceDepositRecord,
+  normalizeClaimKey,
   parseBscUsdtTransferReceipt,
   parseLitecoinspaceTx,
 } from '../dist/cryptoVerifier.js';
@@ -319,4 +322,85 @@ test('Remote Sync HTTP API enforces Bearer secret and restocks StoreDatabase liv
     await handle.close();
     cleanup();
   }
+});
+
+test('Binance Off-chain ID extraction & deposit matching handles Transfer Off-chain 437419340165 safely', () => {
+  assert.equal(extractBinanceOffchainId('Transfer Off-chain 437419340165'), '437419340165');
+  assert.equal(extractBinanceOffchainId('437419340165'), '437419340165');
+  assert.equal(extractBinanceOffchainId('0x' + 'a'.repeat(64)), null);
+
+  const key = normalizeClaimKey('Transfer Off-chain 437419340165', 'USDT_BEP20');
+  assert.deepEqual(key, {
+    kind: 'BINANCE_OFFCHAIN',
+    rawId: '437419340165',
+    claimKey: 'binance_offchain:437419340165',
+  });
+
+  const nowMs = Date.UTC(2026, 11, 1, 16, 0, 0);
+  const sampleDeposits = [
+    {
+      id: '99999999',
+      amount: '1.70000000',
+      coin: 'USDT',
+      network: 'BSC',
+      status: 1,
+      txId: 'Internal transfer 437419340165',
+      insertTime: nowMs - 60_000,
+    },
+    {
+      id: '88888888',
+      amount: '0.50000000',
+      coin: 'USDT',
+      status: 0,
+      txId: 'Off-chain transfer 111122223333',
+      insertTime: nowMs - 30_000,
+    },
+  ];
+
+  // Valid match
+  const ok = matchBinanceDepositRecord({
+    deposits: sampleDeposits,
+    offchainId: '437419340165',
+    currency: 'USDT_BEP20',
+    expectedAmount: 1.7,
+    maxAgeHours: 24,
+    nowMs,
+  });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.normalizedTxid, 'binance_offchain:437419340165');
+  assert.equal(ok.amountReceived, 1.7);
+
+  // Partial substring must NOT match
+  const partial = matchBinanceDepositRecord({
+    deposits: sampleDeposits,
+    offchainId: '43741934',
+    currency: 'USDT_BEP20',
+    expectedAmount: 1.7,
+    maxAgeHours: 24,
+    nowMs,
+  });
+  assert.equal(partial.ok, false);
+
+  // Pending status (0) rejected with clear retry message
+  const pending = matchBinanceDepositRecord({
+    deposits: sampleDeposits,
+    offchainId: '111122223333',
+    currency: 'USDT_BEP20',
+    expectedAmount: 0.5,
+    maxAgeHours: 24,
+    nowMs,
+  });
+  assert.equal(pending.ok, false);
+  assert.match(pending.error || '', /Pending/);
+
+  // Underpayment rejected
+  const under = matchBinanceDepositRecord({
+    deposits: sampleDeposits,
+    offchainId: '437419340165',
+    currency: 'USDT_BEP20',
+    expectedAmount: 2.0,
+    maxAgeHours: 24,
+    nowMs,
+  });
+  assert.equal(under.ok, false);
 });

@@ -24,7 +24,12 @@ import {
   ThreadAutoArchiveDuration,
 } from 'discord.js';
 import { BotConfig, loadConfig } from './config.js';
-import { extractTxidFromInput, getExplorerUrl, verifyCryptoTxid } from './cryptoVerifier.js';
+import {
+  fetchBinanceDeposits,
+  getExplorerUrl,
+  normalizeClaimKey,
+  verifyCryptoTxid,
+} from './cryptoVerifier.js';
 import {
   buildClaimGuideEmbed,
   buildHowToBuyEmbed,
@@ -156,6 +161,28 @@ const slashCommands = [
     .setName('sync-info')
     .setDescription('Show Multi-VPS Remote Sync API port & secret key for connecting VPS #2 / #3')
     .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+
+  new SlashCommandBuilder()
+    .setName('setbinance')
+    .setDescription('Configure Binance Read-Only API for instant Off-chain / Internal transfer verification')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addStringOption((opt) =>
+      opt.setName('api_key').setDescription('Binance API Key (Enable Reading ONLY!)').setRequired(true)
+    )
+    .addStringOption((opt) =>
+      opt.setName('api_secret').setDescription('Binance API Secret (Enable Reading ONLY!)').setRequired(true)
+    ),
+
+  new SlashCommandBuilder()
+    .setName('approve')
+    .setDescription('Manually approve a pending order and deliver stock immediately to buyer DM')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addStringOption((opt) =>
+      opt.setName('order_id').setDescription('Pending Order ID (e.g. KZX-A1B2C3)').setRequired(true)
+    )
+    .addStringOption((opt) =>
+      opt.setName('reference').setDescription('Transfer reference / Off-chain ID (optional)').setRequired(false)
+    ),
 ];
 
 function isStaffMember(member: GuildMember | null): boolean {
@@ -690,6 +717,129 @@ async function handleSlashCommand(interaction: ChatInputCommandInteraction): Pro
       await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
       return;
     }
+
+    case 'setbinance': {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const apiKey = interaction.options.getString('api_key', true).trim();
+      const apiSecret = interaction.options.getString('api_secret', true).trim();
+
+      try {
+        const deposits = await fetchBinanceDeposits({
+          apiKey,
+          apiSecret,
+          limit: 1,
+        });
+        store.setSetting('binance_api_key', apiKey);
+        store.setSetting('binance_api_secret', apiSecret);
+        await interaction.editReply(
+          `✅ **Binance Read-Only API Connected!**\n• Deposit history check succeeded (${deposits.length} recent sample checked).\n• Buyers sending **Binance Off-chain / Internal Transfer IDs** (e.g. \`437419340165\`) will now be verified automatically in ~2 seconds!`
+        );
+      } catch (err) {
+        await interaction.editReply(
+          `❌ **Failed to connect to Binance API:**\n\`${err instanceof Error ? err.message : String(err)}\`\n\nMake sure **Enable Reading** is checked (and if IP Restriction is enabled on Binance, add this VPS IP).`
+        );
+      }
+      return;
+    }
+
+    case 'approve': {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const orderId = interaction.options.getString('order_id', true).trim().toUpperCase();
+      const rawRef = interaction.options.getString('reference')?.trim() || `manual_${Date.now()}`;
+      const manualClaimKey = `manual:${rawRef.toLowerCase().replace(/\s+/g, '_')}`;
+
+      const order = store.getOrderById(orderId);
+      if (!order) {
+        await interaction.editReply(`❌ Order \`${orderId}\` not found.`);
+        return;
+      }
+
+      let completed;
+      try {
+        completed = store.completeOrderWithTxid({
+          orderId: order.id,
+          txid: manualClaimKey,
+          amountReceived: order.expectedAmount,
+        });
+      } catch (err) {
+        await interaction.editReply(`❌ ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+
+      const product = store.getProduct(order.productCode)!;
+      const fileContent = completed.items.join('\n');
+      const fileName = `${config.brandName.toLowerCase()}-${order.productCode}-${order.id}.txt`;
+
+      let dmDelivered = false;
+      try {
+        const buyerUser = await client.users.fetch(order.userId);
+        await buyerUser.send({
+          content: `✅ **Order \`${order.id}\` Approved — ${config.brandName}**\nHere is your **${order.quantity}x ${product.emoji} ${product.name}** (Ref: \`${rawRef}\`).`,
+          files: [new AttachmentBuilder(Buffer.from(fileContent, 'utf8'), { name: fileName })],
+        });
+        dmDelivered = true;
+      } catch {
+        dmDelivered = false;
+      }
+
+      // Grant Customer & Bulk Buyer roles
+      if (interaction.guild) {
+        const buyerMember = await interaction.guild.members.fetch(order.userId).catch(() => null);
+        if (buyerMember) {
+          if (config.roles.customer) await buyerMember.roles.add(config.roles.customer).catch(() => {});
+          if (config.roles.bulkBuyer && order.quantity >= config.bulkBuyerMinQty) {
+            await buyerMember.roles.add(config.roles.bulkBuyer).catch(() => {});
+          }
+        }
+      }
+
+      // Public + Audit logs
+      const pubLogCh = await fetchTextChannel(config.channels.purchaseLogs);
+      if (pubLogCh) {
+        const pubEmbed = new EmbedBuilder()
+          .setColor(0x10b981)
+          .setTitle('🧾 New Completed Purchase')
+          .addFields(
+            { name: 'Buyer', value: `<@${order.userId}>`, inline: true },
+            { name: 'Product', value: `${order.quantity}x ${product.emoji} ${product.name}`, inline: true },
+            { name: 'Paid', value: `\`${order.expectedAmount} ${formatCurrencyName(order.currency)}\``, inline: true }
+          )
+          .setFooter({ text: `Order ${order.id} • ${config.brandName} 24/7` })
+          .setTimestamp();
+        await pubLogCh.send({ embeds: [pubEmbed] }).catch(() => {});
+      }
+
+      const auditCh = await fetchTextChannel(config.channels.paymentAudit);
+      if (auditCh) {
+        const auditEmbed = new EmbedBuilder()
+          .setColor(0x38bdf8)
+          .setTitle(`✅ Manual Order Approval — \`${order.id}\``)
+          .addFields(
+            { name: 'Approved By', value: `<@${interaction.user.id}>`, inline: true },
+            { name: 'Buyer', value: `<@${order.userId}>`, inline: true },
+            { name: 'Product', value: `${order.quantity}x ${product.name}`, inline: true },
+            { name: 'Reference', value: `\`${rawRef}\``, inline: false },
+            { name: 'DM Status', value: dmDelivered ? '✅ Delivered to DM' : '⚠️ DM Closed', inline: true }
+          )
+          .setTimestamp();
+        await auditCh.send({ embeds: [auditEmbed] }).catch(() => {});
+      }
+
+      await refreshStorePanels(false).catch(() => {});
+      await sendLowStockAlertIfNeeded(order.productCode).catch(() => {});
+
+      if (dmDelivered) {
+        await interaction.editReply(
+          `✅ Order \`${order.id}\` approved! **${order.quantity}x ${product.name}** delivered to <@${order.userId}>'s DM.`
+        );
+      } else {
+        await interaction.editReply({
+          content: `✅ Order \`${order.id}\` approved, but <@${order.userId}>'s DMs are closed! Deliver this file manually:`,
+          files: [new AttachmentBuilder(Buffer.from(fileContent, 'utf8'), { name: fileName })],
+        });
+      }
+      return;
+    }
   }
 }
 
@@ -852,17 +1002,17 @@ async function handleButtonInteraction(interaction: ButtonInteraction): Promise<
       .setCustomId('txid')
       .setLabel(
         order.currency === 'USDT_BEP20'
-          ? 'Transaction Hash or BscScan Link (BEP20)'
-          : 'Transaction ID or Litecoinspace Link (LTC)'
+          ? 'TXID / BscScan Link / Binance Off-chain ID'
+          : 'LTC TXID / Explorer Link / Binance Off-chain ID'
       )
       .setPlaceholder(
         order.currency === 'USDT_BEP20'
-          ? '0x... or https://bscscan.com/tx/0x...'
-          : '64-char LTC TXID or litecoinspace.org/tx/...'
+          ? '0x... or Binance Off-chain ID (e.g. 437419340165)'
+          : '64-char LTC TXID or Binance Off-chain ID (e.g. 437419340165)'
       )
       .setStyle(TextInputStyle.Short)
       .setRequired(true)
-      .setMinLength(20)
+      .setMinLength(8)
       .setMaxLength(200);
 
     modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(txidInput));
@@ -1044,16 +1194,16 @@ async function handleModalSubmit(interaction: ModalSubmitInteraction): Promise<v
       return;
     }
 
-    const extracted = extractTxidFromInput(rawTxid, order.currency);
-    if (!extracted) {
+    const parsedTx = normalizeClaimKey(rawTxid, order.currency);
+    if (!parsedTx) {
       await interaction.editReply(
-        `❌ Invalid **${formatCurrencyName(order.currency)}** TXID format. Please paste the complete 64-character transaction hash.`
+        `❌ Invalid **${formatCurrencyName(order.currency)}** TXID format. Paste a 64-character transaction hash, explorer link, or Binance Off-chain Transfer ID (e.g. \`437419340165\`).`
       );
       return;
     }
 
-    if (store.isTxidClaimed(extracted)) {
-      await interaction.editReply('❌ This TXID has already been claimed!');
+    if (store.isTxidClaimed(parsedTx.claimKey)) {
+      await interaction.editReply('❌ This TXID / Transfer ID has already been claimed!');
       return;
     }
 
@@ -1061,20 +1211,24 @@ async function handleModalSubmit(interaction: ModalSubmitInteraction): Promise<v
       order.currency,
       order.currency === 'USDT_BEP20' ? config.wallets.usdtBep20 : config.wallets.ltc
     );
+    const binanceApiKey = store.getSetting('binance_api_key') || config.binanceApiKey;
+    const binanceApiSecret = store.getSetting('binance_api_secret') || config.binanceApiSecret;
 
     let verification;
     try {
       verification = await verifyCryptoTxid({
         currency: order.currency,
-        rawTxid: extracted,
+        rawTxid,
         expectedWallet,
         expectedAmount: order.expectedAmount,
         minLtcConfirmations: config.minLtcConfirmations,
         maxAgeHours: config.txMaxAgeHours,
+        binanceApiKey,
+        binanceApiSecret,
       });
     } catch (err) {
       await interaction.editReply(
-        `⚠️ Temporary blockchain network error: ${err instanceof Error ? err.message : String(err)}. Please click **Submit TXID** again in a few seconds.`
+        `⚠️ Temporary verification network error: ${err instanceof Error ? err.message : String(err)}. Please click **Submit TXID** again in a few seconds.`
       );
       return;
     }

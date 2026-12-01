@@ -194,7 +194,7 @@ export function buildInvoiceMessage(params: {
       {
         name: '📌 Next Steps',
         value:
-          '1. Transfer the **exact amount** above (make sure your exchange withdrawal fee is added on top).\n2. Wait until the transaction is broadcasted/confirmed.\n3. Click **✅ Submit TXID** below and paste your transaction hash or explorer link.\n4. Your `.txt` file will drop straight into your **DM**.',
+          '1. Transfer the **exact amount** above (make sure your exchange withdrawal fee is added on top).\n2. Wait until the transaction is broadcasted/confirmed (Binance-to-Binance **Off-chain / Internal** transfers are instant!).\n3. Click **✅ Submit TXID** below and paste your **on-chain TXID**, explorer link, or **Binance Off-chain ID** (e.g. `437419340165`).\n4. Your `.txt` file will drop straight into your **DM**.',
         inline: false,
       }
     )
@@ -243,7 +243,7 @@ export function buildPaymentMethodsEmbed(params: {
         name: '💵 Option 1 — USDT (BNB Smart Chain / BEP20)',
         value: [
           '• **Network:** `BEP20 (BNB Smart Chain)` **ONLY** *(Do NOT send TRC20 / ERC20 / SOL)*',
-          '• **Verification Speed:** Instant (~3–5 seconds after confirmation)',
+          '• **Verification Speed:** Instant (~3–5s on-chain, or **0-fee instant** via Binance Off-chain Transfer ID)',
           '• **Official Deposit Address:**',
           `\`\`\`\n${params.usdtWallet || 'Not configured yet (/setwallet)'}\n\`\`\``,
         ].join('\n'),
@@ -253,7 +253,7 @@ export function buildPaymentMethodsEmbed(params: {
         name: '🪙 Option 2 — Litecoin (LTC Mainnet)',
         value: [
           '• **Network:** `Litecoin Mainnet (LTC)` **ONLY**',
-          `• **Verification Speed:** Automatic after **${params.minLtcConfirmations} blockchain confirmation** (~2–3 minutes)`,
+          `• **Verification Speed:** Automatic after **${params.minLtcConfirmations} confirmation** (~2–3m) or instant via Binance Off-chain Transfer ID`,
           '• **Official Deposit Address:**',
           `\`\`\`\n${params.ltcWallet || 'Not configured yet (/setwallet)'}\n\`\`\``,
         ].join('\n'),
