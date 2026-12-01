@@ -32,14 +32,12 @@ if not exist "node_modules" (
     )
 )
 
-if not exist "dist\index.js" (
-    echo [2/3] Membangun TypeScript bot...
-    call npm run build
-    if errorlevel 1 (
-        echo [ERROR] Gagal menjalankan npm run build.
-        pause
-        exit /b 1
-    )
+echo [2/3] Membangun TypeScript bot terbaru...
+call npm run build
+if errorlevel 1 (
+    echo [ERROR] Gagal menjalankan npm run build.
+    pause
+    exit /b 1
 )
 
 echo [3/3] Menyalakan Bot KeztoxItems (Tekan Ctrl+C untuk berhenti)...

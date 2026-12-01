@@ -141,7 +141,7 @@ const slashCommands = [
       opt.setName('user').setDescription('Member receiving the replacement').setRequired(true)
     )
     .addIntegerOption((opt) =>
-      opt.setName('quantity').setDescription('Replacement quantity (default 1)').setRequired(false).setMinValue(1).setMaxValue(100)
+      opt.setName('quantity').setDescription('Replacement quantity (default 1, unlimited)').setRequired(false).setMinValue(1)
     )
     .addStringOption((opt) =>
       opt.setName('reason').setDescription('Warranty reason (e.g. facelock / captchalock)').setRequired(false)
@@ -818,7 +818,7 @@ async function handleButtonInteraction(interaction: ButtonInteraction): Promise<
       .setStyle(TextInputStyle.Short)
       .setRequired(true)
       .setMinLength(1)
-      .setMaxLength(6);
+      .setMaxLength(9);
 
     modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(qtyInput));
     await interaction.showModal(modal);
