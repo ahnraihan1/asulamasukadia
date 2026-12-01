@@ -27,6 +27,7 @@ interface DiscordStockViewProps {
   setSyncFilter: (v: 'ALL' | 'SYNCED' | 'PENDING') => void;
   busy: boolean;
   onToggleAutoDeposit: (enabled: boolean) => void;
+  onUpdateIntervalMinutes: (minutes: number) => void;
   onSaveRemoteConfig: (cfg: { remoteSyncUrl: string; remoteSyncSecret: string; vpsLabel: string }) => void;
   onTestRemoteConnection: (cfg: { remoteSyncUrl: string; remoteSyncSecret: string }) => void;
   onDepositNow: () => void;
@@ -56,6 +57,7 @@ export function DiscordStockView({
   setSyncFilter,
   busy,
   onToggleAutoDeposit,
+  onUpdateIntervalMinutes,
   onSaveRemoteConfig,
   onTestRemoteConnection,
   onDepositNow,
@@ -67,6 +69,7 @@ export function DiscordStockView({
 }: DiscordStockViewProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [confirmClear, setConfirmClear] = useState(false);
+  const [intervalInput, setIntervalInput] = useState(String(status?.intervalMinutes ?? 20));
   const [remoteUrl, setRemoteUrl] = useState(status?.remoteSyncUrl ?? '');
   const [remoteSecret, setRemoteSecret] = useState('');
   const [vpsLabel, setVpsLabel] = useState(status?.vpsLabel ?? 'VPS-2');
@@ -76,8 +79,9 @@ export function DiscordStockView({
     if (status) {
       setRemoteUrl(status.remoteSyncUrl || '');
       setVpsLabel(status.vpsLabel || 'VPS-1');
+      setIntervalInput(String(status.intervalMinutes || 20));
     }
-  }, [status?.remoteSyncUrl, status?.vpsLabel]);
+  }, [status?.remoteSyncUrl, status?.vpsLabel, status?.intervalMinutes]);
 
   useEffect(() => {
     const t = setInterval(() => setNowMs(Date.now()), 1000);
@@ -95,15 +99,48 @@ export function DiscordStockView({
             <Send className="h-5 w-5 text-cyan-400" />
             <div>
               <h2 className="text-sm font-black tracking-tight text-zinc-100">
-                Table Stock Akun Discord (Auto-Setor 20 Menit)
+                Table Stock Akun Discord (Auto-Setor {status?.intervalMinutes ?? 20} Menit)
               </h2>
               <p className="text-xs text-zinc-400">
-                Akun hasil generate di Accounts Vault otomatis berpindah ke tabel ini tiap 20 menit &amp; langsung masuk stok Bot Discord Store.
+                Akun hasil generate di Accounts Vault otomatis berpindah ke tabel ini tiap {status?.intervalMinutes ?? 20} menit &amp; langsung masuk stok Bot Discord Store.
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-950/75 px-2.5 py-1.5">
+              <Clock className="h-3.5 w-3.5 text-cyan-400" />
+              <span className="font-mono text-[11px] text-zinc-400">Tiap</span>
+              <input
+                type="number"
+                min={1}
+                max={1440}
+                value={intervalInput}
+                onChange={(e) => setIntervalInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    const n = Math.max(1, Math.min(1440, Math.floor(Number(intervalInput) || 20)));
+                    setIntervalInput(String(n));
+                    onUpdateIntervalMinutes(n);
+                  }
+                }}
+                className="w-16 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-center font-mono text-xs font-black text-zinc-100"
+              />
+              <span className="font-mono text-[11px] text-zinc-400">menit</span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  const n = Math.max(1, Math.min(1440, Math.floor(Number(intervalInput) || 20)));
+                  setIntervalInput(String(n));
+                  onUpdateIntervalMinutes(n);
+                }}
+                className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 font-mono text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer disabled:opacity-50"
+              >
+                Set
+              </button>
+            </div>
+
             <button
               type="button"
               disabled={busy}
@@ -115,7 +152,11 @@ export function DiscordStockView({
               }`}
             >
               <Power className="h-3.5 w-3.5" />
-              <span>{enabled ? 'AUTO-SETOR 20 MENIT: ON' : 'AUTO-SETOR 20 MENIT: OFF'}</span>
+              <span>
+                {enabled
+                  ? `AUTO-SETOR (${status?.intervalMinutes ?? 20}M): ON`
+                  : `AUTO-SETOR (${status?.intervalMinutes ?? 20}M): OFF`}
+              </span>
             </button>
 
             <button

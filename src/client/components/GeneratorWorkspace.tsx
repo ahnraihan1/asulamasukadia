@@ -126,6 +126,7 @@ interface GeneratorWorkspaceProps {
   discordStockStatus: DiscordStockStatus | null;
   discordStockBusy: boolean;
   onToggleAutoDepositDiscord: (enabled: boolean) => void;
+  onUpdateDiscordInterval: (minutes: number) => void;
   onDepositDiscordNow: () => void;
 }
 
@@ -215,11 +216,20 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     discordStockStatus,
     discordStockBusy,
     onToggleAutoDepositDiscord,
+    onUpdateDiscordInterval,
     onDepositDiscordNow,
   } = props;
 
   const [browserSectionOpen, setBrowserSectionOpen] = useState(true);
   const [proxySectionOpen, setProxySectionOpen] = useState(true);
+  const [intervalDraft, setIntervalDraft] = useState<string>(
+    String(discordStockStatus?.intervalMinutes ?? 20)
+  );
+  React.useEffect(() => {
+    if (discordStockStatus?.intervalMinutes) {
+      setIntervalDraft(String(discordStockStatus.intervalMinutes));
+    }
+  }, [discordStockStatus?.intervalMinutes]);
   const stopwatch = useBatchStopwatch(batchState);
 
   const proxyLineCount = proxyText
@@ -927,7 +937,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
 
           {/* Action CTA Panel */}
           <div className="aax-card p-4 space-y-3">
-            {/* Tombol Setor ke Akun Discord (Auto setiap 20 menit) */}
+            {/* Tombol Setor ke Akun Discord (Auto interval custom) */}
             <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
@@ -943,10 +953,39 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   <Send className="h-3.5 w-3.5 shrink-0" />
                   <span>
                     {discordStockStatus?.enabled
-                      ? 'SETOR KE AKUN DISCORD: ON (TIAP 20 MENIT)'
+                      ? `SETOR KE AKUN DISCORD: ON (TIAP ${discordStockStatus.intervalMinutes} MENIT)`
                       : 'SETOR KE AKUN DISCORD: OFF'}
                   </span>
                 </button>
+
+                <div className="inline-flex items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-950/80 px-2 py-1">
+                  <Clock className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    value={intervalDraft}
+                    onChange={(e) => setIntervalDraft(e.target.value)}
+                    onBlur={() => {
+                      const n = Math.max(1, Math.min(1440, Math.floor(Number(intervalDraft) || 20)));
+                      setIntervalDraft(String(n));
+                      if (n !== (discordStockStatus?.intervalMinutes ?? 20)) {
+                        onUpdateDiscordInterval(n);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const n = Math.max(1, Math.min(1440, Math.floor(Number(intervalDraft) || 20)));
+                        setIntervalDraft(String(n));
+                        onUpdateDiscordInterval(n);
+                      }
+                    }}
+                    className="w-14 !border-0 !bg-transparent px-1 py-1 text-center font-mono text-xs font-black text-zinc-100"
+                    title="Atur interval auto-setor dalam menit (1 - 1440)"
+                  />
+                  <span className="font-mono text-[10px] text-zinc-400 pr-1">mnt</span>
+                </div>
 
                 <button
                   type="button"

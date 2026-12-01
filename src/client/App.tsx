@@ -365,17 +365,37 @@ export function App() {
       try {
         const res = await api.request<DiscordStockStatus>('/discord-stock/config', {
           method: 'PATCH',
-          body: JSON.stringify({ enabled, intervalMinutes: 20 }),
+          body: JSON.stringify({ enabled }),
         });
         setDiscordStockStatus(res.data);
         showToast(
           'success',
           enabled
-            ? 'Auto-setor ke Stock Akun Discord AKTIF (setiap 20 menit)!'
+            ? `Auto-setor ke Stock Akun Discord AKTIF (setiap ${res.data.intervalMinutes} menit)!`
             : 'Auto-setor ke Stock Akun Discord DIMATIKAN.'
         );
       } catch (err) {
         showToast('error', err instanceof Error ? err.message : 'Gagal mengubah status auto-setor');
+      } finally {
+        setDiscordStockBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleUpdateDiscordInterval = useCallback(
+    async (intervalMinutes: number) => {
+      const clamped = Math.max(1, Math.min(1440, Math.floor(Number(intervalMinutes) || 20)));
+      setDiscordStockBusy(true);
+      try {
+        const res = await api.request<DiscordStockStatus>('/discord-stock/config', {
+          method: 'PATCH',
+          body: JSON.stringify({ intervalMinutes: clamped }),
+        });
+        setDiscordStockStatus(res.data);
+        showToast('success', `Interval auto-setor diubah menjadi setiap ${res.data.intervalMinutes} menit!`);
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal mengubah interval auto-setor');
       } finally {
         setDiscordStockBusy(false);
       }
@@ -1687,6 +1707,7 @@ export function App() {
           discordStockStatus={discordStockStatus}
           discordStockBusy={discordStockBusy}
           onToggleAutoDepositDiscord={(enabled) => void handleToggleAutoDepositDiscord(enabled)}
+          onUpdateDiscordInterval={(m) => void handleUpdateDiscordInterval(m)}
           onDepositDiscordNow={() => void handleDepositDiscordNow()}
         />
       )}
@@ -1753,6 +1774,7 @@ export function App() {
           setSyncFilter={setDiscordStockSyncFilter}
           busy={discordStockBusy}
           onToggleAutoDeposit={(enabled) => void handleToggleAutoDepositDiscord(enabled)}
+          onUpdateIntervalMinutes={(m) => void handleUpdateDiscordInterval(m)}
           onSaveRemoteConfig={(cfg) => void handleSaveRemoteDiscordConfig(cfg)}
           onTestRemoteConnection={(cfg) => void handleTestRemoteDiscordConnection(cfg)}
           onDepositNow={() => void handleDepositDiscordNow()}

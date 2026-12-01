@@ -224,7 +224,8 @@ export class DiscordStockService {
     let nextDepositAt = current.nextDepositAt;
     if (enabled) {
       const nextMs = nextDepositAt ? new Date(nextDepositAt).getTime() : 0;
-      if (!current.enabled || !Number.isFinite(nextMs) || nextMs <= Date.now()) {
+      const intervalChanged = params.intervalMinutes !== undefined && intervalMinutes !== current.intervalMinutes;
+      if (!current.enabled || intervalChanged || !Number.isFinite(nextMs) || nextMs <= Date.now()) {
         nextDepositAt = new Date(Date.now() + intervalMinutes * 60_000).toISOString();
       }
     } else {
