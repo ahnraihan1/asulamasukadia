@@ -2188,6 +2188,9 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(cfgOn.availableInVault).toBe(2);
 
         // 4. Deposit accounts from `accounts` -> `discord_account_stock` + sync to bot DB
+        const prevBotDbEnv = process.env.DISCORD_BOT_DB_PATH;
+        process.env.DISCORD_BOT_DB_PATH = tmpBotDbPath;
+        try {
         const dep = await DiscordStockService.depositAccountsToDiscordStock({
           mode: 'AUTO_20M',
           customBotDbPath: tmpBotDbPath,
@@ -2209,6 +2212,10 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         const exported = DiscordStockService.exportDiscordStockFormatted();
         expect(exported.count).toBe(2);
         expect(exported.text).toContain('discStockUser1:PassWord!123456:_|WARNING:-DO-NOT-SHARE-THIS|--cookie1');
+        } finally {
+          if (prevBotDbEnv === undefined) delete process.env.DISCORD_BOT_DB_PATH;
+          else process.env.DISCORD_BOT_DB_PATH = prevBotDbEnv;
+        }
 
         // 6. Verify Discord bot's store.sqlite actually received both items
         const verifyBotDb = new DatabaseSync(tmpBotDbPath);
@@ -2511,9 +2518,11 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(allocatedUsernames.size).toBe(30);
     });
 
-    it('takes and deletes Discord stock in FIFO/LIFO order, formats credentials, and removes AVAILABLE local bot stock without touching SOLD items', async () => {
+    it('reconciles /replace & SOLD items from Discord bot automatically and takes remaining stock in FIFO/LIFO order', async () => {
       const tmpBotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-bot-take-'));
       const tmpBotDbPath = path.join(tmpBotDir, 'store.sqlite');
+      const prevBotDbEnv = process.env.DISCORD_BOT_DB_PATH;
+      process.env.DISCORD_BOT_DB_PATH = tmpBotDbPath;
       try {
         const botDb = new DatabaseSync(tmpBotDbPath);
         botDb.exec(`
@@ -2522,6 +2531,8 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
             product_code TEXT NOT NULL,
             payload TEXT NOT NULL UNIQUE,
             status TEXT NOT NULL DEFAULT 'AVAILABLE',
+            sold_to_user_id TEXT,
+            sold_at TEXT,
             created_at TEXT NOT NULL
           );
         `);
@@ -2545,41 +2556,61 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(dep.movedCount).toBe(4);
         expect(dep.botAddedCount).toBe(4);
 
-        const listed = DiscordStockService.listDiscordStock({ page: 1, limit: 10 });
+        const listed = DiscordStockService.listDiscordStock({
+          page: 1,
+          limit: 10,
+          customBotDbPath: tmpBotDbPath,
+        });
         expect(listed.total).toBe(4);
 
         // Single-row formatted credential lookup
         const firstRow = listed.items[0];
         const formattedSingle = DiscordStockService.getFormattedCredentialById(firstRow.id);
         expect(formattedSingle).not.toBeNull();
-        expect(formattedSingle!.formatted).toContain(`${firstRow.robloxUsername}:Pass_${firstRow.robloxUsername}!9`);
+        expect(formattedSingle!.formatted).toContain(
+          `${firstRow.robloxUsername}:Pass_${firstRow.robloxUsername}!9`
+        );
 
-        // Mark dcTakeAlpha1 as SOLD in local bot DB so take MUST NOT delete SOLD history
+        // Simulate Discord /replace consuming dcTakeAlpha1 (sets status = 'SOLD' in store.sqlite)
         const botDbMark = new DatabaseSync(tmpBotDbPath);
         botDbMark
-          .prepare("UPDATE stock_items SET status = 'SOLD' WHERE payload LIKE 'dcTakeAlpha1:%'")
+          .prepare(
+            "UPDATE stock_items SET status = 'SOLD', sold_to_user_id = 'REPLACE:12345' WHERE payload LIKE 'dcTakeAlpha1:%'"
+          )
           .run();
         botDbMark.close();
 
-        // Take 2 oldest (FIFO): dcTakeAlpha1 (SOLD in bot) & dcTakeBeta2 (AVAILABLE in bot)
-        const takeOldest = DiscordStockService.takeAndDeleteDiscordStock({
-          quantity: 2,
+        // Website table & status automatically reconcile and drop 4 -> 3 (dcTakeAlpha1 gone from table!)
+        const afterReplaceStatus = DiscordStockService.getStatus(tmpBotDbPath);
+        expect(afterReplaceStatus.totalInDiscordStock).toBe(3);
+        const afterReplaceList = DiscordStockService.listDiscordStock({
+          page: 1,
+          limit: 10,
+          customBotDbPath: tmpBotDbPath,
+        });
+        expect(afterReplaceList.total).toBe(3);
+        expect(afterReplaceList.items.some((i) => i.robloxUsername === 'dcTakeAlpha1')).toBe(false);
+
+        // Take 1 oldest (FIFO) => must take dcTakeBeta2 (never re-dispensing replaced dcTakeAlpha1!)
+        const takeOldest = await DiscordStockService.takeAndDeleteDiscordStock({
+          quantity: 1,
           order: 'oldest',
           customBotDbPath: tmpBotDbPath,
         });
-        expect(takeOldest.takenCount).toBe(2);
+        expect(takeOldest.takenCount).toBe(1);
         expect(takeOldest.remainingCount).toBe(2);
         expect(takeOldest.botRemovedCount).toBe(1);
-        expect(takeOldest.lines[0]).toMatch(/^dcTakeAlpha1:Pass_dcTakeAlpha1!9/);
-        expect(takeOldest.lines[1]).toMatch(/^dcTakeBeta2:Pass_dcTakeBeta2!9/);
+        expect(takeOldest.lines[0]).toMatch(/^dcTakeBeta2:Pass_dcTakeBeta2!9/);
 
-        // Verify SOLD row still exists in local bot DB, while AVAILABLE dcTakeBeta2 was removed
+        // Verify SOLD dcTakeAlpha1 still exists in local bot DB, while AVAILABLE dcTakeBeta2 was removed
         const botDbVerify = new DatabaseSync(tmpBotDbPath);
         const botRows = botDbVerify
           .prepare('SELECT payload, status FROM stock_items ORDER BY id ASC')
           .all() as Array<{ payload: string; status: string }>;
         botDbVerify.close();
-        expect(botRows.some((r) => r.payload.startsWith('dcTakeAlpha1:') && r.status === 'SOLD')).toBe(true);
+        expect(botRows.some((r) => r.payload.startsWith('dcTakeAlpha1:') && r.status === 'SOLD')).toBe(
+          true
+        );
         expect(botRows.some((r) => r.payload.startsWith('dcTakeBeta2:'))).toBe(false);
         expect(botRows.filter((r) => r.status === 'AVAILABLE').length).toBe(2);
 
@@ -2605,10 +2636,14 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         const remList = DiscordStockService.listDiscordStock({ page: 1, limit: 10 });
         expect(remList.total).toBe(1);
         expect(remList.items[0].robloxUsername).toBe('dcTakeGamma3');
-        const credRes = await agent.get(`/api/v1/discord-stock/${remList.items[0].id}/formatted-credential`);
+        const credRes = await agent.get(
+          `/api/v1/discord-stock/${remList.items[0].id}/formatted-credential`
+        );
         expect(credRes.status).toBe(200);
         expect(credRes.body.data.formatted).toMatch(/^dcTakeGamma3:Pass_dcTakeGamma3!9/);
       } finally {
+        if (prevBotDbEnv === undefined) delete process.env.DISCORD_BOT_DB_PATH;
+        else process.env.DISCORD_BOT_DB_PATH = prevBotDbEnv;
         fs.rmSync(tmpBotDir, { recursive: true, force: true });
       }
     });

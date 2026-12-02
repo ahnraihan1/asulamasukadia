@@ -59,32 +59,30 @@ export interface DiscordStockStatusDTO extends DiscordAutoDepositConfig {
   syncMode: 'REMOTE_HTTP' | 'LOCAL_SQLITE' | 'DISCONNECTED';
 }
 
-export function normalizeRemoteSyncUrls(rawUrl: string): { restockUrl: string; healthUrl: string } | null {
+export function normalizeRemoteSyncUrls(rawUrl: string): {
+  restockUrl: string;
+  healthUrl: string;
+  checkConsumedUrl: string;
+  removeStockUrl: string;
+} | null {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
   if (!trimmed) return null;
   if (!/^https?:\/\//i.test(trimmed)) return null;
 
-  if (/\/api\/restock$/i.test(trimmed)) {
-    return {
-      restockUrl: trimmed,
-      healthUrl: trimmed.replace(/\/api\/restock$/i, '/api/health'),
-    };
-  }
-  if (/\/api\/health$/i.test(trimmed)) {
-    return {
-      restockUrl: trimmed.replace(/\/api\/health$/i, '/api/restock'),
-      healthUrl: trimmed,
-    };
-  }
+  const baseUrl = trimmed.replace(/\/api\/(restock|health|check-consumed|remove-stock)$/i, '');
   return {
-    restockUrl: `${trimmed}/api/restock`,
-    healthUrl: `${trimmed}/api/health`,
+    restockUrl: `${baseUrl}/api/restock`,
+    healthUrl: `${baseUrl}/api/health`,
+    checkConsumedUrl: `${baseUrl}/api/check-consumed`,
+    removeStockUrl: `${baseUrl}/api/remove-stock`,
   };
 }
 
 export class DiscordStockService {
   private static schedulerTimer: NodeJS.Timeout | null = null;
   private static isRunningSweep = false;
+  private static lastLocalReconcileStamp = new Map<string, string>();
+  private static lastRemoteReconcileAtMs = 0;
 
   public static resolveBotDbPath(customPath?: string): string {
     if (customPath && customPath.trim()) {
@@ -260,7 +258,251 @@ export class DiscordStockService {
     return this.getStatus();
   }
 
+  /**
+   * Reconciles `discord_account_stock` against the local Discord Bot SQLite database:
+   * any previously synced row (`discord_bot_synced = 1`) whose username is no longer
+   * `AVAILABLE` or `RESERVED` in `stock_items` (e.g. purchased on Discord, sent via
+   * `/replace`, or removed via `/clearstock`) is automatically soft-deleted so the
+   * website table always mirrors real available Discord stock.
+   */
+  public static reconcileConsumedFromLocalBot(customBotDbPath?: string, force = false): number {
+    const stored = this.loadStoredConfig();
+    if (!customBotDbPath && normalizeRemoteSyncUrls(stored.remoteSyncUrl)) {
+      return 0;
+    }
+
+    const botDbPath = this.resolveBotDbPath(customBotDbPath);
+    if (!fs.existsSync(botDbPath)) {
+      return 0;
+    }
+
+    const syncedMeta = db.raw
+      .prepare(
+        `SELECT COUNT(*) AS cnt, COALESCE(MAX(rowid), 0) AS max_rid
+         FROM discord_account_stock
+         WHERE deleted_at IS NULL AND discord_bot_synced = 1`
+      )
+      .get() as { cnt: number; max_rid: number };
+
+    const syncedCount = Number(syncedMeta?.cnt ?? 0);
+    if (syncedCount === 0) {
+      return 0;
+    }
+
+    const readStamp = (cnt: number, maxRid: number): string => {
+      let dbStat = '0:0';
+      let walStat = '0:0';
+      try {
+        const s = fs.statSync(botDbPath);
+        dbStat = `${s.mtimeMs}:${s.size}`;
+      } catch {
+        // ignore
+      }
+      try {
+        const ws = fs.statSync(`${botDbPath}-wal`);
+        walStat = `${ws.mtimeMs}:${ws.size}`;
+      } catch {
+        // WAL file may not exist
+      }
+      return `${dbStat}|${walStat}|${cnt}|${maxRid}`;
+    };
+
+    const currentStamp = readStamp(syncedCount, Number(syncedMeta?.max_rid ?? 0));
+    if (!force && this.lastLocalReconcileStamp.get(botDbPath) === currentStamp) {
+      return 0;
+    }
+
+    let activeBotUsernames: Set<string>;
+    try {
+      const botDb = new DatabaseSync(botDbPath);
+      try {
+        botDb.exec('PRAGMA busy_timeout = 5000;');
+        const rows = botDb
+          .prepare(
+            `SELECT LOWER(CASE WHEN instr(payload, ':') > 0 THEN substr(payload, 1, instr(payload, ':') - 1) ELSE payload END) AS uname
+             FROM stock_items
+             WHERE status IN ('AVAILABLE', 'RESERVED')`
+          )
+          .all() as Array<{ uname: string }>;
+        activeBotUsernames = new Set(
+          rows.map((r) => String(r.uname || '').trim().toLowerCase()).filter(Boolean)
+        );
+      } finally {
+        botDb.close();
+      }
+    } catch {
+      return 0;
+    }
+
+    const localSyncedRows = db.raw
+      .prepare(
+        `SELECT id, roblox_username
+         FROM discord_account_stock
+         WHERE deleted_at IS NULL AND discord_bot_synced = 1`
+      )
+      .all() as Array<{ id: string; roblox_username: string }>;
+
+    const consumedIds: string[] = [];
+    for (const row of localSyncedRows) {
+      if (!activeBotUsernames.has(row.roblox_username.trim().toLowerCase())) {
+        consumedIds.push(row.id);
+      }
+    }
+
+    if (consumedIds.length > 0) {
+      const now = new Date().toISOString();
+      db.transaction(() => {
+        for (let i = 0; i < consumedIds.length; i += 500) {
+          const chunk = consumedIds.slice(i, i + 500);
+          const placeholders = chunk.map(() => '?').join(',');
+          db.raw
+            .prepare(
+              `UPDATE discord_account_stock
+               SET deleted_at = ?
+               WHERE deleted_at IS NULL AND id IN (${placeholders})`
+            )
+            .run(now, ...chunk);
+        }
+        db.logActivity({
+          userId: null,
+          action: 'RECONCILE_CONSUMED_DISCORD_STOCK',
+          entityType: 'DISCORD_STOCK',
+          details: {
+            removedCount: consumedIds.length,
+            mode: 'LOCAL_SQLITE',
+          },
+        });
+      });
+    }
+
+    const postMeta = db.raw
+      .prepare(
+        `SELECT COUNT(*) AS cnt, COALESCE(MAX(rowid), 0) AS max_rid
+         FROM discord_account_stock
+         WHERE deleted_at IS NULL AND discord_bot_synced = 1`
+      )
+      .get() as { cnt: number; max_rid: number };
+    this.lastLocalReconcileStamp.set(
+      botDbPath,
+      readStamp(Number(postMeta?.cnt ?? 0), Number(postMeta?.max_rid ?? 0))
+    );
+
+    return consumedIds.length;
+  }
+
+  /**
+   * Reconciles `discord_account_stock` against a Remote VPS Bot Hub (`/api/check-consumed`):
+   * removes rows that were sold, sent via `/replace`, or cleared via `/clearstock` on Discord.
+   */
+  public static async reconcileConsumedFromRemoteBot(force = false): Promise<{
+    removedCount: number;
+    error: string | null;
+  }> {
+    const stored = this.loadStoredConfig();
+    const remoteUrls = normalizeRemoteSyncUrls(stored.remoteSyncUrl);
+    if (!remoteUrls) {
+      return { removedCount: 0, error: null };
+    }
+
+    const nowMs = Date.now();
+    if (!force && nowMs - this.lastRemoteReconcileAtMs < 8_000) {
+      return { removedCount: 0, error: null };
+    }
+
+    const secret = this.resolveRemoteSecret(stored);
+    if (!secret) {
+      return { removedCount: 0, error: null };
+    }
+
+    const syncedRows = db.raw
+      .prepare(
+        `SELECT id, roblox_username
+         FROM discord_account_stock
+         WHERE deleted_at IS NULL AND discord_bot_synced = 1`
+      )
+      .all() as Array<{ id: string; roblox_username: string }>;
+
+    if (syncedRows.length === 0) {
+      this.lastRemoteReconcileAtMs = nowMs;
+      return { removedCount: 0, error: null };
+    }
+
+    this.lastRemoteReconcileAtMs = nowMs;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9_000);
+    try {
+      const res = await fetch(remoteUrls.checkConsumedUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${secret}`,
+        },
+        body: JSON.stringify({
+          usernames: syncedRows.map((r) => r.roblox_username),
+        }),
+        signal: controller.signal,
+      });
+      const json = (await res.json().catch(() => null)) as
+        | { ok?: boolean; consumedUsernames?: unknown; error?: string }
+        | null;
+
+      if (!res.ok || !json?.ok || !Array.isArray(json.consumedUsernames)) {
+        return {
+          removedCount: 0,
+          error: json?.error || `HTTP ${res.status}`,
+        };
+      }
+
+      const consumedSet = new Set(
+        json.consumedUsernames.map((u) => String(u ?? '').trim().toLowerCase()).filter(Boolean)
+      );
+      if (consumedSet.size === 0) {
+        return { removedCount: 0, error: null };
+      }
+
+      const consumedIds = syncedRows
+        .filter((r) => consumedSet.has(r.roblox_username.trim().toLowerCase()))
+        .map((r) => r.id);
+
+      if (consumedIds.length > 0) {
+        const now = new Date().toISOString();
+        db.transaction(() => {
+          for (let i = 0; i < consumedIds.length; i += 500) {
+            const chunk = consumedIds.slice(i, i + 500);
+            const placeholders = chunk.map(() => '?').join(',');
+            db.raw
+              .prepare(
+                `UPDATE discord_account_stock
+                 SET deleted_at = ?
+                 WHERE deleted_at IS NULL AND id IN (${placeholders})`
+              )
+              .run(now, ...chunk);
+          }
+          db.logActivity({
+            userId: null,
+            action: 'RECONCILE_CONSUMED_DISCORD_STOCK',
+            entityType: 'DISCORD_STOCK',
+            details: {
+              removedCount: consumedIds.length,
+              mode: 'REMOTE_HTTP',
+            },
+          });
+        });
+      }
+
+      return { removedCount: consumedIds.length, error: null };
+    } catch (err) {
+      return {
+        removedCount: 0,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   public static getStatus(customBotDbPath?: string): DiscordStockStatusDTO {
+    this.reconcileConsumedFromLocalBot(customBotDbPath);
     const cfg = this.getAutoDepositConfig();
     const botDbPath = this.resolveBotDbPath(customBotDbPath);
     const botDbFound = fs.existsSync(botDbPath);
@@ -693,6 +935,7 @@ export class DiscordStockService {
     limit?: number;
     search?: string;
     syncFilter?: 'ALL' | 'SYNCED' | 'PENDING';
+    customBotDbPath?: string;
   }): {
     items: DiscordStockItemDTO[];
     total: number;
@@ -700,6 +943,7 @@ export class DiscordStockService {
     limit: number;
     totalPages: number;
   } {
+    this.reconcileConsumedFromLocalBot(params?.customBotDbPath);
     const page = Math.max(1, params?.page ?? 1);
     const limit = Math.max(1, Math.min(200, params?.limit ?? 25));
     const offset = (page - 1) * limit;
@@ -781,11 +1025,13 @@ export class DiscordStockService {
   public static exportDiscordStockFormatted(params?: {
     search?: string;
     syncFilter?: 'ALL' | 'SYNCED' | 'PENDING';
+    customBotDbPath?: string;
   }): {
     count: number;
     lines: string[];
     text: string;
   } {
+    this.reconcileConsumedFromLocalBot(params?.customBotDbPath);
     const conditions: string[] = ['deleted_at IS NULL'];
     const values: string[] = [];
 
@@ -825,14 +1071,14 @@ export class DiscordStockService {
    * (and removes matching AVAILABLE items from local Discord bot SQLite if present) so they
    * cannot be dispensed twice.
    */
-  public static takeAndDeleteDiscordStock(params: {
+  public static async takeAndDeleteDiscordStock(params: {
     quantity: number;
     order?: 'oldest' | 'newest';
     search?: string;
     syncFilter?: 'ALL' | 'SYNCED' | 'PENDING';
     performedById?: string | null;
     customBotDbPath?: string;
-  }): {
+  }): Promise<{
     takenCount: number;
     remainingCount: number;
     botRemovedCount: number;
@@ -840,7 +1086,13 @@ export class DiscordStockService {
     lines: string[];
     text: string;
     status: DiscordStockStatusDTO;
-  } {
+  }> {
+    // Reconcile first so accounts already sold or sent via /replace in Discord are never dispensed again
+    this.reconcileConsumedFromLocalBot(params.customBotDbPath, true);
+    if (!params.customBotDbPath) {
+      await this.reconcileConsumedFromRemoteBot(true);
+    }
+
     const quantity = Math.max(1, Math.min(5000, Math.floor(Number(params.quantity) || 1)));
     const sortDir = params.order === 'newest' ? 'DESC' : 'ASC';
     const now = new Date().toISOString();
@@ -948,34 +1200,67 @@ export class DiscordStockService {
       });
     });
 
-    // Best-effort cleanup of matching AVAILABLE payloads in local Discord Bot SQLite so taken accounts aren't double-sold
+    // Best-effort cleanup of matching AVAILABLE payloads in Discord Bot (Remote HTTP or Local SQLite)
     let botRemovedCount = 0;
     if (syncedPayloadsToRemove.length > 0) {
-      const botDbPath = this.resolveBotDbPath(params.customBotDbPath);
-      if (fs.existsSync(botDbPath)) {
-        try {
-          const botDb = new DatabaseSync(botDbPath);
+      const stored = this.loadStoredConfig();
+      const remoteUrls = !params.customBotDbPath
+        ? normalizeRemoteSyncUrls(stored.remoteSyncUrl)
+        : null;
+      if (remoteUrls) {
+        const secret = this.resolveRemoteSecret(stored);
+        if (secret) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 9_000);
           try {
-            botDb.exec('PRAGMA busy_timeout = 5000;');
-            const deleteAvailable = botDb.prepare(
-              "DELETE FROM stock_items WHERE payload = ? AND status = 'AVAILABLE'"
-            );
-            botDb.exec('BEGIN IMMEDIATE');
-            try {
-              for (const payload of syncedPayloadsToRemove) {
-                const res = deleteAvailable.run(payload);
-                botRemovedCount += Number(res.changes ?? 0);
-              }
-              botDb.exec('COMMIT');
-            } catch (err) {
-              botDb.exec('ROLLBACK');
-              throw err;
+            const res = await fetch(remoteUrls.removeStockUrl, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${secret}`,
+              },
+              body: JSON.stringify({ lines: syncedPayloadsToRemove }),
+              signal: controller.signal,
+            });
+            const json = (await res.json().catch(() => null)) as
+              | { ok?: boolean; removedCount?: number }
+              | null;
+            if (res.ok && json?.ok) {
+              botRemovedCount = Number(json.removedCount ?? 0);
             }
+          } catch {
+            // ignore remote removal errors so manual take still succeeds
           } finally {
-            botDb.close();
+            clearTimeout(timer);
           }
-        } catch {
-          // ignore local bot DB sync cleanup errors so manual take still succeeds
+        }
+      } else {
+        const botDbPath = this.resolveBotDbPath(params.customBotDbPath);
+        if (fs.existsSync(botDbPath)) {
+          try {
+            const botDb = new DatabaseSync(botDbPath);
+            try {
+              botDb.exec('PRAGMA busy_timeout = 5000;');
+              const deleteAvailable = botDb.prepare(
+                "DELETE FROM stock_items WHERE payload = ? AND status = 'AVAILABLE'"
+              );
+              botDb.exec('BEGIN IMMEDIATE');
+              try {
+                for (const payload of syncedPayloadsToRemove) {
+                  const res = deleteAvailable.run(payload);
+                  botRemovedCount += Number(res.changes ?? 0);
+                }
+                botDb.exec('COMMIT');
+              } catch (err) {
+                botDb.exec('ROLLBACK');
+                throw err;
+              }
+            } finally {
+              botDb.close();
+            }
+          } catch {
+            // ignore local bot DB sync cleanup errors so manual take still succeeds
+          }
         }
       }
     }
@@ -1035,6 +1320,10 @@ export class DiscordStockService {
       this.isRunningSweep = true;
       void (async () => {
         try {
+          // Keep website table synced with accounts consumed via Discord orders, /replace, or /clearstock
+          this.reconcileConsumedFromLocalBot();
+          await this.reconcileConsumedFromRemoteBot();
+
           const cfg = this.getAutoDepositConfig();
           if (!cfg.enabled) return;
 

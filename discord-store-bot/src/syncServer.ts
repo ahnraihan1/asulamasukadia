@@ -82,6 +82,10 @@ export async function startRemoteSyncServer(params: {
     sourceName: string;
     ping: boolean;
   }) => Promise<void> | void;
+  onStockRemoved?: (info: {
+    removedCount: number;
+    remainingAvailable: number;
+  }) => Promise<void> | void;
 }): Promise<SyncServerHandle> {
   const server = http.createServer(async (req, res) => {
     try {
@@ -141,6 +145,38 @@ export async function startRemoteSyncServer(params: {
           added: result.added,
           duplicates: result.duplicates,
           totalAvailable: result.totalAvailable,
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/check-consumed') {
+        const body = (await readJsonBody(req)) as { usernames?: unknown };
+        const usernames = Array.isArray(body.usernames)
+          ? body.usernames.map((u) => String(u ?? '').trim()).filter((u) => u.length > 0)
+          : [];
+        const consumedUsernames = params.store.findConsumedUsernames(usernames);
+        const fresh = params.store.getProduct('fresh');
+        sendJson(res, 200, {
+          ok: true,
+          consumedUsernames,
+          availableStock: fresh?.availableStock ?? 0,
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/remove-stock') {
+        const body = (await readJsonBody(req)) as { lines?: unknown };
+        const lines = Array.isArray(body.lines)
+          ? body.lines.map((l) => String(l ?? '').trim()).filter((l) => l.length > 0)
+          : [];
+        const result = params.store.removeAvailableByPayloads('fresh', lines);
+        if (result.removedCount > 0 && params.onStockRemoved) {
+          await params.onStockRemoved(result);
+        }
+        sendJson(res, 200, {
+          ok: true,
+          removedCount: result.removedCount,
+          remainingAvailable: result.remainingAvailable,
         });
         return;
       }

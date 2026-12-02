@@ -1479,6 +1479,12 @@ client.once(Events.ClientReady, async (readyClient) => {
             }
           }
         },
+        onStockRemoved: async ({ removedCount, remainingAvailable }) => {
+          console.log(
+            `[REMOTE-SYNC] -${removedCount} Fresh Global Cookie removed by RAGE take (remaining: ${remainingAvailable})`
+          );
+          await refreshStorePanels(false);
+        },
       });
       console.log(
         `[SYNC-API] Listening on http://0.0.0.0:${syncServerHandle.port}/api/restock (Run /sync-info in Discord to view Secret Key)`

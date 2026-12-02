@@ -1588,7 +1588,8 @@ const discordStockTakeSchema = z.object({
 apiV1Router.get(
   '/discord-stock/status',
   requireAuth,
-  asyncHandler((_req, res) => {
+  asyncHandler(async (_req, res) => {
+    await DiscordStockService.reconcileConsumedFromRemoteBot();
     res.json({
       success: true,
       data: DiscordStockService.getStatus(),
@@ -1650,6 +1651,8 @@ apiV1Router.post(
   requireAuth,
   requireRole('ADMIN', 'OPERATOR'),
   asyncHandler(async (_req, res) => {
+    DiscordStockService.reconcileConsumedFromLocalBot(undefined, true);
+    await DiscordStockService.reconcileConsumedFromRemoteBot(true);
     const syncRes = await DiscordStockService.retrySyncPendingToBot();
     res.json({
       success: true,
@@ -1664,7 +1667,8 @@ apiV1Router.post(
 apiV1Router.get(
   '/discord-stock',
   requireAuth,
-  asyncHandler((req, res) => {
+  asyncHandler(async (req, res) => {
+    await DiscordStockService.reconcileConsumedFromRemoteBot();
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 25));
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
@@ -1690,7 +1694,8 @@ apiV1Router.get(
   '/discord-stock/export',
   requireAuth,
   requireRole('ADMIN', 'OPERATOR'),
-  asyncHandler((req, res) => {
+  asyncHandler(async (req, res) => {
+    await DiscordStockService.reconcileConsumedFromRemoteBot(true);
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
     const syncFilter =
       req.query.syncFilter === 'SYNCED' || req.query.syncFilter === 'PENDING'
@@ -1724,9 +1729,9 @@ apiV1Router.post(
   '/discord-stock/take',
   requireAuth,
   requireRole('ADMIN', 'OPERATOR'),
-  asyncHandler((req, res) => {
+  asyncHandler(async (req, res) => {
     const parsed = discordStockTakeSchema.parse(req.body ?? {});
-    const result = DiscordStockService.takeAndDeleteDiscordStock({
+    const result = await DiscordStockService.takeAndDeleteDiscordStock({
       ...parsed,
       performedById: req.user?.id ?? null,
     });

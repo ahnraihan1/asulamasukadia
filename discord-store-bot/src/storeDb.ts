@@ -624,6 +624,67 @@ export class StoreDatabase {
     }
   }
 
+  /**
+   * Given a list of Roblox usernames previously synced from RAGE, returns those
+   * that are NO LONGER AVAILABLE or RESERVED in `stock_items` (i.e. already SOLD,
+   * sent via /replace, or removed via /clearstock).
+   */
+  public findConsumedUsernames(usernames: string[]): string[] {
+    if (!Array.isArray(usernames) || usernames.length === 0) return [];
+    const activeRows = this.db
+      .prepare(
+        `SELECT LOWER(CASE WHEN instr(payload, ':') > 0 THEN substr(payload, 1, instr(payload, ':') - 1) ELSE payload END) AS uname
+         FROM stock_items
+         WHERE status IN ('AVAILABLE', 'RESERVED')`
+      )
+      .all() as Array<{ uname: string }>;
+    const activeSet = new Set(activeRows.map((r) => String(r.uname || '').trim().toLowerCase()));
+    const consumed: string[] = [];
+    for (const raw of usernames) {
+      const cleaned = String(raw || '').trim();
+      if (!cleaned) continue;
+      if (!activeSet.has(cleaned.toLowerCase())) {
+        consumed.push(cleaned);
+      }
+    }
+    return consumed;
+  }
+
+  /**
+   * Removes matching AVAILABLE stock payloads (never touches SOLD or RESERVED rows),
+   * e.g. when an admin takes stock manually from the RAGE web dashboard.
+   */
+  public removeAvailableByPayloads(
+    productCode: ProductCode,
+    payloads: string[]
+  ): { removedCount: number; remainingAvailable: number } {
+    const cleaned = Array.from(
+      new Set((payloads || []).map((p) => String(p || '').trim()).filter((p) => p.length > 0))
+    );
+    let removedCount = 0;
+    if (cleaned.length > 0) {
+      const delStmt = this.db.prepare(
+        "DELETE FROM stock_items WHERE product_code = ? AND payload = ? AND status = 'AVAILABLE'"
+      );
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const payload of cleaned) {
+          const res = delStmt.run(productCode, payload);
+          removedCount += Number(res.changes ?? 0);
+        }
+        this.db.exec('COMMIT');
+      } catch (err) {
+        this.db.exec('ROLLBACK');
+        throw err;
+      }
+    }
+    const product = this.getProduct(productCode);
+    return {
+      removedCount,
+      remainingAvailable: product?.availableStock ?? 0,
+    };
+  }
+
   public getStats(): StoreStats {
     const products = this.getProducts();
     const agg = this.db
