@@ -2461,5 +2461,54 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         fs.rmSync(tmpCacheProf, { recursive: true, force: true });
       }
     });
+
+    it('splits workers evenly across proxy lines in WORKER_GROUP mode while keeping unique sticky sessions per account', () => {
+      // 1) 30 workers / 3 countries => W1-W10 = idx 0, W11-W20 = idx 1, W21-W30 = idx 2
+      for (let w = 1; w <= 30; w++) {
+        const expected = w <= 10 ? 0 : w <= 20 ? 1 : 2;
+        expect(BrowserAssistService.resolveWorkerGroupProxyIndex(w, 30, 3)).toBe(expected);
+      }
+
+      // 2) Uneven split: 32 workers / 3 countries => 11 / 11 / 10 contiguous distribution
+      const counts32 = [0, 0, 0];
+      let prevIdx = -1;
+      for (let w = 1; w <= 32; w++) {
+        const idx = BrowserAssistService.resolveWorkerGroupProxyIndex(w, 32, 3);
+        expect(idx).toBeGreaterThanOrEqual(prevIdx);
+        prevIdx = idx;
+        counts32[idx]++;
+      }
+      expect(counts32).toEqual([11, 11, 10]);
+
+      // 3) More proxies than workers (3 workers, 5 proxies) => modulo fallback 0, 1, 2
+      expect(BrowserAssistService.resolveWorkerGroupProxyIndex(1, 3, 5)).toBe(0);
+      expect(BrowserAssistService.resolveWorkerGroupProxyIndex(2, 3, 5)).toBe(1);
+      expect(BrowserAssistService.resolveWorkerGroupProxyIndex(3, 3, 5)).toBe(2);
+
+      // 4) 30 workers with 3 HProxy country lines (ID/MY/SG) preserve exact group country & generate 30 unique sticky sessions
+      const countryProxies = [
+        BrowserAssistService.parseProxyString(
+          'mobile-gb.hproxy.com:8080:demoUser01-country-id-session-seed0001:demoPass'
+        )!,
+        BrowserAssistService.parseProxyString(
+          'mobile-gb.hproxy.com:8080:demoUser01-country-my-session-seed0002:demoPass'
+        )!,
+        BrowserAssistService.parseProxyString(
+          'mobile-gb.hproxy.com:8080:demoUser01-country-sg-session-seed0003:demoPass'
+        )!,
+      ];
+      const allocatedUsernames = new Set<string>();
+      for (let w = 1; w <= 30; w++) {
+        const proxyIdx = BrowserAssistService.resolveWorkerGroupProxyIndex(w, 30, countryProxies.length);
+        const alloc = BrowserAssistService.allocateUniqueStickyProxy(countryProxies[proxyIdx], w, w);
+        expect(alloc.isDynamicSession).toBe(true);
+        const expectedCountry = w <= 10 ? 'id' : w <= 20 ? 'my' : 'sg';
+        expect(alloc.proxy.username).toMatch(
+          new RegExp(`^demoUser01-country-${expectedCountry}-session-[A-Za-z0-9]+$`)
+        );
+        allocatedUsernames.add(alloc.proxy.username!);
+      }
+      expect(allocatedUsernames.size).toBe(30);
+    });
   });
 });

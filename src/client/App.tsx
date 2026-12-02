@@ -13,6 +13,7 @@ import {
   AssistedSessionStatus,
   BatchRunState,
   BrowserVariant,
+  ProxyDistributionMode,
   ChromeExtensionInfo,
   FirefoxProfileInfo,
   DiscordStockStatus,
@@ -107,6 +108,9 @@ export function App() {
   );
   const [proxyOneAccountOneSticky, setProxyOneAccountOneSticky] = useState<boolean>(
     () => savedCfg.proxyOneAccountOneSticky ?? true
+  );
+  const [proxyDistributionMode, setProxyDistributionMode] = useState<ProxyDistributionMode>(
+    () => (savedCfg.proxyDistributionMode === 'RANDOM' ? 'RANDOM' : 'WORKER_GROUP')
   );
   const [autoSplitWindow, setAutoSplitWindow] = useState<boolean>(
     () => savedCfg.autoSplitWindow ?? true
@@ -647,6 +651,7 @@ export function App() {
           proxyBlockHeavyMedia,
           proxyBlockHeavyMediaMigrated: true,
           proxyOneAccountOneSticky,
+          proxyDistributionMode,
           autoSplitWindow,
           windowSplitMode,
           workerTimeoutSeconds,
@@ -674,6 +679,7 @@ export function App() {
     proxyDataSaver,
     proxyBlockHeavyMedia,
     proxyOneAccountOneSticky,
+    proxyDistributionMode,
     autoSplitWindow,
     windowSplitMode,
     workerTimeoutSeconds,
@@ -1014,6 +1020,7 @@ export function App() {
           proxyDataSaver,
           proxyBlockHeavyMedia,
           proxyOneAccountOneSticky,
+          proxyDistributionMode,
           autoSplitWindow,
           windowSplitMode,
           workerTimeoutSeconds,
@@ -1696,6 +1703,8 @@ export function App() {
           setProxyBlockHeavyMedia={setProxyBlockHeavyMedia}
           proxyOneAccountOneSticky={proxyOneAccountOneSticky}
           setProxyOneAccountOneSticky={setProxyOneAccountOneSticky}
+          proxyDistributionMode={proxyDistributionMode}
+          setProxyDistributionMode={setProxyDistributionMode}
           onExpandStickyPorts={() => void handleExpandStickyPorts()}
           onSaveProxyConfig={() => void handleSaveProxyConfig()}
           genLoading={genLoading}

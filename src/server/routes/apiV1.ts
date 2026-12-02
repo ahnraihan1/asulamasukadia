@@ -623,6 +623,7 @@ const batchStartSchema = z.object({
   windowSplitMode: z.enum(['AUTO', 'COLUMNS', 'GRID']).optional().default('AUTO'),
   workerTimeoutSeconds: z.coerce.number().int().min(0).max(3600).optional().default(120),
   proxyOneAccountOneSticky: z.boolean().optional().default(true),
+  proxyDistributionMode: z.enum(['WORKER_GROUP', 'RANDOM']).optional().default('WORKER_GROUP'),
   autoDepositToDiscord: z.boolean().optional(),
 });
 

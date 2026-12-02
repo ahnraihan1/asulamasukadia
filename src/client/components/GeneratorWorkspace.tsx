@@ -34,6 +34,7 @@ import {
   FirefoxProfileInfo,
   GeneratedCandidate,
   PaginatedMeta,
+  ProxyDistributionMode,
 } from '../api.js';
 import {
   BirthGender,
@@ -102,6 +103,8 @@ interface GeneratorWorkspaceProps {
   setProxyBlockHeavyMedia: (v: boolean) => void;
   proxyOneAccountOneSticky: boolean;
   setProxyOneAccountOneSticky: (v: boolean) => void;
+  proxyDistributionMode: ProxyDistributionMode;
+  setProxyDistributionMode: (v: ProxyDistributionMode) => void;
   onExpandStickyPorts: () => void;
   onSaveProxyConfig: () => void;
   genLoading: boolean;
@@ -192,6 +195,8 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setProxyBlockHeavyMedia,
     proxyOneAccountOneSticky,
     setProxyOneAccountOneSticky,
+    proxyDistributionMode,
+    setProxyDistributionMode,
     onExpandStickyPorts,
     onSaveProxyConfig,
     genLoading,
@@ -931,6 +936,92 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       <strong>1 Akun = 1 Proxy Sticky Unik</strong> (Session ID baru tiap akun HProxy / Decodo / DataImpulse)
                     </span>
                   </label>
+
+                  {/* Mode Distribusi Multi-Negara / Multi-Baris Proxy */}
+                  <div className="pl-5 pt-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] text-zinc-300 font-semibold">
+                        Mode Pembagian Proxy Multi-Negara
+                      </span>
+                      <div className="inline-flex rounded-lg border border-zinc-700 bg-zinc-950 p-0.5 font-mono text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => setProxyDistributionMode('WORKER_GROUP')}
+                          className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+                            proxyDistributionMode === 'WORKER_GROUP'
+                              ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-500/50 font-semibold'
+                              : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                          }`}
+                        >
+                          Bagi Rata per Worker
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setProxyDistributionMode('RANDOM')}
+                          className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+                            proxyDistributionMode === 'RANDOM'
+                              ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-500/50 font-semibold'
+                              : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                          }`}
+                        >
+                          Acak (Random)
+                        </button>
+                      </div>
+                    </div>
+                    {(() => {
+                      const activeLines = proxyText
+                        .split(/\r?\n/)
+                        .map((l) => l.trim())
+                        .filter((l) => l && !l.startsWith('#'));
+                      const pCount = activeLines.length;
+                      if (proxyDistributionMode === 'RANDOM') {
+                        return (
+                          <div className="font-mono text-[10px] text-cyan-300/80">
+                            Setiap akun baru pada worker mana pun memilih 1 baris proxy secara acak ({pCount || 1} baris) dengan Session ID unik per akun.
+                          </div>
+                        );
+                      }
+                      if (pCount <= 1) {
+                        return (
+                          <div className="font-mono text-[10px] text-zinc-400">
+                            Masukkan beberapa baris negara (mis. 3 baris: ID / MY / SG) agar {workerCount} worker terbagi rata per grup negara.
+                          </div>
+                        );
+                      }
+                      const wTotal = Math.max(1, workerCount);
+                      const groups: Array<{ idx: number; label: string; startW: number; endW: number; count: number }> = [];
+                      for (let w = 1; w <= wTotal; w++) {
+                        const pIdx =
+                          pCount <= wTotal
+                            ? Math.min(pCount - 1, Math.floor(((w - 1) * pCount) / wTotal))
+                            : (w - 1) % pCount;
+                        const last = groups[groups.length - 1];
+                        if (last && last.idx === pIdx && last.endW === w - 1) {
+                          last.endW = w;
+                          last.count++;
+                        } else {
+                          const rawLine = activeLines[pIdx] || '';
+                          const ccMatch = rawLine.match(/(?:[-_]country[-_]|__cr\.)([a-z]{2})/i);
+                          const ccTag = ccMatch ? ccMatch[1].toUpperCase() : `Proxy #${pIdx + 1}`;
+                          groups.push({ idx: pIdx, label: ccTag, startW: w, endW: w, count: 1 });
+                        }
+                      }
+                      const previewText = groups
+                        .slice(0, 6)
+                        .map((g) =>
+                          g.startW === g.endW
+                            ? `W${g.startW}: ${g.label}`
+                            : `W${g.startW}–W${g.endW}: ${g.label} (${g.count})`
+                        )
+                        .join(' · ');
+                      return (
+                        <div className="font-mono text-[10px] text-emerald-300/90">
+                          {previewText}
+                          {groups.length > 6 ? ` · +${groups.length - 6} grup` : ''}
+                        </div>
+                      );
+                    })()}
+                  </div>
                 </div>
               </div>
             )}

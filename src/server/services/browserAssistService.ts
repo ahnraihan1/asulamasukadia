@@ -154,6 +154,8 @@ export interface AssistedSessionStatus {
   updatedAt: string;
 }
 
+export type ProxyDistributionMode = 'WORKER_GROUP' | 'RANDOM';
+
 export interface BatchRegistrationConfig {
   usernamePrefix: string;
   usernameLength: number;
@@ -177,6 +179,7 @@ export interface BatchRegistrationConfig {
   windowSplitMode?: WindowSplitMode;
   workerTimeoutSeconds?: number;
   proxyOneAccountOneSticky?: boolean;
+  proxyDistributionMode?: ProxyDistributionMode;
 }
 
 export interface WorkerSlotStatus {
@@ -1344,6 +1347,26 @@ export class BrowserAssistService {
   }
 
   /**
+   * Memetakan workerId (1-based) ke indeks baris proxy secara blok merata (mode WORKER_GROUP).
+   * Contoh: 30 worker & 3 negara proxy -> Worker #1-#10 = indeks 0, #11-#20 = indeks 1, #21-#30 = indeks 2.
+   * Jika tidak habis dibagi (mis. 32 worker & 3 proxy) tetap seimbang merata (11 / 11 / 10).
+   */
+  public static resolveWorkerGroupProxyIndex(
+    workerId: number,
+    totalWorkers: number,
+    proxyCount: number
+  ): number {
+    const pCount = Math.max(1, Math.floor(proxyCount));
+    if (pCount <= 1) return 0;
+    const wTotal = Math.max(1, Math.floor(totalWorkers));
+    const idx0 = Math.max(0, Math.min(wTotal - 1, Math.floor(workerId) - 1));
+    if (pCount <= wTotal) {
+      return Math.min(pCount - 1, Math.floor((idx0 * pCount) / wTotal));
+    }
+    return idx0 % pCount;
+  }
+
+  /**
    * Mengambil & menghasilkan baris proxy Sticky HTTP langsung dari akun HProxy menggunakan API Key (`hpx_...`).
    * Otomatis memprioritaskan paket Mobile (`mobile-gb`) atau gateway aktif, lalu fallback ke dedicated proxies.
    */
@@ -1824,6 +1847,8 @@ export class BrowserAssistService {
         windowSplitMode,
         workerTimeoutSeconds,
         proxyOneAccountOneSticky: config.proxyOneAccountOneSticky ?? true,
+        proxyDistributionMode:
+          config.proxyDistributionMode === 'RANDOM' ? 'RANDOM' : 'WORKER_GROUP',
       },
       workers,
       registeredLines: [],
@@ -1834,6 +1859,18 @@ export class BrowserAssistService {
       proxyTotalBlockedRequests: 0,
     };
     this.batchRegisteredLinesFull = [];
+
+    const proxyDistributionMode: ProxyDistributionMode =
+      config.proxyDistributionMode === 'RANDOM' ? 'RANDOM' : 'WORKER_GROUP';
+    const staticOrderProxies: ParsedProxy[] = [...parsedProxies];
+    if (proxyDistributionMode === 'RANDOM' && staticOrderProxies.length > 1) {
+      for (let i = staticOrderProxies.length - 1; i > 0; i--) {
+        const j = crypto.randomInt(0, i + 1);
+        const tmp = staticOrderProxies[i];
+        staticOrderProxies[i] = staticOrderProxies[j];
+        staticOrderProxies[j] = tmp;
+      }
+    }
 
     let proxyCursor = 0;
     let consecutiveFailures = 0;
@@ -1886,24 +1923,37 @@ export class BrowserAssistService {
         let assignedProxy: ParsedProxy | null = null;
         if (config.useProxy && parsedProxies.length > 0) {
           const cursorIndex = proxyCursor++;
-          const baseProxy = parsedProxies[cursorIndex % parsedProxies.length];
+          const selectedIndex =
+            proxyDistributionMode === 'RANDOM'
+              ? crypto.randomInt(0, parsedProxies.length)
+              : this.resolveWorkerGroupProxyIndex(
+                  workerSlot.workerId,
+                  workerCount,
+                  parsedProxies.length
+                );
+          const selectedBaseProxy = parsedProxies[selectedIndex];
           if (oneAccountOneSticky) {
             const allocated = this.allocateUniqueStickyProxy(
-              baseProxy,
+              selectedBaseProxy,
               cursorIndex + 1,
               workerSlot.workerId
             );
-            if (!allocated.isDynamicSession && cursorIndex >= parsedProxies.length) {
-              this.batchState.failedCount++;
-              exhaustedStaticProxy = true;
-              workerSlot.state = 'ERROR';
-              workerSlot.currentUsername = null;
-              workerSlot.message = `Daftar proxy habis (${parsedProxies.length} proxy statis sudah terpakai untuk mode 1 akun = 1 proxy).`;
-              break;
+            if (allocated.isDynamicSession) {
+              assignedProxy = allocated.proxy;
+            } else {
+              // Proxy statis (tanpa -session- / ;sessid.): ambil unik dari staticOrderProxies agar tidak terpakai ganda
+              if (cursorIndex >= staticOrderProxies.length) {
+                this.batchState.failedCount++;
+                exhaustedStaticProxy = true;
+                workerSlot.state = 'ERROR';
+                workerSlot.currentUsername = null;
+                workerSlot.message = `Daftar proxy habis (${staticOrderProxies.length} proxy statis sudah terpakai untuk mode 1 akun = 1 proxy).`;
+                break;
+              }
+              assignedProxy = staticOrderProxies[cursorIndex];
             }
-            assignedProxy = allocated.proxy;
           } else {
-            assignedProxy = baseProxy;
+            assignedProxy = selectedBaseProxy;
           }
         }
 

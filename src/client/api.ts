@@ -217,6 +217,8 @@ export interface WorkerSlotStatus {
   remainingSeconds?: number | null;
 }
 
+export type ProxyDistributionMode = 'WORKER_GROUP' | 'RANDOM';
+
 export interface BatchFailureBreakdown {
   chinaRedirect: number;
   timeout: number;
