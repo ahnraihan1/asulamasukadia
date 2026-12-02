@@ -713,6 +713,7 @@ export function setWorkerLoopbackCookieInSqlite(profileDir: string, workerId: nu
           `INSERT INTO moz_cookies (${activeCols.join(', ')}) VALUES (${placeholders})`
         ).run(...activeCols.map((k) => record[k]));
       }
+      checkpointSqliteWal(db);
       return true;
     } finally {
       db.close();

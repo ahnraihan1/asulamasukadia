@@ -44,6 +44,7 @@ import {
 import {
   ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN,
   buildManualUserscriptSource,
+  renderManualAutofillBridgeHtml,
 } from '../src/server/services/robloxFormFiller.js';
 import { formatCredentialLines, parseCredentialLine } from '../src/client/components/types.js';
 import { AuthService } from '../src/server/middleware/auth.js';
@@ -861,7 +862,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         .get('/api/v1/registration/rage-autofill.user.js')
         .set('Host', '127.0.0.1:4000');
       expect(res.status).toBe(200);
-      expect(res.text).toContain('1.4.0');
+      expect(res.text).toContain('1.5.8');
       expect(res.text).toContain('document-start');
       expect(res.text).toContain('window.stop()');
       expect(res.text).not.toContain('rw=');
@@ -2371,15 +2372,21 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         await new Promise<void>((resolve) => mockServer.close(() => resolve()));
       }
 
-      // 2) Verify userscript v1.5.7 includes lightweight 0-reflow modal error watcher, roblox.cn fast-abort, & pushState hook
+      // 2) Verify userscript v1.5.8 includes 0-reflow modal-only error watcher, username mutation sync, roblox.cn fast-abort, & pushState hook
       const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.5.7');
+      expect(us).toContain('@version      1.5.8');
       expect(us).toContain('https://www.roblox.cn/*');
       expect(us).toContain('manual-error-signal');
+      expect(us).toContain('manual-username-update');
       expect(us).toContain('startStep2ErrorWatcher');
       expect(us).toContain('RAGE_TRY_AGAIN_ABORT');
       expect(us).toContain('hasTryAgainModalErrorText');
+      expect(us).toContain('trustedIframeOriginRe');
+      expect(us).toContain('collectSafeTextNoScripts');
+      expect(us).toContain('tries >= 200');
       expect(us).not.toContain("querySelectorAll('*')");
+      expect(us).not.toContain('panel2.innerText');
+      expect(us).not.toContain('rage_af_done');
       expect(us).toContain('origPushState');
       expect(() => new Function(us)).not.toThrow();
 
@@ -3259,5 +3266,277 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         mockPlainUpstream.close();
       }
     });
+
+    it('enforces single-click submit, escapes blocked username prefixes, syncs mutated username via loopback API, and supports localized Thai signup DOM', async () => {
+      const origWindow = (globalThis as any).window;
+      const origDocument = (globalThis as any).document;
+      const origEvent = (globalThis as any).Event;
+      const origKeyboardEvent = (globalThis as any).KeyboardEvent;
+      const origHtmlInput = (globalThis as any).HTMLInputElement;
+      const origHtmlSelect = (globalThis as any).HTMLSelectElement;
+
+      class MockEvent {
+        type: string;
+        key?: string;
+        constructor(type: string, init?: { key?: string }) {
+          this.type = type;
+          this.key = init?.key;
+        }
+      }
+      class MockInput {
+        private _val = '';
+        private attrs = new Map<string, string>();
+        private listeners: Record<string, Array<(e: any) => void>> = {};
+        parentElement: any = null;
+        get value() {
+          return this._val;
+        }
+        set value(v: string) {
+          this._val = String(v);
+        }
+        focus() {}
+        closest() {
+          return null;
+        }
+        getAttribute(k: string) {
+          return this.attrs.get(k) ?? null;
+        }
+        setAttribute(k: string, v: string) {
+          this.attrs.set(k, v);
+        }
+        addEventListener(ev: string, fn: (e: any) => void) {
+          (this.listeners[ev] ||= []).push(fn);
+        }
+        dispatchEvent(ev: any) {
+          for (const fn of this.listeners[ev.type] || []) fn(ev);
+          return true;
+        }
+      }
+      class MockSelect {
+        private _val = '';
+        options: Array<{ value: string }> = [];
+        get value() {
+          return this._val;
+        }
+        set value(v: string) {
+          this._val = String(v);
+        }
+        dispatchEvent() {
+          return true;
+        }
+      }
+
+      try {
+        const monthSel = new MockSelect();
+        monthSel.options = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((v) => ({ value: v }));
+        const daySel = new MockSelect();
+        daySel.options = Array.from({ length: 28 }, (_, i) => ({ value: String(i + 1).padStart(2, '0') }));
+        const yearSel = new MockSelect();
+        yearSel.options = [{ value: '2000' }, { value: '2001' }];
+
+        const userInput = new MockInput();
+        const passInput = new MockInput();
+        let maleClicked = 0;
+        const thaiMaleBtn = {
+          textContent: 'ชาย',
+          disabled: false,
+          getAttribute: () => null,
+          click() {
+            maleClicked++;
+          },
+        };
+        const thaiFemaleBtn = {
+          textContent: 'หญิง',
+          disabled: false,
+          getAttribute: () => null,
+          click() {},
+        };
+
+        const panel2Classes = new Set<string>(['invisible']);
+        const panel2 = {
+          classList: { contains: (c: string) => panel2Classes.has(c) },
+          ariaHidden: 'true',
+          textContent: '',
+          getAttribute(k: string) {
+            return k === 'aria-hidden' ? this.ariaHidden : null;
+          },
+          querySelectorAll() {
+            return [addPassBtn];
+          },
+        };
+        const panel1 = { textContent: 'วันเกิด * ชื่อผู้ใช้ *' };
+
+        let contNativeClicks = 0;
+        let contDispatchedClicks = 0;
+        let submitNativeClicks = 0;
+        let submitDispatchedClicks = 0;
+
+        const contBtn: any = {
+          disabled: true,
+          textContent: 'ดำเนินการต่อ',
+          focus() {},
+          scrollIntoView() {},
+          form: null,
+          getAttribute: () => null,
+          dispatchEvent(ev: any) {
+            if (ev?.type === 'click') contDispatchedClicks++;
+            return true;
+          },
+          click() {
+            contNativeClicks++;
+            panel2Classes.delete('invisible');
+            panel2.ariaHidden = 'false';
+          },
+        };
+        const addPassBtn: any = {
+          disabled: true,
+          textContent: 'เพิ่มรหัสผ่าน',
+          focus() {},
+          scrollIntoView() {},
+          form: null,
+          getAttribute: () => null,
+          dispatchEvent(ev: any) {
+            if (ev?.type === 'click') submitDispatchedClicks++;
+            return true;
+          },
+          click() {
+            submitNativeClicks++;
+            this.disabled = true;
+          },
+        };
+
+        // Simulasi prefix 'BadPrefix' ditolak Roblox di mutasi 1 & 2, baru diterima setelah mutasi ke-3 mengganti seluruh akar kata
+        userInput.addEventListener('input', () => {
+          if (/^BadPrefix/i.test(userInput.value)) {
+            userInput.setAttribute('aria-invalid', 'true');
+            panel1.textContent = 'Username not appropriate for Roblox.';
+            contBtn.disabled = true;
+          } else if (userInput.value.length >= 6) {
+            userInput.setAttribute('aria-invalid', 'false');
+            panel1.textContent = 'OK';
+            contBtn.disabled = false;
+          }
+        });
+        passInput.addEventListener('input', () => {
+          if (!panel2.classList.contains('invisible') && passInput.value.length >= 8) {
+            addPassBtn.disabled = false;
+          }
+        });
+
+        const mockDoc: any = {
+          cookie: '_px3=valid_px3_tok',
+          body: { textContent: '' },
+          querySelectorAll(sel: string) {
+            if (sel === 'select') return [monthSel, daySel, yearSel];
+            if (sel === 'button') return [thaiMaleBtn, thaiFemaleBtn, contBtn, addPassBtn];
+            return [];
+          },
+          querySelector(sel: string) {
+            if (sel.includes('#signup-username')) return userInput;
+            if (sel.includes('signup-v2-add-auth-method-panel')) return panel2;
+            if (sel.includes('signup-v2-form-panel')) return panel1;
+            if (sel.includes('#signup-v2-password')) return passInput;
+            return null;
+          },
+        };
+
+        (globalThis as any).HTMLInputElement = MockInput;
+        (globalThis as any).HTMLSelectElement = MockSelect;
+        (globalThis as any).Event = MockEvent;
+        (globalThis as any).KeyboardEvent = MockEvent;
+        (globalThis as any).document = mockDoc;
+        (globalThis as any).window = {
+          HTMLInputElement: MockInput,
+          HTMLSelectElement: MockSelect,
+          getComputedStyle: () => ({ visibility: 'visible', display: 'block' }),
+        };
+
+        const mutatedEvents: string[] = [];
+        const fn = new Function(`return (${ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN})`)() as (d: any) => Promise<any>;
+        const res = await fn({
+          birthMonth: 'Jan',
+          birthDay: '15',
+          birthYear: '2001',
+          username: 'BadPrefix1234',
+          gender: 'MALE',
+          password: 'SafePass!2026',
+          pxAlreadyWaited: true,
+          onUsernameMutated: (u: string) => mutatedEvents.push(u),
+        });
+
+        expect(res.ok).toBe(true);
+        expect(res.step1Filled).toBe(true);
+        expect(res.continueClicked).toBe(true);
+        expect(res.passwordFilled).toBe(true);
+        expect(res.submitClicked).toBe(true);
+        expect(maleClicked).toBe(1);
+        // Harus tepat 1x native click dan 0x synthetic double-click!
+        expect(contNativeClicks).toBe(1);
+        expect(contDispatchedClicks).toBe(0);
+        expect(submitNativeClicks).toBe(1);
+        expect(submitDispatchedClicks).toBe(0);
+        // Mutasi ke-3 harus meloloskan diri dari prefix BadPrefix
+        expect(mutatedEvents.length).toBeGreaterThanOrEqual(3);
+        expect(res.finalUsername).toBe(userInput.value);
+        expect(res.finalUsername).not.toMatch(/^BadPrefix/i);
+        expect(res.finalUsername).toMatch(/^[A-Za-z0-9_]{6,20}$/);
+
+        // Verifikasi endpoint loopback /manual-username-update & Bookmarklet bridge workerId
+        const app = createApp();
+        (BrowserAssistService as any).activeAutofillTargets.set(4, {
+          workerId: 4,
+          candidateId: 'cand-mut-4',
+          birthMonth: 'Jan',
+          birthDay: '15',
+          birthYear: '2001',
+          username: 'BadPrefix1234',
+          gender: 'MALE',
+          password: 'SafePass!2026',
+        });
+        try {
+          const blockedExt = await request(app)
+            .post('/api/v1/registration/manual-username-update')
+            .set('x-forwarded-for', '8.8.8.8')
+            .send({ workerId: 4, candidateId: 'cand-mut-4', username: res.finalUsername });
+          expect(blockedExt.status).toBe(403);
+
+          const updRes = await request(app)
+            .post('/api/v1/registration/manual-username-update')
+            .send({ workerId: 4, candidateId: 'cand-mut-4', username: res.finalUsername });
+          expect(updRes.status).toBe(200);
+          expect(updRes.body.data.updated).toBe(true);
+          expect(BrowserAssistService.consumeMutatedWorkerUsername(4, 'cand-mut-4')).toBe(
+            res.finalUsername
+          );
+          expect(BrowserAssistService.consumeMutatedWorkerUsername(4, 'cand-mut-4')).toBeNull();
+
+          const bridgeHtml = renderManualAutofillBridgeHtml({
+            targetOrigin: 'https://www.roblox.com',
+            activeTargets: [
+              {
+                workerId: 4,
+                candidateId: 'cand-mut-4',
+                birthMonth: 'Jan',
+                birthDay: '15',
+                birthYear: '2001',
+                username: res.finalUsername,
+                gender: 'MALE',
+                password: 'SafePass!2026',
+              },
+            ],
+          });
+          expect(bridgeHtml).toContain('workerId: t.workerId');
+        } finally {
+          (BrowserAssistService as any).activeAutofillTargets.delete(4);
+        }
+      } finally {
+        (globalThis as any).window = origWindow;
+        (globalThis as any).document = origDocument;
+        (globalThis as any).Event = origEvent;
+        (globalThis as any).KeyboardEvent = origKeyboardEvent;
+        (globalThis as any).HTMLInputElement = origHtmlInput;
+        (globalThis as any).HTMLSelectElement = origHtmlSelect;
+      }
+    }, 20000);
   });
 });

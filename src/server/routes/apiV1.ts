@@ -988,6 +988,29 @@ apiV1Router.post(
   })
 );
 
+apiV1Router.post(
+  '/registration/manual-username-update',
+  asyncHandler((req, res) => {
+    if (!isLoopbackRequest(req)) {
+      throw new ApiError(
+        403,
+        'FORBIDDEN_NON_LOOPBACK',
+        'Username update endpoint only accessible on loopback'
+      );
+    }
+    const body = (req.body ?? {}) as {
+      workerId?: unknown;
+      candidateId?: unknown;
+      username?: unknown;
+    };
+    const workerId = resolveManualWorkerId(req, body.workerId);
+    const candidateId = typeof body.candidateId === 'string' ? body.candidateId : undefined;
+    const username = typeof body.username === 'string' ? body.username : '';
+    const updated = BrowserAssistService.updateActiveWorkerUsername(workerId, candidateId, username);
+    res.json({ success: true, data: { updated, workerId: workerId ?? 0 } });
+  })
+);
+
 apiV1Router.get(
   '/registration/manual-autofill-bridge',
   asyncHandler((req, res) => {

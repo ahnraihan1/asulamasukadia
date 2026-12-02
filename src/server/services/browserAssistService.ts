@@ -265,6 +265,10 @@ export class BrowserAssistService {
     number,
     RobloxSignupFormPayload & { workerId: number; candidateId: string }
   >();
+  private static workerMutatedUsernames = new Map<
+    number,
+    { candidateId: string; username: string }
+  >();
 
   private static async withBrowserLaunchGate<T>(fn: () => Promise<T>): Promise<T> {
     const maxConcurrent = Math.min(8, Math.max(3, Math.ceil(os.cpus().length / 4)));
@@ -384,6 +388,48 @@ export class BrowserAssistService {
       timer.unref();
       set.add(onSignal);
     });
+  }
+
+  public static updateActiveWorkerUsername(
+    workerId: number | undefined,
+    candidateId: string | undefined,
+    username: string
+  ): boolean {
+    const cleanName = username.trim();
+    if (!/^[A-Za-z0-9_]{3,20}$/.test(cleanName)) return false;
+
+    let targetWorkerId = workerId && workerId > 0 ? workerId : 0;
+    if (!targetWorkerId && candidateId) {
+      for (const [wid, target] of this.activeAutofillTargets.entries()) {
+        if (target.candidateId === candidateId) {
+          targetWorkerId = wid;
+          break;
+        }
+      }
+    }
+    if (!targetWorkerId && this.activeAutofillTargets.size === 1) {
+      targetWorkerId = Array.from(this.activeAutofillTargets.keys())[0];
+    }
+    if (!targetWorkerId) return false;
+
+    const existing = this.activeAutofillTargets.get(targetWorkerId);
+    const resolvedCandidateId = candidateId || existing?.candidateId || '';
+    if (existing && (!candidateId || existing.candidateId === candidateId)) {
+      existing.username = cleanName;
+    }
+    this.workerMutatedUsernames.set(targetWorkerId, {
+      candidateId: resolvedCandidateId,
+      username: cleanName,
+    });
+    return true;
+  }
+
+  public static consumeMutatedWorkerUsername(workerId: number, candidateId: string): string | null {
+    const entry = this.workerMutatedUsernames.get(workerId);
+    if (!entry) return null;
+    if (entry.candidateId && entry.candidateId !== candidateId) return null;
+    this.workerMutatedUsernames.delete(workerId);
+    return entry.username;
   }
 
   public static getActiveAutofillTargets(workerId?: number): Array<
@@ -2504,13 +2550,16 @@ export class BrowserAssistService {
         gender: params.gender,
         password,
       });
-      await runRobloxAutofillInPlaywright(page, fillPayload).catch(() => {});
+      const autofillRes = await runRobloxAutofillInPlaywright(page, fillPayload).catch(() => null);
+      const effectiveFillUsername = autofillRes?.finalUsername || candidate.candidate_username;
 
       this.updateStatus(candidate.id, {
         browserVariant: launched.effectiveVariant,
         profileDir: launched.profileDir,
         status: 'FORM_FILLED_WAITING_HUMAN',
-        message: `Worker #${workerId} [${launched.effectiveVariant}]: Formulir (${candidate.candidate_username}) terisi otomatis. Menunggu pendaftaran selesai...`,
+        message: autofillRes?.ok
+          ? `Worker #${workerId} [${launched.effectiveVariant}]: Formulir (${effectiveFillUsername}) terisi otomatis. Menunggu pendaftaran selesai...`
+          : `Worker #${workerId} [${launched.effectiveVariant}]: Browser siap (${effectiveFillUsername}). Menunggu pendaftaran selesai...`,
       });
 
       // 5. Wait for registration completion (.ROBLOSECURITY cookie issued) without touching the DOM
@@ -2568,7 +2617,7 @@ export class BrowserAssistService {
             .catch(() => ({ id: null, name: null }));
 
           detectedUserId = authUser.id || this.generateFallbackRobloxUserId();
-          detectedUsername = authUser.name || candidate.candidate_username;
+          detectedUsername = authUser.name || effectiveFillUsername;
           break;
         }
 
@@ -2792,6 +2841,7 @@ export class BrowserAssistService {
         gender: params.gender,
         password,
       });
+      this.workerMutatedUsernames.delete(workerId);
       this.activeAutofillTargets.set(workerId, {
         ...normalizedPayload,
         workerId,
@@ -2972,8 +3022,9 @@ export class BrowserAssistService {
         });
       }
 
+      const mutatedUsername = this.consumeMutatedWorkerUsername(workerId, candidate.id);
       const authInfo = await this.fetchAuthenticatedRobloxUser(cookie, bridge?.url);
-      const finalUsername = authInfo.name || candidate.candidate_username;
+      const finalUsername = authInfo.name || mutatedUsername || candidate.candidate_username;
       const finalUserId = authInfo.id || this.generateFallbackRobloxUserId();
       const formattedLine = `${finalUsername}:${password}:${cookie}`;
 
@@ -3158,13 +3209,16 @@ export class BrowserAssistService {
         gender: params.gender,
         password,
       });
-      await runRobloxAutofillInMarionette(session, fillPayload).catch(() => {});
+      const autofillRes = await runRobloxAutofillInMarionette(session, fillPayload).catch(() => null);
+      const effectiveFillUsername = autofillRes?.finalUsername || candidate.candidate_username;
 
       this.updateStatus(candidate.id, {
         browserVariant: effectiveVariantLabel,
         profileDir: targetProfileDir,
         status: 'FORM_FILLED_WAITING_HUMAN',
-        message: `Worker #${workerId} [${effectiveVariantLabel}]: Formulir (${candidate.candidate_username}) terisi otomatis di Mozilla Firefox Utama. Menunggu pendaftaran selesai...`,
+        message: autofillRes?.ok
+          ? `Worker #${workerId} [${effectiveVariantLabel}]: Formulir (${effectiveFillUsername}) terisi otomatis di Mozilla Firefox Utama. Menunggu pendaftaran selesai...`
+          : `Worker #${workerId} [${effectiveVariantLabel}]: Mozilla Firefox Utama siap (${effectiveFillUsername}). Menunggu pendaftaran selesai...`,
       });
 
       // 5. Poll cookies via Marionette without touching the DOM until .ROBLOSECURITY appears
@@ -3224,7 +3278,7 @@ export class BrowserAssistService {
             detectedUsername = detectedUsername || authInfo.name;
           }
           detectedUserId = detectedUserId || this.generateFallbackRobloxUserId();
-          detectedUsername = detectedUsername || candidate.candidate_username;
+          detectedUsername = detectedUsername || effectiveFillUsername;
           break;
         }
 

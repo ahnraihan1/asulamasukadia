@@ -8,6 +8,7 @@ export interface RobloxSignupFormPayload {
   username: string;
   gender: 'MALE' | 'FEMALE';
   password: string;
+  pxAlreadyWaited?: boolean;
 }
 
 export interface RobloxAutofillResult {
@@ -16,6 +17,7 @@ export interface RobloxAutofillResult {
   continueClicked: boolean;
   passwordFilled: boolean;
   submitClicked: boolean;
+  finalUsername?: string;
 }
 
 /**
@@ -30,6 +32,11 @@ export interface RobloxAutofillResult {
 export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
   return new Promise(function(resolve) {
     try {
+      var readFastText = function(el) {
+        if (!el) return '';
+        if (typeof el.textContent === 'string') return el.textContent;
+        return typeof el.innerText === 'string' ? el.innerText : '';
+      };
       var setSelect = function(sel, val) {
         if (!sel) return false;
         var desc = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value');
@@ -52,7 +59,8 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
         try {
-          el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'a' }));
+          var lastChar = val && val.length > 0 ? val.slice(-1) : 'Backspace';
+          el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: lastChar }));
         } catch (_e) {}
         return el.value === val;
       };
@@ -77,12 +85,19 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
       };
 
       var clickGender = function() {
-        var targetGenderRe = data.gender === 'MALE' ? /^Male$/i : /^Female$/i;
+        var targetGenderRe = data.gender === 'MALE'
+          ? /^(Male|Pria|Laki-laki|ชาย|Nam|男性|남성)$/i
+          : /^(Female|Wanita|Perempuan|หญิง|Nữ|女性|여성)$/i;
+        var allGenderRe = /^(Male|Female|Pria|Wanita|Laki-laki|Perempuan|ชาย|หญิง|Nam|Nữ|男性|女性|남성|여성)$/i;
         var genderBtns = Array.from(document.querySelectorAll('button')).filter(function(b) {
-          return /^(Male|Female)$/i.test((b.textContent || '').trim());
+          var t = (b.textContent || '').trim();
+          var al = (b.getAttribute && b.getAttribute('aria-label') || '').trim();
+          return allGenderRe.test(t) || allGenderRe.test(al);
         });
         var matchedGenderBtn = genderBtns.find(function(b) {
-          return targetGenderRe.test((b.textContent || '').trim());
+          var t = (b.textContent || '').trim();
+          var al = (b.getAttribute && b.getAttribute('aria-label') || '').trim();
+          return targetGenderRe.test(t) || targetGenderRe.test(al);
         });
         if (matchedGenderBtn) {
           matchedGenderBtn.click();
@@ -100,7 +115,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         var direct = document.querySelector('button[aria-label="Continue"], form[data-testid="signup-form-v2"] button[type="submit"]');
         if (direct) return direct;
         return Array.from(document.querySelectorAll('button')).find(function(b) {
-          return /^(Continue|Next|Lanjutkan)$/i.test((b.textContent || '').trim());
+          return /^(Continue|Next|Lanjutkan|ดำเนินการต่อ|Tiếp tục)$/i.test((b.textContent || '').trim());
         }) || null;
       };
 
@@ -121,7 +136,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         if (direct) return direct;
         var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document;
         return Array.from(panel2.querySelectorAll('button')).find(function(b) {
-          return /^(Add password|Sign Up|Create Account|Tambahkan kata sandi)$/i.test((b.textContent || '').trim());
+          return /^(Add password|Sign Up|Create Account|Tambahkan kata sandi|เพิ่มรหัสผ่าน|สมัครสมาชิก)$/i.test((b.textContent || '').trim());
         }) || null;
       };
 
@@ -129,16 +144,17 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         var direct = document.querySelector('#signup-button');
         if (direct) return direct;
         var textMatch = Array.from(document.querySelectorAll('button')).find(function(b) {
-          return /^(Sign Up|Daftar)$/i.test((b.textContent || '').trim());
+          return /^(Sign Up|Daftar|สมัครสมาชิก|Đăng ký)$/i.test((b.textContent || '').trim());
         });
         if (textMatch) return textMatch;
         return document.querySelector('button[type="submit"]');
       };
 
       var hasBirthdayPromptError = function() {
-        var wrap = (document.querySelector('#signup-username, input[name="signupUsername"]') || {}).parentElement;
-        var text = (document.querySelector('[data-testid="signup-v2-form-panel"], form') || document.body).innerText || '';
-        return /Birthday must be set first/i.test((wrap ? wrap.innerText : '') + '\\n' + text);
+        var userEl = document.querySelector('#signup-username, input[name="signupUsername"]');
+        var scope = document.querySelector('[data-testid="signup-v2-form-panel"]') || (userEl && userEl.closest && userEl.closest('form')) || (userEl && userEl.parentElement);
+        var text = readFastText(scope);
+        return /Birthday must be set first|Tanggal lahir harus diisi|ต้องตั้งค่าวันเกิด/i.test(text);
       };
 
       var hasUsernameError = function() {
@@ -147,25 +163,49 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         if (userEl.getAttribute('aria-invalid') === 'true') return true;
         var v1Err = document.querySelector('#signup-usernameInputValidation');
         if (v1Err && (v1Err.textContent || '').trim().length > 0) return true;
-        var scope = document.querySelector('[data-testid="signup-v2-form-panel"]') || userEl.closest('form') || document.body;
-        var scopeText = (scope && scope.innerText) || '';
-        return /(?:^|\\n)\\s*(?:This username is already in use|Username is already in use|Username not appropriate for Roblox|Username is not appropriate|Usernames can only|Username must be|Birthday must be set first)/i.test(scopeText);
+        var scope = document.querySelector('[data-testid="signup-v2-form-panel"]') || (userEl.closest && userEl.closest('form')) || userEl.parentElement;
+        var scopeText = readFastText(scope);
+        return /(?:This username is already in use|Username is already in use|Username not appropriate for Roblox|Username is not appropriate|Usernames can only|Username must be|Birthday must be set first|Nama pengguna ini sudah digunakan|ชื่อผู้ใช้นี้ถูกใช้ไปแล้ว)/i.test(scopeText);
       };
 
-      var mutateSafeUsername = function(curr) {
+      var mutateSafeUsername = function(curr, attemptNum) {
         var cons = 'bcdfghjklmnprstvwyz';
         var vows = 'aeiou';
-        var c1 = cons[Math.floor(Math.random() * cons.length)].toUpperCase();
-        var v1 = vows[Math.floor(Math.random() * vows.length)];
+        var pick = function(s) { return s[Math.floor(Math.random() * s.length)]; };
         var d1 = Math.floor(Math.random() * 9) + 1;
         var d2 = Math.floor(Math.random() * 10);
-        var tail = c1 + v1 + String(d1) + String(d2);
+        // Pada mutasi ke-3+, buat akar kata baru sepenuhnya agar lolos bila prefix awal memicu filter inappropriate
+        if (attemptNum >= 3) {
+          var freshRoot =
+            pick(cons).toUpperCase() + pick(vows) + pick(cons) + pick(vows) +
+            pick(cons).toUpperCase() + pick(vows) + pick(cons) + pick(vows);
+          var d3 = Math.floor(Math.random() * 9) + 1;
+          var d4 = Math.floor(Math.random() * 10);
+          return (freshRoot + String(d1) + String(d2) + String(d3) + String(d4)).slice(0, 20);
+        }
+        var tail = pick(cons).toUpperCase() + pick(vows) + String(d1) + String(d2);
         var base = String(curr || 'rbxuser').replace(/_+$/g, '');
         if (base.length <= 6) {
           return (base + tail).slice(0, 20);
         }
         var keepLen = Math.min(Math.max(3, base.length - 4), 16);
         return (base.slice(0, keepLen) + tail).slice(0, 20);
+      };
+
+      var notifyMutatedUsername = function(nextName) {
+        try {
+          if (typeof data.onUsernameMutated === 'function') {
+            data.onUsernameMutated(nextName);
+          }
+        } catch (_e) {}
+      };
+
+      var buildSafeNudgeUsername = function(uname) {
+        var s = String(uname || 'rbxuser');
+        if (s.length >= 20) {
+          return s.slice(0, 19) + (s.slice(-1) === '1' ? '2' : '1');
+        }
+        return s + '1';
       };
 
       var randDelay = function(minMs, maxMs) {
@@ -175,7 +215,8 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         return /(?:^|;\\s*)_px3=/.test(document.cookie || '');
       };
 
-      var triggerButtonClick = function(btn) {
+      // 1x klik tunggal (tanpa double-click sinkron agar tidak memicu POST /v2/signup ganda atau red-flag PerimeterX)
+      var triggerButtonClick = function(btn, useFormSubmitFallback) {
         if (!btn || btn.disabled) return false;
         try {
           if (typeof btn.scrollIntoView === 'function') {
@@ -183,19 +224,13 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
           }
         } catch (_e) {}
         try { btn.focus(); } catch (_e) {}
+        if (useFormSubmitFallback && btn.form && typeof btn.form.requestSubmit === 'function') {
+          try {
+            btn.form.requestSubmit(btn);
+            return true;
+          } catch (_e) {}
+        }
         btn.click();
-        // Watchdog: simulasikan urutan Pointer+Mouse event lengkap agar React 18 handler pasti terpanggil
-        try {
-          var rect = btn.getBoundingClientRect();
-          var cx = rect.left + rect.width / 2;
-          var cy = rect.top + rect.height / 2;
-          var evOpts = { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: 0, pointerId: 1, pointerType: 'mouse' };
-          btn.dispatchEvent(new PointerEvent('pointerdown', evOpts));
-          btn.dispatchEvent(new MouseEvent('mousedown', evOpts));
-          btn.dispatchEvent(new PointerEvent('pointerup', evOpts));
-          btn.dispatchEvent(new MouseEvent('mouseup', evOpts));
-          btn.dispatchEvent(new MouseEvent('click', evOpts));
-        } catch (_e) {}
         return true;
       };
 
@@ -208,8 +243,9 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         if (!bdayOk) bdayOk = applyBirthday();
         var userEl = document.querySelector('#signup-username, input[name="signupUsername"]');
         var uOk = setInput(userEl, activeUsername);
-        var gOk = clickGender();
-        var step1Filled = Boolean(bdayOk && uOk && gOk);
+        clickGender();
+        // Gender opsional di Roblox: jangan gagalkan status step1Filled bila tombol gender terlokalisasi
+        var step1Filled = Boolean(bdayOk && uOk);
 
         // Tunggu layout V2 (Continue) atau V1 (signup-password + signup-button) siap sebelum memilih alur
         var layoutWaitTries = 0;
@@ -232,7 +268,8 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                 step1Filled: step1Filled,
                 continueClicked: false,
                 passwordFilled: false,
-                submitClicked: false
+                submitClicked: false,
+                finalUsername: activeUsername
               });
               return;
             }
@@ -248,27 +285,28 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
               }
               if (hasUsernameError() && userMutations < 5) {
                 userMutations++;
-                activeUsername = mutateSafeUsername(activeUsername);
+                activeUsername = mutateSafeUsername(activeUsername, userMutations);
+                notifyMutatedUsername(activeUsername);
                 var ue = document.querySelector('#signup-username, input[name="signupUsername"]');
                 setInput(ue, activeUsername);
                 return;
               }
 
               var sBtn = findV1SignupBtn();
-              var pxReady = hasRealPx3Cookie() || v1Tries >= 16;
+              var pxReady = Boolean(data.pxAlreadyWaited) || hasRealPx3Cookie() || v1Tries >= 16;
               if (sBtn && !sBtn.disabled && pxReady) {
                 v1Clicking = true;
                 setTimeout(function() {
                   var latestBtn = findV1SignupBtn();
                   if (latestBtn && !latestBtn.disabled) {
-                    triggerButtonClick(latestBtn);
-                    // Watchdog: verifikasi klik Sign Up berhasil (tombol disabled/hilang atau captcha muncul), retry jika belum
+                    triggerButtonClick(latestBtn, false);
+                    // Watchdog: verifikasi klik Sign Up berhasil (tombol disabled/hilang atau captcha muncul), retry tenang jika belum
                     var wdV1Count = 0;
                     var wdV1Timer = setInterval(function() {
                       wdV1Count++;
                       var curBtn = findV1SignupBtn();
                       var captcha = document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
-                      if (!curBtn || curBtn.disabled || captcha) {
+                      if (!curBtn || curBtn.disabled || curBtn.getAttribute('aria-busy') === 'true' || captcha) {
                         clearInterval(wdV1Timer);
                         clearInterval(v1Timer);
                         resolve({
@@ -276,20 +314,18 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                           step1Filled: step1Filled,
                           continueClicked: false,
                           passwordFilled: v1PassOk,
-                          submitClicked: true
+                          submitClicked: true,
+                          finalUsername: activeUsername
                         });
                         return;
                       }
-                      if (wdV1Count >= 6) {
+                      if (wdV1Count >= 5) {
                         clearInterval(wdV1Timer);
                         v1Clicking = false;
                         return;
                       }
-                      triggerButtonClick(curBtn);
-                      if (wdV1Count === 3 && curBtn.form && typeof curBtn.form.requestSubmit === 'function') {
-                        try { curBtn.form.requestSubmit(curBtn); } catch (_e) {}
-                      }
-                    }, 800);
+                      triggerButtonClick(curBtn, wdV1Count === 3);
+                    }, 1200);
                     return;
                   }
                   v1Clicking = false;
@@ -301,7 +337,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                 v1Nudged = v1Tries === 42;
                 var ue2 = document.querySelector('#signup-username, input[name="signupUsername"]');
                 if (ue2) {
-                  setInput(ue2, activeUsername + '1');
+                  setInput(ue2, buildSafeNudgeUsername(activeUsername));
                   setTimeout(function() {
                     setInput(ue2, activeUsername);
                     var pe2 = document.querySelector('#signup-password, input[name="signupPassword"]');
@@ -317,7 +353,8 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                   step1Filled: step1Filled,
                   continueClicked: false,
                   passwordFilled: v1PassOk,
-                  submitClicked: false
+                  submitClicked: false,
+                  finalUsername: activeUsername
                 });
               }
             }, 250);
@@ -338,7 +375,8 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                   step1Filled: step1Filled,
                   continueClicked: true,
                   passwordFilled: false,
-                  submitClicked: false
+                  submitClicked: false,
+                  finalUsername: activeUsername
                 });
                 return;
               }
@@ -349,20 +387,21 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                 if (subClicking) return;
 
                 var btn = findAddPasswordBtn();
-                var pxReady = hasRealPx3Cookie() || subTry >= 16;
+                var pxReady = Boolean(data.pxAlreadyWaited) || hasRealPx3Cookie() || subTry >= 16;
                 if (btn && !btn.disabled && pxReady) {
                   subClicking = true;
                   setTimeout(function() {
                     var latestBtn = findAddPasswordBtn();
                     if (latestBtn && !latestBtn.disabled) {
-                      triggerButtonClick(latestBtn);
-                      // Watchdog tenang untuk proxy mobile: beri jeda 1800ms agar tidak double-submit POST /v2/signup saat HProxy agak lambat
+                      triggerButtonClick(latestBtn, false);
+                      // Watchdog tenang untuk proxy mobile: jeda 1800ms agar tidak double-submit POST /v2/signup saat proxy agak lambat
                       var wdApCount = 0;
                       var wdApTimer = setInterval(function() {
                         wdApCount++;
                         var curBtn = findAddPasswordBtn();
                         var captcha = document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
-                        var panelErrTxt = ((document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document.body).innerText || '');
+                        var panel2El = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document.querySelector('[role="alert"]');
+                        var panelErrTxt = readFastText(panel2El);
                         var hasFatalStep2Err = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts/i.test(panelErrTxt);
                         if (!curBtn || curBtn.disabled || curBtn.getAttribute('aria-busy') === 'true' || captcha || hasFatalStep2Err) {
                           clearInterval(wdApTimer);
@@ -372,7 +411,8 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                             step1Filled: step1Filled,
                             continueClicked: true,
                             passwordFilled: true,
-                            submitClicked: true
+                            submitClicked: true,
+                            finalUsername: activeUsername
                           });
                           return;
                         }
@@ -381,10 +421,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                           subClicking = false;
                           return;
                         }
-                        triggerButtonClick(curBtn);
-                        if (wdApCount === 2 && curBtn.form && typeof curBtn.form.requestSubmit === 'function') {
-                          try { curBtn.form.requestSubmit(curBtn); } catch (_e) {}
-                        }
+                        triggerButtonClick(curBtn, wdApCount === 2);
                       }, 1800);
                       return;
                     }
@@ -411,7 +448,8 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                     step1Filled: step1Filled,
                     continueClicked: true,
                     passwordFilled: true,
-                    submitClicked: false
+                    submitClicked: false,
+                    finalUsername: activeUsername
                   });
                 }
               }, 250);
@@ -438,7 +476,8 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
             }
             if (hasUsernameError() && userMutations < 5) {
               userMutations++;
-              activeUsername = mutateSafeUsername(activeUsername);
+              activeUsername = mutateSafeUsername(activeUsername, userMutations);
+              notifyMutatedUsername(activeUsername);
               var ue = document.querySelector('#signup-username, input[name="signupUsername"]');
               setInput(ue, activeUsername);
               return;
@@ -461,7 +500,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                   clickingContinue = false;
                   return;
                 }
-                triggerButtonClick(latestCont);
+                triggerButtonClick(latestCont, false);
                 var verifyCount = 0;
                 var verifyStep2 = setInterval(function() {
                   verifyCount++;
@@ -474,8 +513,8 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                     }
                     return;
                   }
-                  if (verifyCount === 6 && latestCont && !latestCont.disabled && latestCont.form && typeof latestCont.form.requestSubmit === 'function') {
-                    try { latestCont.form.requestSubmit(latestCont); } catch (_e) {}
+                  if (verifyCount === 6 && latestCont && !latestCont.disabled) {
+                    triggerButtonClick(latestCont, true);
                   }
                   if (verifyCount >= 12) {
                     clearInterval(verifyStep2);
@@ -489,7 +528,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
             if ((attempts === 18 || attempts === 42) && contBtn && contBtn.disabled && !hasUsernameError()) {
               var ueStuck = document.querySelector('#signup-username, input[name="signupUsername"]');
               if (ueStuck) {
-                setInput(ueStuck, activeUsername + '1');
+                setInput(ueStuck, buildSafeNudgeUsername(activeUsername));
                 setTimeout(function() {
                   setInput(ueStuck, activeUsername);
                 }, 150);
@@ -503,7 +542,8 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                 step1Filled: step1Filled,
                 continueClicked: false,
                 passwordFilled: false,
-                submitClicked: false
+                submitClicked: false,
+                finalUsername: activeUsername
               });
             }
           }, 250);
@@ -515,7 +555,8 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         step1Filled: false,
         continueClicked: false,
         passwordFilled: false,
-        submitClicked: false
+        submitClicked: false,
+        finalUsername: data && data.username ? data.username : undefined
       });
     }
   });
@@ -588,7 +629,7 @@ export async function runRobloxAutofillInMarionette(
         `,
         [payload]
       )
-      .catch(() => {});
+      .catch(() => { });
   };
 
   await applyMarionetteBirthday();
@@ -599,9 +640,9 @@ export async function runRobloxAutofillInMarionette(
   const setMarionetteUsername = async (uname: string) => {
     const userEl = await session.findElement('#signup-username, input[name="signupUsername"]');
     if (userEl) {
-      await session.clickElement(userEl).catch(() => {});
-      await session.clearElement(userEl).catch(() => {});
-      await session.sendKeysToElement(userEl, uname).catch(() => {});
+      await session.clickElement(userEl).catch(() => { });
+      await session.clearElement(userEl).catch(() => { });
+      await session.sendKeysToElement(userEl, uname).catch(() => { });
     } else {
       await session
         .executeScript(
@@ -609,39 +650,56 @@ export async function runRobloxAutofillInMarionette(
            if(el){el.focus();if(el._valueTracker)el._valueTracker.setValue('');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,arguments[0]);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));}`,
           [uname]
         )
-        .catch(() => {});
+        .catch(() => { });
     }
   };
   await setMarionetteUsername(activeUsername);
 
-  const mutateMarionetteUsername = (curr: string): string => {
+  const mutateMarionetteUsername = (curr: string, attemptNum: number): string => {
     const cons = 'bcdfghjklmnprstvwyz';
     const vows = 'aeiou';
-    const c1 = cons[Math.floor(Math.random() * cons.length)].toUpperCase();
-    const v1 = vows[Math.floor(Math.random() * vows.length)];
+    const pick = (s: string) => s[Math.floor(Math.random() * s.length)];
     const d1 = Math.floor(Math.random() * 9) + 1;
     const d2 = Math.floor(Math.random() * 10);
-    const tail = `${c1}${v1}${d1}${d2}`;
+    if (attemptNum >= 3) {
+      const freshRoot =
+        pick(cons).toUpperCase() +
+        pick(vows) +
+        pick(cons) +
+        pick(vows) +
+        pick(cons).toUpperCase() +
+        pick(vows) +
+        pick(cons) +
+        pick(vows);
+      const d3 = Math.floor(Math.random() * 9) + 1;
+      const d4 = Math.floor(Math.random() * 10);
+      return `${freshRoot}${d1}${d2}${d3}${d4}`.slice(0, 20);
+    }
+    const tail = `${pick(cons).toUpperCase()}${pick(vows)}${d1}${d2}`;
     const base = curr.replace(/_+$/g, '');
     if (base.length <= 6) return (base + tail).slice(0, 20);
     const keepLen = Math.min(Math.max(3, base.length - 4), 16);
     return (base.slice(0, keepLen) + tail).slice(0, 20);
   };
 
+  const buildSafeMarionetteNudge = (uname: string): string =>
+    uname.length >= 20 ? `${uname.slice(0, 19)}${uname.endsWith('1') ? '2' : '1'}` : `${uname}1`;
+
   // Gender button
   await session
     .executeScript(
       `var target = arguments[0];
-       var gRe = target === 'MALE' ? /^Male$/i : /^Female$/i;
-       var btns = Array.from(document.querySelectorAll('button')).filter(function(b){return /^(Male|Female)$/i.test((b.textContent||'').trim());});
-       var m = btns.find(function(b){return gRe.test((b.textContent||'').trim());});
+       var gRe = target === 'MALE' ? /^(Male|Pria|Laki-laki|ชาย|Nam|男性|남성)$/i : /^(Female|Wanita|Perempuan|หญิง|Nữ|女性|여성)$/i;
+       var allRe = /^(Male|Female|Pria|Wanita|Laki-laki|Perempuan|ชาย|หญิง|Nam|Nữ|男性|女性|남성|여성)$/i;
+       var btns = Array.from(document.querySelectorAll('button')).filter(function(b){var t=(b.textContent||'').trim(); var al=(b.getAttribute('aria-label')||'').trim(); return allRe.test(t)||allRe.test(al);});
+       var m = btns.find(function(b){var t=(b.textContent||'').trim(); var al=(b.getAttribute('aria-label')||'').trim(); return gRe.test(t)||gRe.test(al);});
        if(m){ m.click(); } else {
          var leg = document.querySelector(target === 'MALE' ? '#MaleButton' : '#FemaleButton');
          if(leg) leg.click();
        }`,
       [payload.gender]
     )
-    .catch(() => {});
+    .catch(() => { });
 
   const hasContinue = await session
     .executeScript<boolean>(
@@ -656,10 +714,10 @@ export async function runRobloxAutofillInMarionette(
          var inv=u && u.getAttribute('aria-invalid')==='true';
          var v1=document.querySelector('#signup-usernameInputValidation');
          var v1t=(v1&&v1.textContent||'').trim();
-         var sc=(document.querySelector('[data-testid="signup-v2-form-panel"]')|| (u&&u.closest('form')) || document.body);
-         var tx=(sc&&sc.innerText)||'';
-         var bdayErr=/Birthday must be set first/i.test(tx);
-         var msgErr=/(?:^|\\n)\\s*(?:This username is already in use|Username is already in use|Username not appropriate for Roblox|Username is not appropriate|Usernames can only|Username must be|Birthday must be set first)/i.test(tx);
+         var sc=(document.querySelector('[data-testid="signup-v2-form-panel"]')|| (u&&u.closest&&u.closest('form')) || (u&&u.parentElement));
+         var tx=(sc&&typeof sc.textContent==='string'?sc.textContent:'')||'';
+         var bdayErr=/Birthday must be set first|Tanggal lahir harus diisi|ต้องตั้งค่าวันเกิด/i.test(tx);
+         var msgErr=/(?:This username is already in use|Username is already in use|Username not appropriate for Roblox|Username is not appropriate|Usernames can only|Username must be|Birthday must be set first|Nama pengguna ini sudah digunakan|ชื่อผู้ใช้นี้ถูกใช้ไปแล้ว)/i.test(tx);
          return { hasErr: Boolean(inv || v1t.length>0 || msgErr), bdayErr: bdayErr };`
       )
       .catch(() => ({ hasErr: false, bdayErr: false }));
@@ -667,9 +725,9 @@ export async function runRobloxAutofillInMarionette(
   if (!hasContinue) {
     const passEl = await session.findElement('#signup-password, input[name="signupPassword"]');
     if (passEl) {
-      await session.clickElement(passEl).catch(() => {});
-      await session.clearElement(passEl).catch(() => {});
-      await session.sendKeysToElement(passEl, payload.password).catch(() => {});
+      await session.clickElement(passEl).catch(() => { });
+      await session.clearElement(passEl).catch(() => { });
+      await session.sendKeysToElement(passEl, payload.password).catch(() => { });
     }
     let submitClicked = false;
     let userMut = 0;
@@ -683,7 +741,7 @@ export async function runRobloxAutofillInMarionette(
       }
       if (errState.hasErr && userMut < 5) {
         userMut++;
-        activeUsername = mutateMarionetteUsername(activeUsername);
+        activeUsername = mutateMarionetteUsername(activeUsername, userMut);
         await setMarionetteUsername(activeUsername);
         await new Promise((r) => setTimeout(r, 600));
         continue;
@@ -691,30 +749,31 @@ export async function runRobloxAutofillInMarionette(
 
       const ready = await session
         .executeScript<boolean>(
-          `var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');} return Boolean(b && !b.disabled);`
+          `var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');} return Boolean(b && !b.disabled);`
         )
         .catch(() => false);
       if (ready) {
         await new Promise((r) => setTimeout(r, randJitter(280, 620)));
-        // Watchdog: multi-strategy click + verifikasi
-        await session
-          .executeScript(
-            `var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');}
-             if(b && !b.disabled){
-               b.click();
-               try{var r=b.getBoundingClientRect();var o={bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0,pointerId:1,pointerType:'mouse'};b.dispatchEvent(new PointerEvent('pointerdown',o));b.dispatchEvent(new MouseEvent('mousedown',o));b.dispatchEvent(new PointerEvent('pointerup',o));b.dispatchEvent(new MouseEvent('mouseup',o));b.dispatchEvent(new MouseEvent('click',o));}catch(_){}
-               if(b.form && typeof b.form.requestSubmit==='function') try{b.form.requestSubmit(b);}catch(_){}
-             }`
-          )
-          .catch(() => {});
+        // 1x klik tunggal (native Marionette atau fallback JS click) tanpa double-submit
+        const v1BtnId = await session.findElement('#signup-button');
+        if (v1BtnId) {
+          await session.clickElement(v1BtnId).catch(() => {});
+        } else {
+          await session
+            .executeScript(
+              `var b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');
+               if(b && !b.disabled){ b.click(); }`
+            )
+            .catch(() => {});
+        }
         // Watchdog: verifikasi tombol Sign Up bereaksi (disabled/hilang atau captcha muncul)
-        for (let wd = 0; wd < 6; wd++) {
-          await new Promise((r) => setTimeout(r, 700));
+        for (let wd = 0; wd < 5; wd++) {
+          await new Promise((r) => setTimeout(r, 1200));
           const btnGone = await session
             .executeScript<boolean>(
-              `var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');}
+              `var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');}
                var cap=document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
-               return (!b || b.disabled) || Boolean(cap);`
+               return (!b || b.disabled || b.getAttribute('aria-busy')==='true') || Boolean(cap);`
             )
             .catch(() => false);
           if (btnGone) {
@@ -723,16 +782,21 @@ export async function runRobloxAutofillInMarionette(
           }
           await session
             .executeScript(
-              `var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');}
-               if(b && !b.disabled){b.click();try{var r=b.getBoundingClientRect();var o={bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0,pointerId:1,pointerType:'mouse'};b.dispatchEvent(new PointerEvent('pointerdown',o));b.dispatchEvent(new MouseEvent('mousedown',o));b.dispatchEvent(new PointerEvent('pointerup',o));b.dispatchEvent(new MouseEvent('mouseup',o));b.dispatchEvent(new MouseEvent('click',o));}catch(_){}if(b.form && typeof b.form.requestSubmit==='function') try{b.form.requestSubmit(b);}catch(_){}}`
+              `var useSubmit = arguments[0];
+               var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');}
+               if(b && !b.disabled){
+                 if(useSubmit && b.form && typeof b.form.requestSubmit==='function'){ try{b.form.requestSubmit(b);}catch(_){b.click();} }
+                 else { b.click(); }
+               }`,
+              [wd === 2]
             )
-            .catch(() => {});
+            .catch(() => { });
         }
         if (submitClicked) break;
       }
       if (!nudged && Date.now() - subStart > 5000) {
         nudged = true;
-        await setMarionetteUsername(activeUsername + '1');
+        await setMarionetteUsername(buildSafeMarionetteNudge(activeUsername));
         await new Promise((r) => setTimeout(r, 150));
         await setMarionetteUsername(activeUsername);
       }
@@ -744,6 +808,7 @@ export async function runRobloxAutofillInMarionette(
       continueClicked: false,
       passwordFilled: Boolean(passEl),
       submitClicked,
+      finalUsername: activeUsername,
     };
   }
 
@@ -769,7 +834,7 @@ export async function runRobloxAutofillInMarionette(
     }
     if (errState.hasErr && userMut < 5) {
       userMut++;
-      activeUsername = mutateMarionetteUsername(activeUsername);
+      activeUsername = mutateMarionetteUsername(activeUsername, userMut);
       await setMarionetteUsername(activeUsername);
       await new Promise((r) => setTimeout(r, 600));
       continue;
@@ -792,25 +857,15 @@ export async function runRobloxAutofillInMarionette(
           'button[aria-label="Continue"], form[data-testid="signup-form-v2"] button[type="submit"]'
         );
         if (btnId) {
-          await session.clickElement(btnId).catch(() => {});
+          await session.clickElement(btnId).catch(() => { });
         } else {
           await session
             .executeScript(
               `document.querySelector('button[aria-label="Continue"], form[data-testid="signup-form-v2"] button[type="submit"]')?.click();`
             )
-            .catch(() => {});
+            .catch(() => { });
         }
-        // Watchdog: multi-strategy click (PointerEvent + requestSubmit) agar React handler pasti terpanggil
-        await session
-          .executeScript(
-            `var b=document.querySelector('button[aria-label="Continue"], form[data-testid="signup-form-v2"] button[type="submit"]');
-             if(b && !b.disabled){
-               try{var r=b.getBoundingClientRect();var o={bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0,pointerId:1,pointerType:'mouse'};b.dispatchEvent(new PointerEvent('pointerdown',o));b.dispatchEvent(new MouseEvent('mousedown',o));b.dispatchEvent(new PointerEvent('pointerup',o));b.dispatchEvent(new MouseEvent('mouseup',o));b.dispatchEvent(new MouseEvent('click',o));}catch(_){}
-               if(b.form && typeof b.form.requestSubmit==='function') try{b.form.requestSubmit(b);}catch(_){}
-             }`
-          )
-          .catch(() => {});
-        // Verifikasi panel Step 2 benar-benar aktif dalam ~1.5 detik
+        // Verifikasi panel Step 2 benar-benar aktif dalam ~1.6 detik; fallback requestSubmit hanya di retry ke-5 bila masih belum pindah
         for (let v = 0; v < 8; v++) {
           await new Promise((r) => setTimeout(r, 200));
           const step2Open = await session
@@ -822,6 +877,14 @@ export async function runRobloxAutofillInMarionette(
             continueClicked = true;
             break;
           }
+          if (v === 4) {
+            await session
+              .executeScript(
+                `var b=document.querySelector('button[aria-label="Continue"], form[data-testid="signup-form-v2"] button[type="submit"]');
+                 if(b && !b.disabled && b.form && typeof b.form.requestSubmit==='function'){ try{b.form.requestSubmit(b);}catch(_){} }`
+              )
+              .catch(() => {});
+          }
         }
         if (continueClicked) break;
       }
@@ -829,7 +892,7 @@ export async function runRobloxAutofillInMarionette(
 
     if (!step1Nudged && Date.now() - contStart > 5000) {
       step1Nudged = true;
-      await setMarionetteUsername(activeUsername + '1');
+      await setMarionetteUsername(buildSafeMarionetteNudge(activeUsername));
       await new Promise((r) => setTimeout(r, 150));
       await setMarionetteUsername(activeUsername);
     }
@@ -854,9 +917,9 @@ export async function runRobloxAutofillInMarionette(
 
     const v2PassEl = await session.findElement('#signup-v2-password, #signup-password, input[name="signupPassword"]');
     if (v2PassEl) {
-      await session.clickElement(v2PassEl).catch(() => {});
-      await session.clearElement(v2PassEl).catch(() => {});
-      await session.sendKeysToElement(v2PassEl, payload.password).catch(() => {});
+      await session.clickElement(v2PassEl).catch(() => { });
+      await session.clearElement(v2PassEl).catch(() => { });
+      await session.sendKeysToElement(v2PassEl, payload.password).catch(() => { });
     }
 
     passwordFilled = await session
@@ -893,47 +956,50 @@ export async function runRobloxAutofillInMarionette(
             )
             .catch(() => false);
           if (stillReadyAdd) {
+            // 1x klik tunggal (native Marionette atau fallback JS click) tanpa double-submit
             const addBtnId = await session.findElement(
               'button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]'
             );
             if (addBtnId) {
-              await session.clickElement(addBtnId).catch(() => {});
-            }
-            // Watchdog: klik JS + PointerEvent + requestSubmit, lalu verifikasi tombol bereaksi
-            await session
-              .executeScript(
-                `var b=document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
-                 if(b && !b.disabled){
-                   b.click();
-                   try{var r=b.getBoundingClientRect();var o={bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0,pointerId:1,pointerType:'mouse'};b.dispatchEvent(new PointerEvent('pointerdown',o));b.dispatchEvent(new MouseEvent('mousedown',o));b.dispatchEvent(new PointerEvent('pointerup',o));b.dispatchEvent(new MouseEvent('mouseup',o));b.dispatchEvent(new MouseEvent('click',o));}catch(_){}
-                   if(b.form && typeof b.form.requestSubmit==='function') try{b.form.requestSubmit(b);}catch(_){}
-                 }`
-              )
-              .catch(() => {});
-            // Verifikasi watchdog: tombol harus disabled/hilang atau captcha muncul
-            for (let wd = 0; wd < 6; wd++) {
-              await new Promise((r) => setTimeout(r, 700));
-              const btnGone = await session
-                .executeScript<boolean>(
-                  `var b=document.querySelector('button[aria-label="Add password"]:not([disabled]), form[data-testid="add-auth-method-page"] button[type="submit"]:not([disabled]), [data-testid="password-auth-method"] button[type="submit"]:not([disabled])');
-                   var cap=document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
-                   return !b || Boolean(cap);`
-                )
-                .catch(() => false);
-              if (btnGone) {
-                submitClicked = true;
-                break;
-              }
-              // Re-klik watchdog
+              await session.clickElement(addBtnId).catch(() => { });
+            } else {
               await session
                 .executeScript(
                   `var b=document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
-                   if(b && !b.disabled){b.click();try{var r=b.getBoundingClientRect();var o={bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0,pointerId:1,pointerType:'mouse'};b.dispatchEvent(new PointerEvent('pointerdown',o));b.dispatchEvent(new MouseEvent('mousedown',o));b.dispatchEvent(new PointerEvent('pointerup',o));b.dispatchEvent(new MouseEvent('mouseup',o));b.dispatchEvent(new MouseEvent('click',o));}catch(_){}if(b.form && typeof b.form.requestSubmit==='function') try{b.form.requestSubmit(b);}catch(_){}}`
+                   if(b && !b.disabled){ b.click(); }`
                 )
                 .catch(() => {});
             }
+            // Watchdog tenang (1800ms): tombol harus disabled/aria-busy/hilang, captcha muncul, atau fatal error Step 2
+            for (let wd = 0; wd < 4; wd++) {
+              await new Promise((r) => setTimeout(r, 1800));
+              const btnDone = await session
+                .executeScript<boolean>(
+                  `var b=document.querySelector('button[aria-label="Add password"]:not([disabled]), form[data-testid="add-auth-method-page"] button[type="submit"]:not([disabled]), [data-testid="password-auth-method"] button[type="submit"]:not([disabled])');
+                   var cap=document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
+                   var p2=document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document.querySelector('[role="alert"]');
+                   var errTxt=(p2 && typeof p2.textContent==='string' ? p2.textContent : '') || '';
+                   var fatal=/sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts/i.test(errTxt);
+                   return !b || b.getAttribute('aria-busy')==='true' || Boolean(cap) || fatal;`
+                )
+                .catch(() => false);
+              if (btnDone) {
+                submitClicked = true;
+                break;
+              }
+              await session
+                .executeScript(
+                  `var useSubmit = arguments[0];
+                   var b=document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
+                   if(b && !b.disabled){
+                     if(useSubmit && b.form && typeof b.form.requestSubmit==='function'){ try{b.form.requestSubmit(b);}catch(_){b.click();} }
+                     else { b.click(); }
+                   }`,
+                  [wd === 1]
+                )
+                .catch(() => { });
+            }
             if (submitClicked) break;
-            // Jika watchdog gagal verifikasi, lanjut outer while loop untuk retry berikutnya
           }
         }
         if (!passNudged && Date.now() - addStart > 4800) {
@@ -949,7 +1015,7 @@ export async function runRobloxAutofillInMarionette(
                }`,
               [payload.password]
             )
-            .catch(() => {});
+            .catch(() => { });
           await new Promise((r) => setTimeout(r, 150));
           await session
             .executeScript(
@@ -963,7 +1029,7 @@ export async function runRobloxAutofillInMarionette(
                }`,
               [payload.password]
             )
-            .catch(() => {});
+            .catch(() => { });
         }
         await new Promise((r) => setTimeout(r, 250));
       }
@@ -976,6 +1042,7 @@ export async function runRobloxAutofillInMarionette(
     continueClicked,
     passwordFilled,
     submitClicked,
+    finalUsername: activeUsername,
   };
 }
 
@@ -997,15 +1064,19 @@ export async function runRobloxAutofillInPlaywright(
       undefined,
       { timeout: 15000 }
     )
-    .catch(() => {});
-  // Tunggu cookie _px3 asli terbentuk (hingga ~4.5 detik) + human jitter acak per worker
+    .catch(() => { });
+  // Tunggu cookie _px3 asli terbentuk (hingga ~4.5 detik) + human jitter acak per worker tanpa delay ganda
+  const pxStart = Date.now();
   const minPlaywrightJitter = 1400 + Math.floor(Math.random() * 900);
   await page
     .waitForFunction(() => /(?:^|;\s*)_px3=/.test(document.cookie || ''), undefined, {
       timeout: 4500,
     })
-    .catch(() => {});
-  await page.waitForTimeout(minPlaywrightJitter);
+    .catch(() => { });
+  const remainingJitter = Math.max(0, minPlaywrightJitter - (Date.now() - pxStart));
+  if (remainingJitter > 0) {
+    await page.waitForTimeout(remainingJitter);
+  }
 
   return page.evaluate(
     ({ scriptStr, data }) => {
@@ -1015,7 +1086,7 @@ export async function runRobloxAutofillInPlaywright(
       ) => Promise<RobloxAutofillResult>;
       return fn(data);
     },
-    { scriptStr: ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN, data: payload }
+    { scriptStr: ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN, data: { ...payload, pxAlreadyWaited: true } }
   );
 }
 
@@ -1072,8 +1143,8 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.5.7
-// @description  Isi otomatis form CreateAccount Roblox per-worker (ringan 0-reflow, modal Please try again auto-close & ganti proxy, fail-fast Step 2 & roblox.cn)
+// @version      1.5.8
+// @description  Isi otomatis form CreateAccount Roblox per-worker (1x klik anti double-submit, 0-reflow modal/error watcher, sync mutasi username, toleran proxy lambat & multi-bahasa)
 // @match        https://www.roblox.com/CreateAccount*
 // @match        https://www.roblox.com/createaccount*
 // @match        https://web.roblox.com/CreateAccount*
@@ -1097,22 +1168,64 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
 (function() {
   'use strict';
 
-  // Pembacaan teks ringan 0-reflow (memakai textContent pada container modal saja agar hemat CPU pada 30+ worker)
-  function collectModalErrorText(root) {
+  function isElementHiddenFast(el) {
+    if (!el) return true;
+    if (el.hidden) return true;
+    if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return true;
+    if (el.classList && el.classList.contains('invisible')) return true;
+    return false;
+  }
+
+  // Ambil textContent dari elemen kecil iframe sambil melewati <script>/<style>/<noscript> (0-reflow, anti false-positive JSON inline)
+  function collectSafeTextNoScripts(node) {
+    if (!node) return '';
+    var out = '';
+    try {
+      var children = node.childNodes;
+      if (!children || children.length === 0) {
+        return typeof node.textContent === 'string' ? node.textContent : '';
+      }
+      for (var i = 0; i < children.length && i < 60; i++) {
+        var ch = children[i];
+        if (!ch) continue;
+        if (ch.nodeType === 3) {
+          if (ch.nodeValue) out += ch.nodeValue + ' ';
+        } else if (ch.nodeType === 1) {
+          var tag = (ch.tagName || '').toUpperCase();
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE') continue;
+          if (isElementHiddenFast(ch)) continue;
+          if (typeof ch.textContent === 'string' && ch.textContent) {
+            out += ch.textContent + '\\n';
+          }
+          if (ch.shadowRoot && typeof ch.shadowRoot.textContent === 'string') {
+            out += ch.shadowRoot.textContent + '\\n';
+          }
+        }
+      }
+    } catch (_e) {}
+    return out;
+  }
+
+  // Pembacaan teks ringan 0-reflow KHUSUS container modal/dialog (di top window TIDAK PERNAH membaca document.body.textContent mentah)
+  function collectModalErrorText(root, isIframe) {
     if (!root) return '';
     var out = '';
     try {
-      if (typeof root.textContent === 'string' && root.textContent) {
-        out += root.textContent + '\\n';
-      }
       if (root.querySelectorAll) {
         var hosts = root.querySelectorAll('[role="dialog"], [aria-modal="true"], [id*="modal"], [class*="modal"], [id*="dialog"], [data-testid*="challenge"]');
         for (var i = 0; i < hosts.length && i < 20; i++) {
           var el = hosts[i];
-          if (el && el.shadowRoot && typeof el.shadowRoot.textContent === 'string') {
+          if (!el || isElementHiddenFast(el)) continue;
+          if (typeof el.textContent === 'string' && el.textContent) {
+            out += el.textContent + '\\n';
+          }
+          if (el.shadowRoot && typeof el.shadowRoot.textContent === 'string') {
             out += el.shadowRoot.textContent + '\\n';
           }
         }
+      }
+      if (isIframe && !out) {
+        out = collectSafeTextNoScripts(root);
       }
     } catch (_e) {}
     return out;
@@ -1125,16 +1238,18 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     return /reference\\s*id|verify\\s+you['’]?re\\s+human|hold\\s+the\\s+button|something\\s+went\\s+wrong/i.test(txt);
   }
 
-  // Jika berjalan di dalam child iframe, pantau teks error "Please try again" secara ringan (0-reflow, 1500ms) lalu lapor ke window.top
+  // Jika berjalan di dalam child iframe, pantau teks error "Please try again" secara ringan (0-reflow, 1500ms, maks 200 tick) lalu lapor ke window.top
   if (window.top && window.top !== window.self) {
     var frameTryAgainHits = 0;
     var frameReported = false;
+    var frameTicks = 0;
     var frameWatch = setInterval(function() {
-      if (frameReported) {
+      frameTicks++;
+      if (frameReported || frameTicks >= 200) {
         clearInterval(frameWatch);
         return;
       }
-      var txt = collectModalErrorText(document.body);
+      var txt = collectModalErrorText(document.body, true);
       if (hasTryAgainModalErrorText(txt)) {
         frameTryAgainHits++;
         if (frameTryAgainHits >= 2) {
@@ -1247,6 +1362,7 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
 
   var fill = ${ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN};
   var started = false;
+  var filledCandidateId = '';
   var fetchAttempt = 0;
   var errorWatcherStarted = false;
   var modalAbortSignalSent = false;
@@ -1268,21 +1384,41 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     } catch (_e) {}
   }
 
-  // Dengarkan laporan read-only dari child iframe bila muncul "Please try again" + "Reference ID"
+  function reportMutatedUsernameToServer(workerIdForMut, candidateIdForMut, nextUsername) {
+    if (!nextUsername) return;
+    var wid = workerIdForMut || resolveWorkerId() || initialWorkerId;
+    try {
+      GM_xmlhttpRequest({
+        method: 'POST',
+        url: '${cleanBase}/api/v1/registration/manual-username-update',
+        headers: { 'Content-Type': 'application/json' },
+        data: JSON.stringify({
+          workerId: wid ? Number(wid) : 0,
+          candidateId: candidateIdForMut || '',
+          username: String(nextUsername)
+        })
+      });
+    } catch (_e) {}
+  }
+
+  // Dengarkan laporan read-only dari child iframe terpercaya bila muncul "Please try again" + "Reference ID"
+  var trustedIframeOriginRe = /^https:\\/\\/(?:[a-z0-9-]+\\.)*(?:roblox\\.com|arkoselabs\\.com|funcaptcha\\.com|px-cloud\\.net|px-cdn\\.net|perimeterx\\.net)$/i;
   window.addEventListener('message', function(ev) {
-    if (ev && ev.data && ev.data.type === 'RAGE_TRY_AGAIN_ABORT') {
-      sendManualErrorAbort('', ev.data.reason || 'Modal verifikasi: Please try again');
-    }
+    if (!ev || !ev.data || ev.data.type !== 'RAGE_TRY_AGAIN_ABORT') return;
+    if (ev.origin && !trustedIframeOriginRe.test(ev.origin)) return;
+    sendManualErrorAbort('', ev.data.reason || 'Modal verifikasi: Please try again');
   });
 
-  // Pantau modal di halaman CreateAccount secara ringan (0-reflow, tiap 1.5s, butuh 2x berturut-turut)
+  // Pantau modal di halaman CreateAccount secara ringan (0-reflow, khusus container modal, tiap 1.5s, maks 200 tick)
   var modalTryAgainHits = 0;
+  var modalWatchTicks = 0;
   var modalTryAgainWatch = setInterval(function() {
-    if (modalAbortSignalSent || homeHalted || /\\/home/i.test(location.pathname)) {
+    modalWatchTicks++;
+    if (modalAbortSignalSent || homeHalted || /\\/home/i.test(location.pathname) || modalWatchTicks >= 200) {
       clearInterval(modalTryAgainWatch);
       return;
     }
-    var txt = collectModalErrorText(document.body);
+    var txt = collectModalErrorText(document.body, false);
     if (hasTryAgainModalErrorText(txt)) {
       modalTryAgainHits++;
       if (modalTryAgainHits >= 2) {
@@ -1301,7 +1437,7 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     var retryAtMs = 0;
     var watchTicks = 0;
     var errSignalSent = false;
-    var fatalErrRegex = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts\\.?\\s*please try again|something went wrong\\.?\\s*please try again/i;
+    var fatalErrRegex = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts\\.?\\s*please try again|something went wrong\\.?\\s*please try again|terjadi kesalahan tidak diketahui|ขออภัย!\\s*เกิดข้อผิดพลาด/i;
 
     var errWatch = setInterval(function() {
       watchTicks++;
@@ -1313,8 +1449,11 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
       var hasCaptcha = Boolean(document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]'));
       if (hasCaptcha) return;
 
-      var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document.body;
-      var txt = (panel2 && panel2.innerText) ? panel2.innerText : '';
+      // 0-reflow: baca textContent khusus panel Step 2 atau elemen alert (tidak menyentuh document.body.innerText)
+      var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]');
+      var alertEl = document.querySelector('[role="alert"], #signup-error-message, .text-error');
+      var txt = ((panel2 && typeof panel2.textContent === 'string' ? panel2.textContent : '') + '\\n' +
+        (alertEl && typeof alertEl.textContent === 'string' ? alertEl.textContent : ''));
       if (!fatalErrRegex.test(txt)) return;
 
       if (!retriedOnce) {
@@ -1351,12 +1490,12 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
   }
 
   function fetchAndFill() {
-    if (started || fetchAttempt >= 8) return;
+    if (started || fetchAttempt >= 12) return;
     fetchAttempt++;
     var activeWid = resolveWorkerId() || initialWorkerId;
     var q = activeWid
-      ? ('?workerId=' + encodeURIComponent(activeWid) + '&v=1.4.0')
-      : '?v=1.4.0';
+      ? ('?workerId=' + encodeURIComponent(activeWid) + '&v=1.5.8')
+      : '?v=1.5.8';
     GM_xmlhttpRequest({
       method: 'GET',
       url: '${cleanBase}/api/v1/registration/manual-autofill-json' + q,
@@ -1366,36 +1505,56 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
           var parsed = JSON.parse(resp.responseText || '{}');
           var t = parsed && parsed.data;
           if (!t || !t.username || !t.password) {
-            if (!started && fetchAttempt < 8) setTimeout(fetchAndFill, 900);
+            if (!started && fetchAttempt < 12) setTimeout(fetchAndFill, 900);
             return;
           }
-          if (activeWid && t.workerId && String(t.workerId) !== String(activeWid)) return;
-          if (window.sessionStorage.getItem('rage_af_done') === t.candidateId) return;
+          if (activeWid && t.workerId && String(t.workerId) !== String(activeWid)) {
+            if (!started && fetchAttempt < 12) setTimeout(fetchAndFill, 900);
+            return;
+          }
+          if (filledCandidateId && filledCandidateId === t.candidateId) return;
 
           var uEl = document.querySelector('#signup-username, input[name="signupUsername"]');
           if (!uEl) {
-            if (!started && fetchAttempt < 8) setTimeout(fetchAndFill, 600);
+            if (!started && fetchAttempt < 12) setTimeout(fetchAndFill, 600);
             return;
           }
           if (uEl.value.trim().length > 0) return;
 
           started = true;
+          filledCandidateId = t.candidateId || '';
           if (t.workerId) {
             try { window.sessionStorage.setItem('rage_worker_id', String(t.workerId)); } catch (_e) {}
           }
-          window.sessionStorage.setItem('rage_af_done', t.candidateId);
-          var p = fill(t);
+          var fillInput = {
+            birthMonth: t.birthMonth,
+            birthDay: t.birthDay,
+            birthYear: t.birthYear,
+            username: t.username,
+            gender: t.gender,
+            password: t.password,
+            pxAlreadyWaited: true,
+            onUsernameMutated: function(nextName) {
+              reportMutatedUsernameToServer(t.workerId, t.candidateId, nextName);
+            }
+          };
+          var p = fill(fillInput);
           if (p && typeof p.then === 'function') {
-            p.then(function() { startStep2ErrorWatcher(t.workerId); });
+            p.then(function(res) {
+              if (res && res.finalUsername && res.finalUsername !== t.username) {
+                reportMutatedUsernameToServer(t.workerId, t.candidateId, res.finalUsername);
+              }
+              startStep2ErrorWatcher(t.workerId);
+            });
           } else {
             startStep2ErrorWatcher(t.workerId);
           }
         } catch (_e) {
-          if (!started && fetchAttempt < 8) setTimeout(fetchAndFill, 900);
+          if (!started && fetchAttempt < 12) setTimeout(fetchAndFill, 900);
         }
       },
       onerror: function() {
-        if (!started && fetchAttempt < 8) setTimeout(fetchAndFill, 900);
+        if (!started && fetchAttempt < 12) setTimeout(fetchAndFill, 900);
       }
     });
   }
@@ -1423,8 +1582,9 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
         return;
       }
     }
-    if (tries >= 90) {
+    if (tries >= 200) {
       clearInterval(waitTimer);
+      sendManualErrorAbort('', 'Halaman CreateAccount gagal dimuat (>60d) — tutup browser & ganti proxy');
     }
   }, 300);
 })();
@@ -1473,6 +1633,7 @@ export function renderManualAutofillBridgeHtml(params: {
         window.opener.postMessage({
           type: 'RAGE_AUTOFILL',
           payload: {
+            workerId: t.workerId,
             birthMonth: t.birthMonth,
             birthDay: t.birthDay,
             birthYear: t.birthYear,
