@@ -78,8 +78,13 @@ export const DATA_SAVER_BLOCKED_EXACT = new Set<string>([
   'clients2.googleusercontent.com',
   'passwordsleakcheck-pa.googleapis.com',
   'chromewebstore.googleapis.com',
-  // Feed /home & fitur sosial Roblox yang tidak dipakai di halaman CreateAccount
-  // (JANGAN memblokir locale/ecsv2/ecs/metrics/lms/tracing/fts/sc0 karena 403 buatan pada CreateAccount memicu "Please try again")
+  // Roblox telemetry, metrics, locale dictionary & feed /home (tidak diperlukan untuk CreateAccount / CAPTCHA)
+  'metrics.roblox.com',
+  'ecsv2.roblox.com',
+  'ecs.roblox.com',
+  'locale.roblox.com',
+  'lms.roblox.com',
+  'tracing.roblox.com',
   'thumbnails.roblox.com',
   'games.roblox.com',
   'friends.roblox.com',
@@ -108,7 +113,12 @@ export const DATA_SAVER_BLOCKED_EXACT = new Set<string>([
   'gold.roblox.com',
   'silver.roblox.com',
   'sentry-relay.rbxinfra.com',
+  'fts.rbxcdn.com',
   'cs.ns1p.net',
+  'sc0.rbxcdn.com',
+  'sc0ak.rbxcdn.com',
+  'sc0aws.rbxcdn.com',
+  'sc0gcp.rbxcdn.com',
   'premiumfeatures.roblox.com',
   'client-telemetry.roblox.com',
   'telemetry.roblox.com',
@@ -658,7 +668,7 @@ export class LocalProxyBridge {
 
   private track(s: net.Socket): void {
     this.sockets.add(s);
-    s.setTimeout(150_000, () => {
+    s.setTimeout(90_000, () => {
       if (!s.destroyed) s.destroy();
     });
     s.on('close', () => this.sockets.delete(s));
@@ -884,7 +894,7 @@ export class LocalProxyBridge {
           upstream.destroy();
           resolve({ kind: 'HTTP_ERROR', retryable: true, is407: false, rawResponse: Buffer.alloc(0) });
         }
-      }, 20000);
+      }, 10000);
 
       const cleanupBeforePipe = () => {
         clearTimeout(timer);
