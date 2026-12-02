@@ -217,6 +217,13 @@ export interface WorkerSlotStatus {
   remainingSeconds?: number | null;
 }
 
+export interface BatchFailureBreakdown {
+  chinaRedirect: number;
+  timeout: number;
+  browserClosed: number;
+  otherError: number;
+}
+
 export interface BatchRunState {
   batchId: string | null;
   jobId: string | null;
@@ -228,6 +235,7 @@ export interface BatchRunState {
   completedCount: number;
   failedCount: number;
   replacedCount?: number;
+  failureBreakdown?: BatchFailureBreakdown;
   activeWorkerCount: number;
   workers: WorkerSlotStatus[];
   registeredLines: string[];

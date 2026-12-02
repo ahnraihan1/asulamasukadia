@@ -1240,7 +1240,15 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     / {batchState?.replacedCount ?? 0}
                   </span>
                 </div>
-                <div className="mt-1 text-[10px] font-mono text-zinc-500">Auto-rotate username</div>
+                <div className="mt-1 text-[10px] font-mono text-zinc-500">
+                  {batchState?.failureBreakdown && (batchState.failedCount ?? 0) > 0
+                    ? `CN:${batchState.failureBreakdown.chinaRedirect} · Close:${batchState.failureBreakdown.browserClosed} · TO:${batchState.failureBreakdown.timeout}${
+                        batchState.failureBreakdown.otherError > 0
+                          ? ` · Err:${batchState.failureBreakdown.otherError}`
+                          : ''
+                      }`
+                    : 'Auto-rotate username'}
+                </div>
               </div>
 
               <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/70 p-3">

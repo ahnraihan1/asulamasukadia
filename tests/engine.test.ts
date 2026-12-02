@@ -2359,6 +2359,24 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(us).toContain('https://www.roblox.cn/*');
       expect(us).toContain('manual-error-signal');
       expect(() => new Function(us)).not.toThrow();
+
+      // 3) Verify Flame Proxy sticky format (-package-premium-country-th-session-XXXX-time-10) rotates uniquely per account
+      const flameParsed = BrowserAssistService.parseProxyString(
+        'flmDemoUser-package-premium-country-th-session-abc123def0-time-10:demoSecret@proxy.flameproxies.com:8989'
+      )!;
+      const flame1 = BrowserAssistService.allocateUniqueStickyProxy(flameParsed, 1, 1);
+      const flame2 = BrowserAssistService.allocateUniqueStickyProxy(flameParsed, 2, 1);
+      expect(flame1.isDynamicSession).toBe(true);
+      expect(flame2.isDynamicSession).toBe(true);
+      expect(flame1.proxy.server).toBe('http://proxy.flameproxies.com:8989');
+      expect(flame1.proxy.password).toBe('demoSecret');
+      expect(flame1.proxy.username).toMatch(
+        /^flmDemoUser-package-premium-country-th-session-rg1a1[0-9a-f]{4}-time-10$/
+      );
+      expect(flame2.proxy.username).toMatch(
+        /^flmDemoUser-package-premium-country-th-session-rg1a2[0-9a-f]{4}-time-10$/
+      );
+      expect(flame1.proxy.username).not.toBe(flame2.proxy.username);
     });
   });
 });

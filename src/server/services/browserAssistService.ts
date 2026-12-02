@@ -193,6 +193,13 @@ export interface WorkerSlotStatus {
   remainingSeconds?: number | null;
 }
 
+export interface BatchFailureBreakdown {
+  chinaRedirect: number;
+  timeout: number;
+  browserClosed: number;
+  otherError: number;
+}
+
 export interface BatchRunState {
   batchId: string | null;
   jobId: string | null;
@@ -204,6 +211,7 @@ export interface BatchRunState {
   completedCount: number;
   failedCount: number;
   replacedCount?: number;
+  failureBreakdown?: BatchFailureBreakdown;
   activeWorkerCount: number;
   config: BatchRegistrationConfig | null;
   workers: WorkerSlotStatus[];
@@ -212,6 +220,16 @@ export interface BatchRunState {
   updatedAt: string | null;
   proxyTotalBytes?: number;
   proxyTotalBlockedRequests?: number;
+}
+
+function isProcessAlive(pid: number | null | undefined): boolean {
+  if (!pid || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
 }
 
 interface ParsedProxy {
@@ -1773,6 +1791,12 @@ export class BrowserAssistService {
       completedCount: 0,
       failedCount: 0,
       replacedCount: 0,
+      failureBreakdown: {
+        chinaRedirect: 0,
+        timeout: 0,
+        browserClosed: 0,
+        otherError: 0,
+      },
       activeWorkerCount: workerCount,
       config: {
         ...config,
@@ -1962,6 +1986,24 @@ export class BrowserAssistService {
           workerSlot.message = `Berhasil simpan ${result.robloxUsername}:password:cookie!`;
         } else {
           this.batchState.failedCount++;
+          const fb =
+            this.batchState.failureBreakdown ??
+            (this.batchState.failureBreakdown = {
+              chinaRedirect: 0,
+              timeout: 0,
+              browserClosed: 0,
+              otherError: 0,
+            });
+          const msgLower = (result.message || '').toLowerCase();
+          if (msgLower.includes('roblox.cn') || msgLower.includes('ip china')) {
+            fb.chinaRedirect++;
+          } else if (result.status === 'TIMEOUT') {
+            fb.timeout++;
+          } else if (result.status === 'CANCELED') {
+            fb.browserClosed++;
+          } else {
+            fb.otherError++;
+          }
           consecutiveFailures++;
           if (
             !this.stopRequested &&
@@ -2602,7 +2644,9 @@ export class BrowserAssistService {
       let cookie: string | null = null;
       let timedOut = false;
       let sawLock = false;
-      const lockGraceUntil = Date.now() + 4500;
+      let unlockedConsecutiveCount = 0;
+      const lockGraceMs = Math.min(35000, 8000 + totalWorkers * 550);
+      const lockGraceUntil = Date.now() + lockGraceMs;
       const canDetectWindowClose =
         useSyncWorkerProfile ||
         launchedHandle.usedIsolatedInstance ||
@@ -2675,15 +2719,22 @@ export class BrowserAssistService {
           const lockedNow = isFirefoxProfileLocked(profileDirToUse);
           if (lockedNow) {
             sawLock = true;
+            unlockedConsecutiveCount = 0;
+          } else if (isProcessAlive(launchedHandle.pid)) {
+            // Proses Firefox yang di-spawn masih hidup (masih startup / inisialisasi parent.lock pada beban 30+ worker)
+            unlockedConsecutiveCount = 0;
           } else if (sawLock || Date.now() > lockGraceUntil) {
-            await new Promise((r) => setTimeout(r, 350));
-            const lastChance = readRoblosecurityFromProfile(profileDirToUse);
-            if (lastChance && lastChance !== baselineCookie) {
-              cookie = lastChance;
-              this.activeAutofillTargets.delete(workerId);
+            unlockedConsecutiveCount++;
+            if (unlockedConsecutiveCount >= 2) {
+              await new Promise((r) => setTimeout(r, 350));
+              const lastChance = readRoblosecurityFromProfile(profileDirToUse);
+              if (lastChance && lastChance !== baselineCookie) {
+                cookie = lastChance;
+                this.activeAutofillTargets.delete(workerId);
+                break;
+              }
               break;
             }
-            break;
           }
         }
       }
