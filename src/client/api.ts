@@ -314,6 +314,24 @@ export interface AccountHistorySummary {
   deletedCount: number;
 }
 
+export interface VaultHubSyncStatus {
+  enabled: boolean;
+  hubUrl: string;
+  hasHubSecret: boolean;
+  receiveSecret: string | null;
+  vpsLabel: string;
+  deleteLocalAfterPush: boolean;
+  pendingPushCount: number;
+  pushedSyncedCount: number;
+  totalPushedCount: number;
+  lastPushAt: string | null;
+  lastPushCount: number;
+  lastPushError: string | null;
+  totalReceivedCount: number;
+  lastReceivedAt: string | null;
+  activeVaultCount: number;
+}
+
 class ApiClient {
   private csrfToken: string | null = null;
 

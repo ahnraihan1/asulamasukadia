@@ -14,8 +14,11 @@ import {
   Tag,
   CalendarClock,
   PackageMinus,
+  Globe,
+  Send,
+  RefreshCw,
 } from 'lucide-react';
-import { AccountItem, PaginatedMeta, UserInfo } from '../api.js';
+import { AccountItem, PaginatedMeta, UserInfo, VaultHubSyncStatus } from '../api.js';
 import { getStatusBadgeClasses } from './types.js';
 
 function formatAccountCreatedAt(iso: string | null | undefined): {
@@ -91,6 +94,19 @@ interface AccountsViewProps {
   onDeleteAllAccounts: () => void;
   onTakeAndDeleteAccounts: (quantity: number, order: 'oldest' | 'newest') => void;
   takingAccounts?: boolean;
+  vaultHubStatus?: VaultHubSyncStatus | null;
+  vaultHubBusy?: boolean;
+  onSaveVaultHubConfig?: (cfg: {
+    enabled: boolean;
+    hubUrl: string;
+    hubSecret?: string;
+    vpsLabel: string;
+    deleteLocalAfterPush: boolean;
+  }) => void;
+  onTestVaultHub?: (cfg: { hubUrl: string; hubSecret?: string }) => void;
+  onPushVaultHubNow?: () => void;
+  onRegenerateVaultHubSecret?: () => void;
+  onCopyToast?: (msg: string) => void;
 }
 
 /**
@@ -130,6 +146,13 @@ export function AccountsView({
   onDeleteAllAccounts,
   onTakeAndDeleteAccounts,
   takingAccounts = false,
+  vaultHubStatus = null,
+  vaultHubBusy = false,
+  onSaveVaultHubConfig,
+  onTestVaultHub,
+  onPushVaultHubNow,
+  onRegenerateVaultHubSecret,
+  onCopyToast,
 }: AccountsViewProps) {
   const shiftPressedRef = useRef(false);
   const [bulkCategory, setBulkCategory] = useState('STANDARD');
@@ -138,6 +161,20 @@ export function AccountsView({
   const [takeQuantity, setTakeQuantity] = useState<number>(100);
   const [takeOrder, setTakeOrder] = useState<'oldest' | 'newest'>('oldest');
   const [confirmingTake, setConfirmingTake] = useState(false);
+  const [hubPanelOpen, setHubPanelOpen] = useState(false);
+  const [hubEnabledDraft, setHubEnabledDraft] = useState(false);
+  const [hubUrlDraft, setHubUrlDraft] = useState('');
+  const [hubSecretDraft, setHubSecretDraft] = useState('');
+  const [hubLabelDraft, setHubLabelDraft] = useState('VPS-2');
+  const [hubDeleteLocalDraft, setHubDeleteLocalDraft] = useState(true);
+
+  useEffect(() => {
+    if (!vaultHubStatus) return;
+    setHubEnabledDraft(vaultHubStatus.enabled);
+    setHubUrlDraft(vaultHubStatus.hubUrl || '');
+    setHubLabelDraft(vaultHubStatus.vpsLabel || 'VPS-2');
+    setHubDeleteLocalDraft(vaultHubStatus.deleteLocalAfterPush ?? true);
+  }, [vaultHubStatus]);
 
   const selectedSet = new Set(selectedAccountIds);
   const allPageSelected = accounts.length > 0 && accounts.every((a) => selectedSet.has(a.id));
@@ -329,6 +366,232 @@ export function AccountsView({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* MULTI-VPS VAULT HUB SYNC (AUTO-PUSH VPS #2 -> VPS #1 PUSAT) */}
+      {(user.role === 'ADMIN' || user.role === 'OPERATOR') && vaultHubStatus && (
+        <div className="border-b border-zinc-800/80 bg-zinc-950/70 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setHubPanelOpen((o) => !o)}
+              className="inline-flex items-center gap-2 font-mono text-xs font-bold text-cyan-300 hover:text-cyan-200 cursor-pointer"
+            >
+              <Globe className="h-3.5 w-3.5 shrink-0" />
+              <span>Multi-VPS Vault Sync (Gabung Hasil 2+ VPS ke 1 RAGE Pusat)</span>
+            </button>
+
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+              {vaultHubStatus.enabled ? (
+                <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-emerald-300 font-bold">
+                  AUTO-PUSH ON ({vaultHubStatus.vpsLabel} → Hub · Antrean: {vaultHubStatus.pendingPushCount})
+                </span>
+              ) : vaultHubStatus.totalReceivedCount > 0 ? (
+                <span className="rounded-full border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-0.5 text-cyan-200 font-bold">
+                  HUB PUSAT (+{vaultHubStatus.totalReceivedCount} akun diterima)
+                </span>
+              ) : (
+                <span className="text-zinc-400">
+                  Klik untuk hubungkan VPS #2 ke VPS #1 Pusat
+                </span>
+              )}
+              {vaultHubStatus.enabled && onPushVaultHubNow && (
+                <button
+                  type="button"
+                  disabled={vaultHubBusy}
+                  onClick={onPushVaultHubNow}
+                  className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50 cursor-pointer"
+                >
+                  <Send className="h-3 w-3" />
+                  <span>PUSH SEKARANG ({vaultHubStatus.pendingPushCount})</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {vaultHubStatus.lastPushError && (
+            <div className="mt-2 rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-1.5 text-[11px] text-rose-200">
+              <strong>Error Push Hub:</strong> {vaultHubStatus.lastPushError}
+            </div>
+          )}
+
+          {hubPanelOpen && (
+            <div className="mt-3 grid grid-cols-1 lg:grid-cols-2 gap-3 pb-1">
+              {/* Kiri: Info jika VPS ini menjadi Pusat Penerima (VPS #1) */}
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 space-y-2">
+                <div className="font-mono text-[11px] font-bold text-cyan-300">
+                  A. Jika VPS ini = RAGE PUSAT (VPS #1 Penerima)
+                </div>
+                <p className="text-[11px] text-zinc-400 leading-relaxed">
+                  Tempel <strong>URL</strong> &amp; <strong>Secret Key</strong> di bawah ini ke panel kanan di <strong>VPS #2</strong> agar semua hasil VPS #2 otomatis masuk ke Accounts Vault VPS ini:
+                </p>
+                <div className="space-y-1.5 font-mono text-[11px]">
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5">
+                    <span className="truncate text-zinc-200">
+                      URL: {typeof window !== 'undefined' ? window.location.origin : 'http://IP_VPS1:4000'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+                        void navigator.clipboard.writeText(origin);
+                        onCopyToast?.('URL RAGE Pusat disalin!');
+                      }}
+                      className="shrink-0 rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-700 cursor-pointer"
+                    >
+                      COPY
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5">
+                    <span className="truncate text-emerald-300">
+                      Secret: {vaultHubStatus.receiveSecret || '••••••••'}
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {vaultHubStatus.receiveSecret && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(vaultHubStatus.receiveSecret!);
+                            onCopyToast?.('Hub Secret Key disalin!');
+                          }}
+                          className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-zinc-700 cursor-pointer"
+                        >
+                          COPY
+                        </button>
+                      )}
+                      {user.role === 'ADMIN' && onRegenerateVaultHubSecret && (
+                        <button
+                          type="button"
+                          disabled={vaultHubBusy}
+                          onClick={onRegenerateVaultHubSecret}
+                          title="Buat Secret Key baru"
+                          className="rounded border border-zinc-700 bg-zinc-800 p-1 text-zinc-300 hover:bg-zinc-700 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-[10px] font-mono text-zinc-500">
+                  Total akun diterima dari VPS lain: {vaultHubStatus.totalReceivedCount}
+                  {vaultHubStatus.lastReceivedAt
+                    ? ` · Terakhir: ${new Date(vaultHubStatus.lastReceivedAt).toLocaleString('id-ID')}`
+                    : ''}
+                </div>
+              </div>
+
+              {/* Kanan: Pengaturan jika VPS ini = Worker Pengirim (VPS #2, #3...) */}
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] font-bold text-emerald-300">
+                    B. Jika VPS ini = VPS #2 / WORKER (Auto-Push ke Pusat)
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold text-emerald-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={hubEnabledDraft}
+                      onChange={(e) => setHubEnabledDraft(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    <span>AUTO-PUSH ON</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={hubUrlDraft}
+                    onChange={(e) => setHubUrlDraft(e.target.value)}
+                    placeholder="https://ragedimsong.online atau http://IP_VPS1:4000"
+                    className="sm:col-span-2 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-zinc-100"
+                  />
+                  <input
+                    type="text"
+                    value={hubLabelDraft}
+                    onChange={(e) => setHubLabelDraft(e.target.value)}
+                    placeholder="Label (mis. VPS-2)"
+                    className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-zinc-100"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="password"
+                    value={hubSecretDraft}
+                    onChange={(e) => setHubSecretDraft(e.target.value)}
+                    placeholder={
+                      vaultHubStatus.hasHubSecret
+                        ? 'Secret Key tersimpan (kosongkan jika tidak ganti)'
+                        : 'Tempel Secret Key rvh_... dari VPS #1'
+                    }
+                    className="flex-1 min-w-[200px] rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-[11px] text-zinc-100"
+                  />
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={hubDeleteLocalDraft}
+                      onChange={(e) => setHubDeleteLocalDraft(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    <span>Pindahkan (hapus di VPS ini setelah terkirim)</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <span className="font-mono text-[10px] text-zinc-500">
+                    Terkirim: {vaultHubStatus.totalPushedCount} · Antrean: {vaultHubStatus.pendingPushCount}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onTestVaultHub && (
+                      <button
+                        type="button"
+                        disabled={vaultHubBusy}
+                        onClick={() =>
+                          onTestVaultHub({
+                            hubUrl: hubUrlDraft,
+                            hubSecret: hubSecretDraft || undefined,
+                          })
+                        }
+                        className="rounded-lg border border-zinc-700 bg-zinc-800 px-2.5 py-1 font-mono text-[11px] text-zinc-200 hover:bg-zinc-700 cursor-pointer disabled:opacity-50"
+                      >
+                        TES KONEKSI
+                      </button>
+                    )}
+                    {onPushVaultHubNow && (
+                      <button
+                        type="button"
+                        disabled={vaultHubBusy || !vaultHubStatus.hubUrl}
+                        onClick={onPushVaultHubNow}
+                        className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 font-mono text-[11px] font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer disabled:opacity-50"
+                      >
+                        PUSH ({vaultHubStatus.pendingPushCount})
+                      </button>
+                    )}
+                    {user.role === 'ADMIN' && onSaveVaultHubConfig && (
+                      <button
+                        type="button"
+                        disabled={vaultHubBusy}
+                        onClick={() =>
+                          onSaveVaultHubConfig({
+                            enabled: hubEnabledDraft,
+                            hubUrl: hubUrlDraft,
+                            hubSecret: hubSecretDraft || undefined,
+                            vpsLabel: hubLabelDraft,
+                            deleteLocalAfterPush: hubDeleteLocalDraft,
+                          })
+                        }
+                        className="rounded-lg bg-emerald-500 px-3 py-1 font-mono text-[11px] font-bold text-zinc-950 hover:bg-emerald-400 cursor-pointer disabled:opacity-50"
+                      >
+                        SIMPAN
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

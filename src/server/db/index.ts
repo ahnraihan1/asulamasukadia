@@ -43,6 +43,8 @@ export interface AccountRecord {
   notes: string | null;
   tags_json: string;
   created_by_id: string | null;
+  vault_hub_synced?: number;
+  vault_hub_synced_at?: string | null;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
@@ -222,6 +224,8 @@ class DatabaseManager {
         notes TEXT,
         tags_json TEXT NOT NULL DEFAULT '[]',
         created_by_id TEXT,
+        vault_hub_synced INTEGER NOT NULL DEFAULT 0,
+        vault_hub_synced_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         deleted_at TEXT,
@@ -245,6 +249,8 @@ class DatabaseManager {
         completed_at TEXT,
         canceled_at TEXT,
         created_by_id TEXT,
+        vault_hub_synced INTEGER NOT NULL DEFAULT 0,
+        vault_hub_synced_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         FOREIGN KEY (created_by_id) REFERENCES users(id) ON DELETE SET NULL
@@ -372,6 +378,19 @@ class DatabaseManager {
       CREATE INDEX IF NOT EXISTS idx_logs_action_entity ON activity_logs(action, entity_type);
       CREATE INDEX IF NOT EXISTS idx_logs_created ON activity_logs(created_at);
     `);
+
+    const accCols = this.db
+      .prepare('PRAGMA table_info(accounts)')
+      .all() as Array<{ name: string }>;
+    if (!accCols.some((c) => c.name === 'vault_hub_synced')) {
+      this.db.exec('ALTER TABLE accounts ADD COLUMN vault_hub_synced INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!accCols.some((c) => c.name === 'vault_hub_synced_at')) {
+      this.db.exec('ALTER TABLE accounts ADD COLUMN vault_hub_synced_at TEXT');
+    }
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_accounts_hub_sync ON accounts(vault_hub_synced, deleted_at)'
+    );
 
     const credCols = this.db
       .prepare('PRAGMA table_info(credential_metadata)')

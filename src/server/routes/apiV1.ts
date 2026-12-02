@@ -17,6 +17,7 @@ import { BrowserAssistService } from '../services/browserAssistService.js';
 import { DiscordStockService } from '../services/discordStockService.js';
 import { AccountHistoryService } from '../services/accountHistoryService.js';
 import { BulkToolsService } from '../services/bulkToolsService.js';
+import { VaultHubSyncService } from '../services/vaultHubSyncService.js';
 import {
   buildManualBookmarkletHref,
   buildManualUserscriptSource,
@@ -1958,6 +1959,153 @@ apiV1Router.post(
       lines: parsed.lines,
       scope: parsed.scope,
       performedById: req.user?.id ?? null,
+    });
+    res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
+// ============================================================================
+// MULTI-VPS VAULT HUB SYNC (VAULT-TO-VAULT AUTO-PUSH) (/api/v1/vault-hub)
+// ============================================================================
+const vaultHubConfigSchema = z.object({
+  enabled: z.boolean().optional(),
+  hubUrl: z.string().max(500).optional(),
+  hubSecret: z.string().max(300).optional(),
+  clearHubSecret: z.boolean().optional(),
+  vpsLabel: z.string().max(48).optional(),
+  deleteLocalAfterPush: z.boolean().optional(),
+});
+
+const vaultHubTestSchema = z.object({
+  hubUrl: z.string().max(500).optional(),
+  hubSecret: z.string().max(300).optional(),
+});
+
+const vaultHubReceivePushSchema = z.object({
+  sourceLabel: z.string().max(64).optional(),
+  accounts: z
+    .array(
+      z.object({
+        robloxUsername: z.string().min(1).max(64),
+        robloxUserId: z.string().max(32).nullable().optional(),
+        password: z.string().max(500).nullable().optional(),
+        cookie: z.string().max(4096).nullable().optional(),
+        category: z.string().max(64).optional(),
+        verificationStatus: z
+          .enum(['UNVERIFIED', 'VERIFICATION_REQUIRED', 'VERIFIED'])
+          .optional(),
+        notes: z.string().max(1000).nullable().optional(),
+        tags: z.array(z.string().max(64)).max(20).optional(),
+        createdAt: z.string().max(64).nullable().optional(),
+      })
+    )
+    .min(1)
+    .max(500),
+});
+
+apiV1Router.get(
+  '/vault-hub/status',
+  requireAuth,
+  asyncHandler((req, res) => {
+    const includeSecret = req.user?.role === 'ADMIN' || req.user?.role === 'OPERATOR';
+    res.json({
+      success: true,
+      data: VaultHubSyncService.getStatus(includeSecret),
+    });
+  })
+);
+
+apiV1Router.post(
+  '/vault-hub/config',
+  requireAuth,
+  requireRole('ADMIN'),
+  asyncHandler((req, res) => {
+    const parsed = vaultHubConfigSchema.parse(req.body ?? {});
+    const status = VaultHubSyncService.updateConfig({
+      ...parsed,
+      performedById: req.user?.id ?? null,
+    });
+    res.json({
+      success: true,
+      data: status,
+    });
+  })
+);
+
+apiV1Router.post(
+  '/vault-hub/regenerate-secret',
+  requireAuth,
+  requireRole('ADMIN'),
+  asyncHandler((req, res) => {
+    const status = VaultHubSyncService.regenerateReceiveSecret(req.user?.id ?? null);
+    res.json({
+      success: true,
+      data: status,
+    });
+  })
+);
+
+apiV1Router.post(
+  '/vault-hub/test',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler(async (req, res) => {
+    const parsed = vaultHubTestSchema.parse(req.body ?? {});
+    const result = await VaultHubSyncService.testRemoteHubConnection(parsed);
+    res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
+apiV1Router.post(
+  '/vault-hub/push-now',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler(async (_req, res) => {
+    const pushRes = await VaultHubSyncService.pushPendingToHub(true);
+    res.json({
+      success: true,
+      data: {
+        ...pushRes,
+        status: VaultHubSyncService.getStatus(true),
+      },
+    });
+  })
+);
+
+apiV1Router.get(
+  '/vault-hub/receive/ping',
+  asyncHandler((req, res) => {
+    if (!VaultHubSyncService.isAuthorizedBearer(req.headers.authorization)) {
+      throw new ApiError(401, 'UNAUTHORIZED_VAULT_HUB', 'Sync Secret Key tidak valid');
+    }
+    const status = VaultHubSyncService.getStatus(false);
+    res.json({
+      success: true,
+      data: {
+        ok: true,
+        vpsLabel: status.vpsLabel,
+        activeVaultCount: status.activeVaultCount,
+      },
+    });
+  })
+);
+
+apiV1Router.post(
+  '/vault-hub/receive/push',
+  asyncHandler((req, res) => {
+    if (!VaultHubSyncService.isAuthorizedBearer(req.headers.authorization)) {
+      throw new ApiError(401, 'UNAUTHORIZED_VAULT_HUB', 'Sync Secret Key tidak valid');
+    }
+    const parsed = vaultHubReceivePushSchema.parse(req.body ?? {});
+    const result = VaultHubSyncService.receiveAccountsFromRemoteVps({
+      sourceLabel: parsed.sourceLabel,
+      accounts: parsed.accounts,
     });
     res.json({
       success: true,

@@ -16,6 +16,8 @@ import {
   extractBulkDeleteUsername,
   parseBulkAccountLine,
 } from '../src/server/services/bulkToolsService.js';
+import { VaultHubSyncService } from '../src/server/services/vaultHubSyncService.js';
+import http from 'node:http';
 import {
   applyWindowRectAccountJitter,
   buildFirefoxDataSaverPrefs,
@@ -1507,8 +1509,8 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         value = '';
         attrs: Record<string, string> = {};
         listeners: Record<string, Array<() => void>> = {};
-        _valueTracker = { setValue: () => {} };
-        focus() {}
+        _valueTracker = { setValue: () => { } };
+        focus() { }
         getAttribute(k: string) {
           return this.attrs[k] ?? null;
         }
@@ -1565,8 +1567,8 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         const contBtn: any = {
           disabled: true,
           textContent: 'Continue',
-          focus() {},
-          scrollIntoView() {},
+          focus() { },
+          scrollIntoView() { },
           form: null,
           click() {
             contClickCount++;
@@ -1577,8 +1579,8 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         const addPassBtn: any = {
           disabled: true,
           textContent: 'Add password',
-          focus() {},
-          scrollIntoView() {},
+          focus() { },
+          scrollIntoView() { },
           form: null,
           click() {
             submitClickCount++;
@@ -1588,8 +1590,8 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         const v1SignupBtn: any = {
           disabled: true,
           textContent: 'Sign Up',
-          focus() {},
-          scrollIntoView() {},
+          focus() { },
+          scrollIntoView() { },
           form: null,
           click() {
             submitClickCount++;
@@ -2199,27 +2201,27 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         const prevBotDbEnv = process.env.DISCORD_BOT_DB_PATH;
         process.env.DISCORD_BOT_DB_PATH = tmpBotDbPath;
         try {
-        const dep = await DiscordStockService.depositAccountsToDiscordStock({
-          mode: 'AUTO_20M',
-          customBotDbPath: tmpBotDbPath,
-        });
-        expect(dep.movedCount).toBe(2);
-        expect(dep.botAddedCount).toBe(2);
-        expect(dep.botDbFound).toBe(true);
-        expect(dep.status.availableInVault).toBe(0);
-        expect(dep.status.totalInDiscordStock).toBe(2);
-        expect(dep.status.syncedToBotCount).toBe(2);
-        expect(dep.status.pendingBotSyncCount).toBe(0);
+          const dep = await DiscordStockService.depositAccountsToDiscordStock({
+            mode: 'AUTO_20M',
+            customBotDbPath: tmpBotDbPath,
+          });
+          expect(dep.movedCount).toBe(2);
+          expect(dep.botAddedCount).toBe(2);
+          expect(dep.botDbFound).toBe(true);
+          expect(dep.status.availableInVault).toBe(0);
+          expect(dep.status.totalInDiscordStock).toBe(2);
+          expect(dep.status.syncedToBotCount).toBe(2);
+          expect(dep.status.pendingBotSyncCount).toBe(0);
 
-        // 5. Verify main accounts table is now empty & discord_account_stock has formatted credentials
-        expect(AccountService.listAccounts({ page: 1, limit: 10 }).total).toBe(0);
-        const stockList = DiscordStockService.listDiscordStock({ page: 1, limit: 10 });
-        expect(stockList.total).toBe(2);
-        expect(stockList.items.every((i) => i.discordBotSynced && i.sourceMode === 'AUTO_20M')).toBe(true);
+          // 5. Verify main accounts table is now empty & discord_account_stock has formatted credentials
+          expect(AccountService.listAccounts({ page: 1, limit: 10 }).total).toBe(0);
+          const stockList = DiscordStockService.listDiscordStock({ page: 1, limit: 10 });
+          expect(stockList.total).toBe(2);
+          expect(stockList.items.every((i) => i.discordBotSynced && i.sourceMode === 'AUTO_20M')).toBe(true);
 
-        const exported = DiscordStockService.exportDiscordStockFormatted();
-        expect(exported.count).toBe(2);
-        expect(exported.text).toContain('discStockUser1:PassWord!123456:_|WARNING:-DO-NOT-SHARE-THIS|--cookie1');
+          const exported = DiscordStockService.exportDiscordStockFormatted();
+          expect(exported.count).toBe(2);
+          expect(exported.text).toContain('discStockUser1:PassWord!123456:_|WARNING:-DO-NOT-SHARE-THIS|--cookie1');
         } finally {
           if (prevBotDbEnv === undefined) delete process.env.DISCORD_BOT_DB_PATH;
           else process.env.DISCORD_BOT_DB_PATH = prevBotDbEnv;
@@ -3295,7 +3297,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         set value(v: string) {
           this._val = String(v);
         }
-        focus() {}
+        focus() { }
         closest() {
           return null;
         }
@@ -3350,7 +3352,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
           textContent: 'หญิง',
           disabled: false,
           getAttribute: () => null,
-          click() {},
+          click() { },
         };
 
         const panel2Classes = new Set<string>(['invisible']);
@@ -3375,8 +3377,8 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         const contBtn: any = {
           disabled: true,
           textContent: 'ดำเนินการต่อ',
-          focus() {},
-          scrollIntoView() {},
+          focus() { },
+          scrollIntoView() { },
           form: null,
           getAttribute: () => null,
           dispatchEvent(ev: any) {
@@ -3392,8 +3394,8 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         const addPassBtn: any = {
           disabled: true,
           textContent: 'เพิ่มรหัสผ่าน',
-          focus() {},
-          scrollIntoView() {},
+          focus() { },
+          scrollIntoView() { },
           form: null,
           getAttribute: () => null,
           dispatchEvent(ev: any) {
@@ -3720,6 +3722,210 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         fs.rmSync(tmpProf, { recursive: true, force: true });
         fs.rmSync(tmpBotDir, { recursive: true, force: true });
         fs.rmSync(tmpLegacyDbDir, { recursive: true, force: true });
+      }
+    });
+
+    it('pushes registered accounts from Worker VPS to Central Hub VPS Vault via Bearer API with idempotent deduplication', async () => {
+      const app = createApp();
+      const agent = request.agent(app);
+      const loginRes = await agent
+        .post('/api/v1/auth/login')
+        .send({ username: 'admin', password: 'Admin@RobloxEngine2026!' });
+      expect(loginRes.status).toBe(200);
+      const csrfToken = loginRes.body.data.csrfToken;
+
+      const statusRes = await agent.get('/api/v1/vault-hub/status');
+      expect(statusRes.status).toBe(200);
+      const initialSecret = statusRes.body.data.receiveSecret as string;
+      expect(initialSecret).toMatch(/^rvh_[0-9a-f]{48}$/);
+
+      // Unauthorized external push/ping rejected with 401
+      const badPing = await request(app)
+        .get('/api/v1/vault-hub/receive/ping')
+        .set('Authorization', 'Bearer wrong-secret');
+      expect(badPing.status).toBe(401);
+
+      const badPush = await request(app)
+        .post('/api/v1/vault-hub/receive/push')
+        .send({ sourceLabel: 'VPS-2', accounts: [{ robloxUsername: 'TestRemote1' }] });
+      expect(badPush.status).toBe(401);
+
+      // Regenerate secret invalidates previous secret
+      const regenRes = await agent
+        .post('/api/v1/vault-hub/regenerate-secret')
+        .set('x-csrf-token', csrfToken)
+        .send({});
+      expect(regenRes.status).toBe(200);
+      const hubSecret = regenRes.body.data.receiveSecret as string;
+      expect(hubSecret).not.toBe(initialSecret);
+
+      const oldSecretPing = await request(app)
+        .get('/api/v1/vault-hub/receive/ping')
+        .set('Authorization', `Bearer ${initialSecret}`);
+      expect(oldSecretPing.status).toBe(401);
+
+      // Stand up mock Hub endpoint on local HTTP server forwarding to an isolated Hub DB check
+      const receivedBatches: Array<{ sourceLabel: string; accounts: any[] }> = [];
+      const hubMockServer = http.createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          if (req.headers.authorization !== `Bearer ${hubSecret}`) {
+            res.writeHead(401, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ success: false, error: { message: 'Unauthorized' } }));
+            return;
+          }
+          if (req.method === 'GET' && req.url === '/api/v1/vault-hub/receive/ping') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                success: true,
+                data: { ok: true, vpsLabel: 'VPS-HUB-1', activeVaultCount: 42 },
+              })
+            );
+            return;
+          }
+          if (req.method === 'POST' && req.url === '/api/v1/vault-hub/receive/push') {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            receivedBatches.push(parsed);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                success: true,
+                data: {
+                  addedCount: parsed.accounts.length,
+                  duplicateCount: 0,
+                  invalidCount: 0,
+                  activeVaultCount: 42 + parsed.accounts.length,
+                },
+              })
+            );
+            return;
+          }
+          res.writeHead(404);
+          res.end();
+        });
+      });
+      await new Promise<void>((resolve) => hubMockServer.listen(0, '127.0.0.1', resolve));
+      const hubPort = (hubMockServer.address() as net.AddressInfo).port;
+      const hubUrl = `http://127.0.0.1:${hubPort}`;
+
+      try {
+        // Seed 2 registered accounts on Worker VPS
+        const gen = GeneratorService.generateBatch({
+          quantity: 2,
+          prefix: 'VpsTwoAcc',
+          length: 14,
+          passwordLength: 14,
+        });
+        RegistrationService.confirmRegistration(gen.candidates[0].id, {
+          robloxUserId: '991122001',
+          robloxUsername: gen.candidates[0].candidateUsername,
+          cookie: '_|WARNING:-DO-NOT-SHARE-THIS.--vps2-cookie-alpha-11111111',
+        });
+        RegistrationService.confirmRegistration(gen.candidates[1].id, {
+          robloxUserId: '991122002',
+          robloxUsername: gen.candidates[1].candidateUsername,
+          cookie: '_|WARNING:-DO-NOT-SHARE-THIS.--vps2-cookie-beta-22222222',
+        });
+
+        // Test connection to Hub
+        const pingTest = await agent
+          .post('/api/v1/vault-hub/test')
+          .set('x-csrf-token', csrfToken)
+          .send({ hubUrl, hubSecret });
+        expect(pingTest.status).toBe(200);
+        expect(pingTest.body.data.ok).toBe(true);
+        expect(pingTest.body.data.hubVpsLabel).toBe('VPS-HUB-1');
+        expect(pingTest.body.data.hubVaultTotal).toBe(42);
+
+        // Save config (enabled=true, deleteLocalAfterPush=true) -> auto-pushes pending accounts
+        const cfgRes = await agent
+          .post('/api/v1/vault-hub/config')
+          .set('x-csrf-token', csrfToken)
+          .send({
+            enabled: true,
+            hubUrl,
+            hubSecret,
+            vpsLabel: 'VPS-2',
+            deleteLocalAfterPush: true,
+          });
+        expect(cfgRes.status).toBe(200);
+
+        const pushRes = await agent
+          .post('/api/v1/vault-hub/push-now')
+          .set('x-csrf-token', csrfToken)
+          .send({});
+        expect(pushRes.status).toBe(200);
+        expect(pushRes.body.data.error).toBeNull();
+        expect(receivedBatches.length).toBe(1);
+        expect(receivedBatches[0].sourceLabel).toBe('VPS-2');
+        expect(receivedBatches[0].accounts).toHaveLength(2);
+        expect(receivedBatches[0].accounts[0].cookie).toContain('--vps2-cookie-alpha');
+
+        // Local Worker Vault is drained cleanly after verified Hub receipt
+        expect(AccountService.listAccounts({ page: 1, limit: 10 }).total).toBe(0);
+
+        // Now verify real Hub receiver endpoint ingests & deduplicates cleanly
+        const recvRes1 = await request(app)
+          .post('/api/v1/vault-hub/receive/push')
+          .set('Authorization', `Bearer ${hubSecret}`)
+          .send({
+            sourceLabel: 'VPS-2',
+            accounts: [
+              {
+                robloxUsername: 'HubRecvOne1',
+                robloxUserId: '777000111',
+                password: 'HubPassword!1',
+                cookie: '_|WARNING:-DO-NOT-SHARE-THIS.--hub-recv-cookie-11111111',
+                category: 'VIP',
+              },
+              {
+                robloxUsername: 'HubRecvTwo2',
+                robloxUserId: '777000222',
+                password: 'HubPassword!2',
+                cookie: '_|WARNING:-DO-NOT-SHARE-THIS.--hub-recv-cookie-22222222',
+              },
+            ],
+          });
+        expect(recvRes1.status).toBe(200);
+        expect(recvRes1.body.data.addedCount).toBe(2);
+        expect(recvRes1.body.data.duplicateCount).toBe(0);
+
+        // Re-sending same accounts or different username with duplicate cookie is safely deduplicated
+        const recvRes2 = await request(app)
+          .post('/api/v1/vault-hub/receive/push')
+          .set('Authorization', `Bearer ${hubSecret}`)
+          .send({
+            sourceLabel: 'VPS-2',
+            accounts: [
+              {
+                robloxUsername: 'HubRecvOne1',
+                password: 'HubPassword!1',
+                cookie: '_|WARNING:-DO-NOT-SHARE-THIS.--hub-recv-cookie-11111111',
+              },
+              {
+                robloxUsername: 'DiffUserDupCookie',
+                password: 'HubPassword!3',
+                cookie: '_|WARNING:-DO-NOT-SHARE-THIS.--hub-recv-cookie-22222222',
+              },
+            ],
+          });
+        expect(recvRes2.status).toBe(200);
+        expect(recvRes2.body.data.addedCount).toBe(0);
+        expect(recvRes2.body.data.duplicateCount).toBe(2);
+
+        const exportedHub = AccountService.exportFormattedCredentials();
+        expect(exportedHub.count).toBe(2);
+        expect(exportedHub.text).toContain(
+          'HubRecvOne1:HubPassword!1:_|WARNING:-DO-NOT-SHARE-THIS.--hub-recv-cookie-11111111'
+        );
+        expect(exportedHub.text).toContain(
+          'HubRecvTwo2:HubPassword!2:_|WARNING:-DO-NOT-SHARE-THIS.--hub-recv-cookie-22222222'
+        );
+      } finally {
+        VaultHubSyncService.stopScheduler();
+        hubMockServer.close();
       }
     });
   });

@@ -20,6 +20,7 @@ import {
   DiscordStockItem,
   AccountHistoryItem,
   AccountHistorySummary,
+  VaultHubSyncStatus,
 } from './api.js';
 import {
   ActiveTab,
@@ -166,6 +167,8 @@ export function App() {
   const [assistedSession, setAssistedSession] = useState<AssistedSessionStatus | null>(null);
   const [exportModalText, setExportModalText] = useState<string | null>(null);
   const [takingAccounts, setTakingAccounts] = useState(false);
+  const [vaultHubStatus, setVaultHubStatus] = useState<VaultHubSyncStatus | null>(null);
+  const [vaultHubBusy, setVaultHubBusy] = useState(false);
 
   // Accounts state
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
@@ -529,6 +532,126 @@ export function App() {
       setDiscordStockBusy(false);
     }
   }, [loadAccounts, loadDiscordStockList, showToast]);
+
+  const loadVaultHubStatus = useCallback(async () => {
+    if (!user) return;
+    try {
+      const res = await api.request<VaultHubSyncStatus>('/vault-hub/status');
+      setVaultHubStatus(res.data);
+    } catch {
+      // ignore initial status fetch error
+    }
+  }, [user]);
+
+  const handleSaveVaultHubConfig = useCallback(
+    async (cfg: {
+      enabled: boolean;
+      hubUrl: string;
+      hubSecret?: string;
+      vpsLabel: string;
+      deleteLocalAfterPush: boolean;
+    }) => {
+      setVaultHubBusy(true);
+      try {
+        const res = await api.request<VaultHubSyncStatus>('/vault-hub/config', {
+          method: 'POST',
+          body: JSON.stringify(cfg),
+        });
+        setVaultHubStatus(res.data);
+        showToast(
+          'success',
+          res.data.enabled
+            ? `Auto-Push ke RAGE Pusat (${res.data.hubUrl}) AKTIF!`
+            : 'Pengaturan Multi-VPS Vault Hub disimpan.'
+        );
+        await loadAccounts(1);
+      } catch (err) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Gagal menyimpan pengaturan Multi-VPS Hub'
+        );
+      } finally {
+        setVaultHubBusy(false);
+      }
+    },
+    [loadAccounts, showToast]
+  );
+
+  const handleTestVaultHub = useCallback(
+    async (cfg: { hubUrl: string; hubSecret?: string }) => {
+      setVaultHubBusy(true);
+      try {
+        const res = await api.request<{
+          ok: boolean;
+          hubUrl: string | null;
+          hubVpsLabel?: string;
+          hubVaultTotal?: number;
+          error?: string;
+        }>('/vault-hub/test', {
+          method: 'POST',
+          body: JSON.stringify(cfg),
+        });
+        if (res.data.ok) {
+          showToast(
+            'success',
+            `Terhubung ke RAGE Pusat (${res.data.hubVpsLabel || 'VPS-1'})! Total akun di Vault Pusat: ${res.data.hubVaultTotal ?? 0}`
+          );
+        } else {
+          showToast('error', res.data.error || 'Tes koneksi RAGE Pusat gagal.');
+        }
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal tes koneksi RAGE Pusat');
+      } finally {
+        setVaultHubBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handlePushVaultHubNow = useCallback(async () => {
+    setVaultHubBusy(true);
+    try {
+      const res = await api.request<{
+        pushedCount: number;
+        hubAddedCount: number;
+        hubDuplicates: number;
+        error: string | null;
+        status: VaultHubSyncStatus;
+      }>('/vault-hub/push-now', { method: 'POST', body: JSON.stringify({}) });
+      setVaultHubStatus(res.data.status);
+      if (res.data.error) {
+        showToast('error', res.data.error);
+      } else if (res.data.pushedCount === 0) {
+        showToast('success', 'Tidak ada antrean akun baru yang perlu di-push.');
+      } else {
+        showToast(
+          'success',
+          `Berhasil kirim ${res.data.pushedCount} akun ke RAGE Pusat (+${res.data.hubAddedCount} baru, ${res.data.hubDuplicates} duplikat)!`
+        );
+      }
+      await loadAccounts(1);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Gagal push akun ke RAGE Pusat');
+    } finally {
+      setVaultHubBusy(false);
+    }
+  }, [loadAccounts, showToast]);
+
+  const handleRegenerateVaultHubSecret = useCallback(async () => {
+    setVaultHubBusy(true);
+    try {
+      const res = await api.request<VaultHubSyncStatus>('/vault-hub/regenerate-secret', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setVaultHubStatus(res.data);
+      showToast('success', 'Hub Secret Key baru berhasil dibuat!');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Gagal membuat secret key baru');
+    } finally {
+      setVaultHubBusy(false);
+    }
+  }, [showToast]);
 
   const handleSyncPendingDiscordBot = useCallback(async () => {
     setDiscordStockBusy(true);
@@ -1098,7 +1221,10 @@ export function App() {
       void loadFirefoxProfileInfo();
     }
     if (activeTab === 'jobs') void loadJobs(1);
-    if (activeTab === 'accounts') void loadAccounts(1);
+    if (activeTab === 'accounts') {
+      void loadAccounts(1);
+      void loadVaultHubStatus();
+    }
     if (activeTab === 'discord-stock') void loadDiscordStockList(1);
     if (activeTab === 'history') void loadAccountHistory(1);
     if (activeTab === 'logs') void loadLogsAndHistory(1);
@@ -1108,6 +1234,7 @@ export function App() {
     activeTab,
     loadJobs,
     loadAccounts,
+    loadVaultHubStatus,
     loadDiscordStockStatus,
     loadDiscordStockList,
     loadAccountHistory,
@@ -2240,6 +2367,13 @@ export function App() {
           onDeleteAllAccounts={() => void handleDeleteAllAccounts()}
           onTakeAndDeleteAccounts={(qty, ord) => void handleTakeAndDeleteAccounts(qty, ord)}
           takingAccounts={takingAccounts}
+          vaultHubStatus={vaultHubStatus}
+          vaultHubBusy={vaultHubBusy}
+          onSaveVaultHubConfig={(cfg) => void handleSaveVaultHubConfig(cfg)}
+          onTestVaultHub={(cfg) => void handleTestVaultHub(cfg)}
+          onPushVaultHubNow={() => void handlePushVaultHubNow()}
+          onRegenerateVaultHubSecret={() => void handleRegenerateVaultHubSecret()}
+          onCopyToast={(msg) => showToast('success', msg)}
         />
       )}
 

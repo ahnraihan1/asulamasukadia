@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import { db, GeneratedAccountDataRecord, RegistrationEventRecord } from '../db/index.js';
+import { env } from '../config/env.js';
 import { CredentialVault } from '../vault/credentialVault.js';
 import { JobManager } from '../queue/jobManager.js';
 import { AccountService, AccountDTO } from './accountService.js';
+import { VaultHubSyncService } from './vaultHubSyncService.js';
 
 export interface SupervisedPreparationPackage {
   candidateId: string;
@@ -261,6 +263,9 @@ export class RegistrationService {
       finalUsername,
       candidate.credential_id
     );
+    if (env.NODE_ENV !== 'test') {
+      VaultHubSyncService.triggerImmediatePushAsync();
+    }
     return { account, event, formattedCredential };
   }
 
