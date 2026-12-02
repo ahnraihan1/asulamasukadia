@@ -81,6 +81,36 @@ echo       CATATAN: Biarkan jendela ini ^& "RAGE Core Server" tetap terbuka (jan
 echo       Jika muncul HTTP 530 di browser, berarti link lama sudah kadaluarsa — pakai link baru dari jendela ini.
 echo.
 "%CF_BIN%" tunnel --url http://127.0.0.1:4000 --protocol http2 --no-autoupdate
+if !ERRORLEVEL! EQU 0 (
+    pause
+    exit /b 0
+)
+
+echo.
+echo [WARN] Cloudflare Quick Tunnel gagal / terkena rate-limit 429!
+echo        Beralih otomatis ke Fallback #1: HTTPS Tunnel via localhost.run ...
+echo.
+where ssh >nul 2>nul
+if errorlevel 1 (
+    echo [ERROR] OpenSSH Client ^(ssh^) tidak ditemukan di Windows ini untuk fallback tunnel.
+    echo         Tunggu 10-30 menit lalu jalankan ulang, atau gunakan Named Tunnel Cloudflare.
+    pause
+    exit /b 1
+)
+
+echo       Salin link https://xxxx.lhr.life di bawah lalu buka di PC / HP!
+echo.
+ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -R 80:127.0.0.1:4000 nokey@localhost.run
+if !ERRORLEVEL! EQU 0 (
+    pause
+    exit /b 0
+)
+
+echo.
+echo [WARN] Tunnel localhost.run terputus / gagal. Beralih ke Fallback #2: pinggy.io ...
+echo       Salin link https://xxxx.a.free.pinggy.link di bawah lalu buka di PC / HP!
+echo.
+ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -p 443 -R0:127.0.0.1:4000 a.pinggy.io
 pause
 exit /b 0
 
