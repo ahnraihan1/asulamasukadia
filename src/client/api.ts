@@ -281,6 +281,39 @@ export interface DiscordStockItem {
   hasCredential: boolean;
 }
 
+export type AccountHistoryDisposition =
+  | 'SOLD'
+  | 'REPLACE'
+  | 'TAKEN_VAULT'
+  | 'TAKEN_DISCORD'
+  | 'CLEARED'
+  | 'DELETED';
+
+export type AccountHistorySource = 'BOT_DISCORD' | 'DISCORD_STOCK' | 'ACCOUNTS_VAULT';
+
+export interface AccountHistoryItem {
+  id: string;
+  robloxUsername: string;
+  robloxUserId: string | null;
+  disposition: AccountHistoryDisposition;
+  source: AccountHistorySource;
+  recipient: string | null;
+  actor: string | null;
+  notes: string | null;
+  occurredAt: string;
+  hasCredential: boolean;
+}
+
+export interface AccountHistorySummary {
+  total: number;
+  soldCount: number;
+  replaceCount: number;
+  takenVaultCount: number;
+  takenDiscordCount: number;
+  clearedCount: number;
+  deletedCount: number;
+}
+
 class ApiClient {
   private csrfToken: string | null = null;
 

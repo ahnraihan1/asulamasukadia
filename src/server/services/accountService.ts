@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { db, AccountRecord } from '../db/index.js';
 import { CredentialVault, PublicCredentialMetadata } from '../vault/credentialVault.js';
+import { AccountHistoryService } from './accountHistoryService.js';
 
 export interface AccountFilterParams {
   search?: string;
@@ -311,14 +312,23 @@ export class AccountService {
     }
 
     const now = new Date().toISOString();
+    const actor = AccountHistoryService.resolveActorName(deletedById);
 
     db.transaction(() => {
       db.raw.prepare('UPDATE accounts SET deleted_at = ?, updated_at = ? WHERE id = ?').run(now, now, id);
-      if (current.credential_id) {
-        db.raw
-          .prepare('UPDATE credential_metadata SET deleted_at = ?, updated_at = ? WHERE id = ?')
-          .run(now, now, current.credential_id);
-      }
+
+      AccountHistoryService.recordEntries([
+        {
+          robloxUsername: current.roblox_username,
+          robloxUserId: current.roblox_user_id,
+          credentialId: current.credential_id,
+          disposition: 'DELETED',
+          source: 'ACCOUNTS_VAULT',
+          actor,
+          notes: 'Dihapus manual dari Accounts Vault',
+          occurredAt: now,
+        },
+      ]);
 
       db.logActivity({
         userId: deletedById ?? null,
@@ -553,17 +563,29 @@ export class AccountService {
     if (uniqueIds.length === 0) return { deletedCount: 0 };
 
     const now = new Date().toISOString();
+    const actor = AccountHistoryService.resolveActorName(deletedById);
     let deletedCount = 0;
 
     db.transaction(() => {
+      const historyRows: Array<{
+        roblox_username: string;
+        roblox_user_id: string | null;
+        credential_id: string | null;
+      }> = [];
+
       for (const chunk of this.chunkIds(uniqueIds)) {
         const placeholders = chunk.map(() => '?').join(',');
-        const credRows = db.raw
+        const foundRows = db.raw
           .prepare(
-            `SELECT credential_id FROM accounts
-             WHERE deleted_at IS NULL AND id IN (${placeholders}) AND credential_id IS NOT NULL`
+            `SELECT roblox_username, roblox_user_id, credential_id FROM accounts
+             WHERE deleted_at IS NULL AND id IN (${placeholders})`
           )
-          .all(...chunk) as Array<{ credential_id: string }>;
+          .all(...chunk) as Array<{
+          roblox_username: string;
+          roblox_user_id: string | null;
+          credential_id: string | null;
+        }>;
+        historyRows.push(...foundRows);
 
         const accRes = db.raw
           .prepare(
@@ -571,16 +593,21 @@ export class AccountService {
           )
           .run(now, now, ...chunk);
         deletedCount += Number(accRes.changes ?? 0);
+      }
 
-        const credIds = credRows.map((r) => r.credential_id);
-        if (credIds.length > 0) {
-          const credPlaceholders = credIds.map(() => '?').join(',');
-          db.raw
-            .prepare(
-              `UPDATE credential_metadata SET deleted_at = ?, updated_at = ? WHERE deleted_at IS NULL AND id IN (${credPlaceholders})`
-            )
-            .run(now, now, ...credIds);
-        }
+      if (historyRows.length > 0) {
+        AccountHistoryService.recordEntries(
+          historyRows.map((r) => ({
+            robloxUsername: r.roblox_username,
+            robloxUserId: r.roblox_user_id,
+            credentialId: r.credential_id,
+            disposition: 'DELETED',
+            source: 'ACCOUNTS_VAULT',
+            actor,
+            notes: `Hapus massal (${historyRows.length} akun) dari Accounts Vault`,
+            occurredAt: now,
+          }))
+        );
       }
 
       db.logActivity({
@@ -600,22 +627,41 @@ export class AccountService {
    */
   public static deleteAllAccounts(deletedById?: string | null): { deletedCount: number } {
     const now = new Date().toISOString();
+    const actor = AccountHistoryService.resolveActorName(deletedById);
     let deletedCount = 0;
 
     db.transaction(() => {
-      db.raw
+      const existingRows = db.raw
         .prepare(
-          `UPDATE credential_metadata
-           SET deleted_at = ?, updated_at = ?
-           WHERE deleted_at IS NULL
-             AND id IN (SELECT credential_id FROM accounts WHERE deleted_at IS NULL AND credential_id IS NOT NULL)`
+          `SELECT roblox_username, roblox_user_id, credential_id
+           FROM accounts
+           WHERE deleted_at IS NULL`
         )
-        .run(now, now);
+        .all() as Array<{
+        roblox_username: string;
+        roblox_user_id: string | null;
+        credential_id: string | null;
+      }>;
 
       const accRes = db.raw
         .prepare(`UPDATE accounts SET deleted_at = ?, updated_at = ? WHERE deleted_at IS NULL`)
         .run(now, now);
       deletedCount = Number(accRes.changes ?? 0);
+
+      if (existingRows.length > 0) {
+        AccountHistoryService.recordEntries(
+          existingRows.map((r) => ({
+            robloxUsername: r.roblox_username,
+            robloxUserId: r.roblox_user_id,
+            credentialId: r.credential_id,
+            disposition: 'DELETED',
+            source: 'ACCOUNTS_VAULT',
+            actor,
+            notes: `Hapus semua (${existingRows.length} akun) dari Accounts Vault`,
+            occurredAt: now,
+          }))
+        );
+      }
 
       db.logActivity({
         userId: deletedById ?? null,
@@ -657,6 +703,7 @@ export class AccountService {
     const sortDir = params.order === 'newest' ? 'DESC' : 'ASC';
     const { whereClause, values } = this.buildListWhereClause(params);
     const now = new Date().toISOString();
+    const actor = AccountHistoryService.resolveActorName(performedById);
 
     let takenIds: string[] = [];
     let lines: string[] = [];
@@ -665,7 +712,7 @@ export class AccountService {
     db.transaction(() => {
       const rows = db.raw
         .prepare(
-          `SELECT a.id, a.roblox_username, a.credential_id
+          `SELECT a.id, a.roblox_username, a.roblox_user_id, a.credential_id
            FROM accounts a
            ${whereClause}
            ORDER BY a.created_at ${sortDir}, a.rowid ${sortDir}
@@ -674,6 +721,7 @@ export class AccountService {
         .all(...values, quantity) as unknown as Array<{
         id: string;
         roblox_username: string;
+        roblox_user_id: string | null;
         credential_id: string | null;
       }>;
 
@@ -689,9 +737,6 @@ export class AccountService {
         CredentialVault.formatAccountCredentialLine(r.roblox_username, r.credential_id)
       );
       takenIds = rows.map((r) => r.id);
-      const credIds = rows
-        .map((r) => r.credential_id)
-        .filter((cid): cid is string => Boolean(cid));
 
       for (const chunk of this.chunkIds(takenIds)) {
         const placeholders = chunk.map(() => '?').join(',');
@@ -702,14 +747,18 @@ export class AccountService {
           .run(now, now, ...chunk);
       }
 
-      for (const chunk of this.chunkIds(credIds)) {
-        const placeholders = chunk.map(() => '?').join(',');
-        db.raw
-          .prepare(
-            `UPDATE credential_metadata SET deleted_at = ?, updated_at = ? WHERE deleted_at IS NULL AND id IN (${placeholders})`
-          )
-          .run(now, now, ...chunk);
-      }
+      AccountHistoryService.recordEntries(
+        rows.map((r) => ({
+          robloxUsername: r.roblox_username,
+          robloxUserId: r.roblox_user_id,
+          credentialId: r.credential_id,
+          disposition: 'TAKEN_VAULT',
+          source: 'ACCOUNTS_VAULT',
+          actor,
+          notes: `Ambil & hapus stok (${rows.length} akun, ${params.order === 'newest' ? 'LIFO' : 'FIFO'})`,
+          occurredAt: now,
+        }))
+      );
 
       const remRow = db.raw
         .prepare('SELECT COUNT(*) as total FROM accounts WHERE deleted_at IS NULL')

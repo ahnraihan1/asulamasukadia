@@ -15,6 +15,7 @@ import {
   Wifi,
   PackageMinus,
   Copy,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { DiscordStockItem, DiscordStockStatus, PaginatedMeta, UserInfo } from '../api.js';
 
@@ -40,6 +41,8 @@ interface DiscordStockViewProps {
   onDeleteItem: (id: string) => void;
   onClearAll: () => void;
   onTakeAndDeleteStock: (quantity: number, order: 'oldest' | 'newest') => void;
+  onReturnToVault: (quantity: number, order: 'oldest' | 'newest') => void;
+  onReturnItemToVault: (id: string) => void;
 }
 
 function formatRemainingCountdown(nextIso: string | null, nowMs: number): string {
@@ -72,12 +75,15 @@ export function DiscordStockView({
   onDeleteItem,
   onClearAll,
   onTakeAndDeleteStock,
+  onReturnToVault,
+  onReturnItemToVault,
 }: DiscordStockViewProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [confirmClear, setConfirmClear] = useState(false);
   const [takeQuantity, setTakeQuantity] = useState<number>(100);
   const [takeOrder, setTakeOrder] = useState<'oldest' | 'newest'>('oldest');
   const [confirmingTake, setConfirmingTake] = useState(false);
+  const [confirmingReturnVault, setConfirmingReturnVault] = useState(false);
   const [intervalInput, setIntervalInput] = useState(String(status?.intervalMinutes ?? 20));
   const [remoteUrl, setRemoteUrl] = useState(status?.remoteSyncUrl ?? '');
   const [remoteSecret, setRemoteSecret] = useState('');
@@ -92,6 +98,7 @@ export function DiscordStockView({
   useEffect(() => {
     setConfirmClear(false);
     setConfirmingTake(false);
+    setConfirmingReturnVault(false);
   }, [meta.total]);
 
   useEffect(() => {
@@ -441,7 +448,10 @@ export function DiscordStockView({
                 <button
                   type="button"
                   disabled={busy || meta.total === 0}
-                  onClick={() => setConfirmingTake(true)}
+                  onClick={() => {
+                    setConfirmingReturnVault(false);
+                    setConfirmingTake(true);
+                  }}
                   className="aax-btn-gold inline-flex items-center gap-1.5 px-3.5 py-1.5 font-mono text-xs font-black disabled:opacity-40 cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5" />
@@ -463,6 +473,43 @@ export function DiscordStockView({
                   <button
                     type="button"
                     onClick={() => setConfirmingTake(false)}
+                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 font-mono text-xs text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                </div>
+              )}
+
+              {!confirmingReturnVault ? (
+                <button
+                  type="button"
+                  disabled={busy || meta.total === 0}
+                  onClick={() => {
+                    setConfirmingTake(false);
+                    setConfirmingReturnVault(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-500/20 px-3.5 py-1.5 font-mono text-xs font-black text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-40 cursor-pointer"
+                  title="Pindahkan sejumlah akun kembali ke Accounts Vault (dan kurangi dari Bot Discord)"
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5" />
+                  <span>PINDAH KE VAULT ({effectiveTakeCount})</span>
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-1.5 rounded-xl border-2 border-cyan-500/60 bg-cyan-950/60 p-1">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setConfirmingReturnVault(false);
+                      onReturnToVault(takeQuantity, takeOrder);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-cyan-400 px-3 py-1 font-mono text-xs font-black text-zinc-950 hover:bg-cyan-300 cursor-pointer disabled:opacity-50"
+                  >
+                    YAKIN PINDAH {effectiveTakeCount} AKUN KE VAULT?
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingReturnVault(false)}
                     className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 font-mono text-xs text-zinc-200 hover:bg-zinc-800 cursor-pointer"
                   >
                     Batal
@@ -625,15 +672,27 @@ export function DiscordStockView({
                     <td className="px-3.5 py-2.5 text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
                         {(user.role === 'ADMIN' || user.role === 'OPERATOR') && (
-                          <button
-                            type="button"
-                            onClick={() => onCopyItemFormatted(item.id)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 font-mono text-[11px] text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
-                            title="Salin username:password:cookie"
-                          >
-                            <Copy className="h-3 w-3" />
-                            COPY
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => onReturnItemToVault(item.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2 py-1 font-mono text-[11px] text-cyan-200 hover:bg-cyan-500/20 cursor-pointer disabled:opacity-40"
+                              title="Pindahkan akun ini kembali ke Accounts Vault"
+                            >
+                              <ArrowLeftRight className="h-3 w-3" />
+                              KE VAULT
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onCopyItemFormatted(item.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 font-mono text-[11px] text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                              title="Salin username:password:cookie"
+                            >
+                              <Copy className="h-3 w-3" />
+                              COPY
+                            </button>
+                          </>
                         )}
                         {user.role === 'ADMIN' && (
                           <button

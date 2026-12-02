@@ -131,6 +131,31 @@ export interface DiscordAccountStockRecord {
   deleted_at: string | null;
 }
 
+export type AccountHistoryDisposition =
+  | 'SOLD'
+  | 'REPLACE'
+  | 'TAKEN_VAULT'
+  | 'TAKEN_DISCORD'
+  | 'CLEARED'
+  | 'DELETED';
+
+export type AccountHistorySource = 'BOT_DISCORD' | 'DISCORD_STOCK' | 'ACCOUNTS_VAULT';
+
+export interface AccountHistoryRecord {
+  id: string;
+  roblox_username: string;
+  roblox_user_id: string | null;
+  credential_id: string | null;
+  formatted_credential_enc: string | null;
+  disposition: AccountHistoryDisposition;
+  source: AccountHistorySource;
+  recipient: string | null;
+  actor: string | null;
+  notes: string | null;
+  occurred_at: string;
+  bot_item_key: string | null;
+}
+
 class DatabaseManager {
   private db: DatabaseSync;
   private dbPath: string;
@@ -310,6 +335,26 @@ class DatabaseManager {
       CREATE INDEX IF NOT EXISTS idx_discord_stock_deposited ON discord_account_stock(deposited_at);
       CREATE INDEX IF NOT EXISTS idx_discord_stock_synced ON discord_account_stock(discord_bot_synced, deleted_at);
 
+      CREATE TABLE IF NOT EXISTS account_history (
+        id TEXT PRIMARY KEY,
+        roblox_username TEXT NOT NULL,
+        roblox_user_id TEXT,
+        credential_id TEXT,
+        formatted_credential_enc TEXT,
+        disposition TEXT NOT NULL,
+        source TEXT NOT NULL,
+        recipient TEXT,
+        actor TEXT,
+        notes TEXT,
+        occurred_at TEXT NOT NULL,
+        bot_item_key TEXT UNIQUE,
+        FOREIGN KEY (credential_id) REFERENCES credential_metadata(id) ON DELETE SET NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_account_history_disposition ON account_history(disposition);
+      CREATE INDEX IF NOT EXISTS idx_account_history_occurred ON account_history(occurred_at);
+      CREATE INDEX IF NOT EXISTS idx_account_history_username ON account_history(roblox_username);
+
       CREATE INDEX IF NOT EXISTS idx_users_role_active ON users(role, is_active);
       CREATE INDEX IF NOT EXISTS idx_users_deleted ON users(deleted_at);
       CREATE INDEX IF NOT EXISTS idx_cred_fingerprint ON credential_metadata(fingerprint_sha256);
@@ -407,6 +452,7 @@ class DatabaseManager {
     this.db.exec(`
       DELETE FROM registration_events;
       DELETE FROM activity_logs;
+      DELETE FROM account_history;
       DELETE FROM discord_account_stock;
       DELETE FROM generated_account_data;
       DELETE FROM account_generation_jobs;

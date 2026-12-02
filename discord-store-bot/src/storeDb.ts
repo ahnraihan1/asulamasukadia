@@ -630,24 +630,99 @@ export class StoreDatabase {
    * sent via /replace, or removed via /clearstock).
    */
   public findConsumedUsernames(usernames: string[]): string[] {
+    return this.findConsumedDetails(usernames).map((d) => d.username);
+  }
+
+  public findConsumedDetails(usernames: string[]): Array<{
+    username: string;
+    reason: 'SOLD' | 'REPLACE' | 'CLEARED';
+    recipient: string | null;
+    orderId: string | null;
+    occurredAt: string | null;
+    botItemId: number | null;
+  }> {
     if (!Array.isArray(usernames) || usernames.length === 0) return [];
-    const activeRows = this.db
+    const rows = this.db
       .prepare(
-        `SELECT LOWER(CASE WHEN instr(payload, ':') > 0 THEN substr(payload, 1, instr(payload, ':') - 1) ELSE payload END) AS uname
-         FROM stock_items
-         WHERE status IN ('AVAILABLE', 'RESERVED')`
+        `SELECT id,
+                LOWER(CASE WHEN instr(payload, ':') > 0 THEN substr(payload, 1, instr(payload, ':') - 1) ELSE payload END) AS uname,
+                status,
+                sold_to_user_id,
+                sold_at,
+                reserved_by_order_id
+         FROM stock_items`
       )
-      .all() as Array<{ uname: string }>;
-    const activeSet = new Set(activeRows.map((r) => String(r.uname || '').trim().toLowerCase()));
-    const consumed: string[] = [];
+      .all() as Array<{
+      id: number;
+      uname: string;
+      status: string;
+      sold_to_user_id: string | null;
+      sold_at: string | null;
+      reserved_by_order_id: string | null;
+    }>;
+
+    const activeSet = new Set<string>();
+    const soldMap = new Map<
+      string,
+      {
+        id: number;
+        soldTo: string | null;
+        soldAt: string | null;
+        orderId: string | null;
+      }
+    >();
+    for (const r of rows) {
+      const uname = String(r.uname || '').trim().toLowerCase();
+      if (!uname) continue;
+      if (r.status === 'AVAILABLE' || r.status === 'RESERVED') {
+        activeSet.add(uname);
+      } else if (r.status === 'SOLD') {
+        soldMap.set(uname, {
+          id: r.id,
+          soldTo: r.sold_to_user_id,
+          soldAt: r.sold_at,
+          orderId: r.reserved_by_order_id,
+        });
+      }
+    }
+
+    const details: Array<{
+      username: string;
+      reason: 'SOLD' | 'REPLACE' | 'CLEARED';
+      recipient: string | null;
+      orderId: string | null;
+      occurredAt: string | null;
+      botItemId: number | null;
+    }> = [];
     for (const raw of usernames) {
       const cleaned = String(raw || '').trim();
       if (!cleaned) continue;
-      if (!activeSet.has(cleaned.toLowerCase())) {
-        consumed.push(cleaned);
+      const lower = cleaned.toLowerCase();
+      if (activeSet.has(lower)) continue;
+      const soldInfo = soldMap.get(lower);
+      if (soldInfo) {
+        const rawSoldTo = String(soldInfo.soldTo || '').trim();
+        const isReplace = rawSoldTo.startsWith('REPLACE:');
+        details.push({
+          username: cleaned,
+          reason: isReplace ? 'REPLACE' : 'SOLD',
+          recipient: isReplace ? rawSoldTo.slice('REPLACE:'.length) || null : rawSoldTo || null,
+          orderId: soldInfo.orderId || null,
+          occurredAt: soldInfo.soldAt || null,
+          botItemId: soldInfo.id,
+        });
+      } else {
+        details.push({
+          username: cleaned,
+          reason: 'CLEARED',
+          recipient: null,
+          orderId: null,
+          occurredAt: null,
+          botItemId: null,
+        });
       }
     }
-    return consumed;
+    return details;
   }
 
   /**

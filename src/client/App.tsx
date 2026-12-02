@@ -18,6 +18,8 @@ import {
   FirefoxProfileInfo,
   DiscordStockStatus,
   DiscordStockItem,
+  AccountHistoryItem,
+  AccountHistorySummary,
 } from './api.js';
 import {
   ActiveTab,
@@ -34,6 +36,7 @@ import { GeneratorWorkspace } from './components/GeneratorWorkspace.js';
 import { JobsView } from './components/JobsView.js';
 import { AccountsView } from './components/AccountsView.js';
 import { DiscordStockView } from './components/DiscordStockView.js';
+import { AccountHistoryView } from './components/AccountHistoryView.js';
 import { LogsView } from './components/LogsView.js';
 import { SettingsView } from './components/SettingsView.js';
 import { Modals } from './components/Modals.js';
@@ -187,6 +190,18 @@ export function App() {
 
   // Activity Logs & Registration History state
   const [logSubTab, setLogSubTab] = useState<'activity' | 'registration'>('activity');
+  // Account History (Sold / Replace / Taken / Cleared / Deleted) state
+  const [accountHistoryItems, setAccountHistoryItems] = useState<AccountHistoryItem[]>([]);
+  const [accountHistorySummary, setAccountHistorySummary] = useState<AccountHistorySummary | null>(null);
+  const [accountHistoryMeta, setAccountHistoryMeta] = useState<PaginatedMeta>({
+    total: 0,
+    page: 1,
+    limit: 25,
+    totalPages: 1,
+  });
+  const [historySearch, setHistorySearch] = useState('');
+  const [historyDisposition, setHistoryDisposition] = useState('ALL');
+  const [historyBusy, setHistoryBusy] = useState(false);
   const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>([]);
   const [logsMeta, setLogsMeta] = useState<PaginatedMeta>({
     total: 0,
@@ -618,6 +633,187 @@ export function App() {
     [discordStockSearch, discordStockSyncFilter, loadDiscordStockList, showToast]
   );
 
+  const handleReturnDiscordStockToVault = useCallback(
+    async (quantity: number, order: 'oldest' | 'newest') => {
+      setDiscordStockBusy(true);
+      try {
+        const res = await api.request<{
+          movedCount: number;
+          botRemovedCount: number;
+          remainingDiscordStock: number;
+          status: DiscordStockStatus;
+        }>('/discord-stock/return-to-vault', {
+          method: 'POST',
+          body: JSON.stringify({
+            quantity,
+            order,
+            search: discordStockSearch.trim() || undefined,
+            syncFilter: discordStockSyncFilter,
+          }),
+        });
+        setDiscordStockStatus(res.data.status);
+        if (res.data.movedCount === 0) {
+          showToast('error', 'Tidak ada akun di Stock Discord yang cocok untuk dipindahkan.');
+          return;
+        }
+        await Promise.all([loadDiscordStockList(1), loadAccounts(1)]);
+        const botNote =
+          res.data.botRemovedCount > 0
+            ? ` (${res.data.botRemovedCount} stok Bot Discord ikut dikurangi)`
+            : '';
+        showToast(
+          'success',
+          `Berhasil memindahkan ${res.data.movedCount} akun ke Accounts Vault${botNote}!`
+        );
+      } catch (err) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Gagal memindahkan akun ke Accounts Vault'
+        );
+      } finally {
+        setDiscordStockBusy(false);
+      }
+    },
+    [discordStockSearch, discordStockSyncFilter, loadDiscordStockList, loadAccounts, showToast]
+  );
+
+  const handleReturnSingleDiscordItemToVault = useCallback(
+    async (id: string) => {
+      setDiscordStockBusy(true);
+      try {
+        const res = await api.request<{
+          movedCount: number;
+          botRemovedCount: number;
+          remainingDiscordStock: number;
+          status: DiscordStockStatus;
+        }>('/discord-stock/return-to-vault', {
+          method: 'POST',
+          body: JSON.stringify({ ids: [id] }),
+        });
+        setDiscordStockStatus(res.data.status);
+        await Promise.all([loadDiscordStockList(discordStockMeta.page), loadAccounts(1)]);
+        showToast('success', 'Akun berhasil dipindahkan kembali ke Accounts Vault!');
+      } catch (err) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Gagal memindahkan akun ke Accounts Vault'
+        );
+      } finally {
+        setDiscordStockBusy(false);
+      }
+    },
+    [discordStockMeta.page, loadDiscordStockList, loadAccounts, showToast]
+  );
+
+  const loadAccountHistory = useCallback(
+    async (page = 1) => {
+      try {
+        const q = new URLSearchParams({
+          page: String(page),
+          limit: '25',
+        });
+        if (historySearch.trim()) q.set('search', historySearch.trim());
+        if (historyDisposition && historyDisposition !== 'ALL') {
+          q.set('disposition', historyDisposition);
+        }
+        const res = await api.request<{
+          items: AccountHistoryItem[];
+          summary: AccountHistorySummary;
+        }>(`/account-history?${q.toString()}`);
+        setAccountHistoryItems(res.data.items);
+        setAccountHistorySummary(res.data.summary);
+        if (res.meta) setAccountHistoryMeta(res.meta);
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal memuat Riwayat Akun');
+      }
+    },
+    [historySearch, historyDisposition, showToast]
+  );
+
+  const handleCopyHistoryItem = useCallback(
+    async (id: string) => {
+      try {
+        const res = await api.request<{ formatted: string }>(
+          `/account-history/${id}/formatted-credential`
+        );
+        await navigator.clipboard.writeText(res.data.formatted);
+        showToast('success', 'Copied username:password:cookie dari Riwayat Akun!');
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal menyalin kredensial');
+      }
+    },
+    [showToast]
+  );
+
+  const handleExportAccountHistory = useCallback(async () => {
+    try {
+      const q = new URLSearchParams();
+      if (historySearch.trim()) q.set('search', historySearch.trim());
+      if (historyDisposition && historyDisposition !== 'ALL') {
+        q.set('disposition', historyDisposition);
+      }
+      const qs = q.toString();
+      const res = await api.request<{ count: number; text: string }>(
+        `/account-history/export${qs ? `?${qs}` : ''}`
+      );
+      if (res.data.count === 0) {
+        showToast('error', 'Tidak ada data di Riwayat Akun untuk diekspor.');
+        return;
+      }
+      downloadExportFile(res.data.text, 'txt');
+      setExportModalText(res.data.text);
+      showToast('success', `Berhasil export ${res.data.count} akun dari Riwayat Akun!`);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Gagal export Riwayat Akun');
+    }
+  }, [historySearch, historyDisposition, showToast]);
+
+  const handleDeleteHistoryItem = useCallback(
+    async (id: string) => {
+      setHistoryBusy(true);
+      try {
+        const res = await api.request<{ deletedCount: number; summary: AccountHistorySummary }>(
+          '/account-history',
+          {
+            method: 'DELETE',
+            body: JSON.stringify({ ids: [id] }),
+          }
+        );
+        setAccountHistorySummary(res.data.summary);
+        showToast('success', 'Baris riwayat berhasil dihapus.');
+        await loadAccountHistory(accountHistoryMeta.page);
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal menghapus riwayat');
+      } finally {
+        setHistoryBusy(false);
+      }
+    },
+    [accountHistoryMeta.page, loadAccountHistory, showToast]
+  );
+
+  const handleClearAccountHistory = useCallback(async () => {
+    setHistoryBusy(true);
+    try {
+      const res = await api.request<{ deletedCount: number; summary: AccountHistorySummary }>(
+        '/account-history',
+        {
+          method: 'DELETE',
+          body: JSON.stringify({
+            clearAll: true,
+            disposition: historyDisposition !== 'ALL' ? historyDisposition : undefined,
+          }),
+        }
+      );
+      setAccountHistorySummary(res.data.summary);
+      showToast('success', `Berhasil membersihkan ${res.data.deletedCount} baris Riwayat Akun.`);
+      await loadAccountHistory(1);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Gagal membersihkan Riwayat Akun');
+    } finally {
+      setHistoryBusy(false);
+    }
+  }, [historyDisposition, loadAccountHistory, showToast]);
+
   const handleDeleteDiscordStockItem = useCallback(
     async (id: string) => {
       setDiscordStockBusy(true);
@@ -764,6 +960,7 @@ export function App() {
     if (activeTab === 'jobs') void loadJobs(1);
     if (activeTab === 'accounts') void loadAccounts(1);
     if (activeTab === 'discord-stock') void loadDiscordStockList(1);
+    if (activeTab === 'history') void loadAccountHistory(1);
     if (activeTab === 'logs') void loadLogsAndHistory(1);
     if (activeTab === 'settings') void loadSettingsAndHealth();
   }, [
@@ -773,6 +970,7 @@ export function App() {
     loadAccounts,
     loadDiscordStockStatus,
     loadDiscordStockList,
+    loadAccountHistory,
     loadLogsAndHistory,
     loadSettingsAndHealth,
     loadFirefoxProfileInfo,
@@ -1713,6 +1911,7 @@ export function App() {
       jobsTotal={jobsMeta.total}
       accountsTotal={accountsMeta.total}
       discordStockTotal={discordStockStatus?.totalInDiscordStock ?? discordStockMeta.total}
+      accountHistoryTotal={accountHistorySummary?.total ?? accountHistoryMeta.total}
       toast={toast}
       onDismissToast={() => setToast(null)}
       onExportAll={() => void handleExportAllFormatted()}
@@ -1878,6 +2077,27 @@ export function App() {
           onDeleteItem={(id) => void handleDeleteDiscordStockItem(id)}
           onClearAll={() => void handleClearAllDiscordStock()}
           onTakeAndDeleteStock={(qty, ord) => void handleTakeAndDeleteDiscordStock(qty, ord)}
+          onReturnToVault={(qty, ord) => void handleReturnDiscordStockToVault(qty, ord)}
+          onReturnItemToVault={(id) => void handleReturnSingleDiscordItemToVault(id)}
+        />
+      )}
+
+      {activeTab === 'history' && (
+        <AccountHistoryView
+          user={user}
+          items={accountHistoryItems}
+          summary={accountHistorySummary}
+          meta={accountHistoryMeta}
+          search={historySearch}
+          setSearch={setHistorySearch}
+          dispositionFilter={historyDisposition}
+          setDispositionFilter={setHistoryDisposition}
+          busy={historyBusy}
+          onLoadPage={(p) => void loadAccountHistory(p)}
+          onCopyItemFormatted={(id) => void handleCopyHistoryItem(id)}
+          onExportFiltered={() => void handleExportAccountHistory()}
+          onDeleteItem={(id) => void handleDeleteHistoryItem(id)}
+          onClearFiltered={() => void handleClearAccountHistory()}
         />
       )}
 

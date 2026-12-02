@@ -10,6 +10,7 @@ import { RegistrationService } from '../src/server/services/registrationService.
 import { AccountService } from '../src/server/services/accountService.js';
 import { BrowserAssistService } from '../src/server/services/browserAssistService.js';
 import { DiscordStockService } from '../src/server/services/discordStockService.js';
+import { AccountHistoryService } from '../src/server/services/accountHistoryService.js';
 import {
   applyWindowRectAccountJitter,
   buildFirefoxDataSaverPrefs,
@@ -2641,6 +2642,196 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         );
         expect(credRes.status).toBe(200);
         expect(credRes.body.data.formatted).toMatch(/^dcTakeGamma3:Pass_dcTakeGamma3!9/);
+      } finally {
+        if (prevBotDbEnv === undefined) delete process.env.DISCORD_BOT_DB_PATH;
+        else process.env.DISCORD_BOT_DB_PATH = prevBotDbEnv;
+        fs.rmSync(tmpBotDir, { recursive: true, force: true });
+      }
+    });
+
+    it('tracks SOLD, REPLACE, TAKEN, CLEARED, DELETED in account_history and supports moving Discord stock back to Account Vault', async () => {
+      const tmpBotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-hist-vault-'));
+      const tmpBotDbPath = path.join(tmpBotDir, 'store.sqlite');
+      const prevBotDbEnv = process.env.DISCORD_BOT_DB_PATH;
+      process.env.DISCORD_BOT_DB_PATH = tmpBotDbPath;
+      try {
+        // Seed local bot DB with 1 pre-existing SOLD item (to verify automatic backfill)
+        const botDb = new DatabaseSync(tmpBotDbPath);
+        botDb.exec(`
+          CREATE TABLE stock_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_code TEXT NOT NULL,
+            payload TEXT NOT NULL UNIQUE,
+            status TEXT NOT NULL DEFAULT 'AVAILABLE',
+            reserved_by_order_id TEXT,
+            sold_to_user_id TEXT,
+            sold_at TEXT,
+            created_at TEXT NOT NULL
+          );
+        `);
+        botDb
+          .prepare(
+            `INSERT INTO stock_items (product_code, payload, status, reserved_by_order_id, sold_to_user_id, sold_at, created_at)
+             VALUES ('fresh', 'oldBotBuyerAcc:OldPass!99:old_cookie_xyz', 'SOLD', 'KZX-OLD001', '777888999', '2026-12-01T10:00:00.000Z', '2026-12-01T09:00:00.000Z')`
+          )
+          .run();
+        botDb.close();
+
+        // Create 6 accounts in Vault:
+        // - histVaultTake1 -> taken via Vault takeAndDeleteAccounts (TAKEN_VAULT)
+        // - histVaultDel2  -> deleted manually from Vault (DELETED)
+        // - histDcReplace3 -> deposited to Discord, then /replace'd (REPLACE)
+        // - histDcTake4    -> deposited to Discord, then taken via Discord take (TAKEN_DISCORD)
+        // - histDcReturn5  -> deposited to Discord, then moved back to Account Vault!
+        // - histDcReturn6  -> deposited to Discord, then moved back by single ID to Account Vault!
+        const allNames = [
+          'histVaultTake1',
+          'histVaultDel2',
+          'histDcReplace3',
+          'histDcTake4',
+          'histDcReturn5',
+          'histDcReturn6',
+        ];
+        const createdIds: Record<string, string> = {};
+        for (const uname of allNames) {
+          const acc = AccountService.createAccount({
+            robloxUsername: uname,
+            password: `Pwd_${uname}!7`,
+            registrationStatus: 'REGISTERED',
+            verificationStatus: 'VERIFIED',
+          });
+          createdIds[uname] = acc.id;
+        }
+
+        // 1) Take 1 oldest from Vault (histVaultTake1) & delete histVaultDel2 manually
+        const vaultTake = AccountService.takeAndDeleteAccounts({ quantity: 1, order: 'oldest' });
+        expect(vaultTake.takenCount).toBe(1);
+        expect(vaultTake.lines[0]).toMatch(/^histVaultTake1:Pwd_histVaultTake1!7/);
+        AccountService.deleteAccount(createdIds['histVaultDel2']);
+
+        // 2) Deposit remaining 4 accounts to Discord Stock & sync to bot DB
+        const dep = await DiscordStockService.depositAccountsToDiscordStock({
+          mode: 'MANUAL',
+          customBotDbPath: tmpBotDbPath,
+        });
+        expect(dep.movedCount).toBe(4);
+        expect(dep.botAddedCount).toBe(4);
+        expect(AccountService.listAccounts({ page: 1, limit: 20 }).total).toBe(0);
+
+        // 3) Simulate Discord /replace consuming histDcReplace3
+        const botDbRep = new DatabaseSync(tmpBotDbPath);
+        botDbRep
+          .prepare(
+            "UPDATE stock_items SET status = 'SOLD', sold_to_user_id = 'REPLACE:999111222', sold_at = '2026-12-02T10:00:00.000Z' WHERE payload LIKE 'histDcReplace3:%'"
+          )
+          .run();
+        botDbRep.close();
+
+        // 4) Take 1 oldest from Discord Stock (auto-reconciles histDcReplace3 -> REPLACE, then takes histDcTake4 -> TAKEN_DISCORD)
+        const dcTake = await DiscordStockService.takeAndDeleteDiscordStock({
+          quantity: 1,
+          order: 'oldest',
+          customBotDbPath: tmpBotDbPath,
+        });
+        expect(dcTake.takenCount).toBe(1);
+        expect(dcTake.lines[0]).toMatch(/^histDcTake4:Pwd_histDcTake4!7/);
+        expect(dcTake.remainingCount).toBe(2);
+
+        // 5) Move 1 account back from Discord Stock to Account Vault via API (histDcReturn5), then 1 by ID (histDcReturn6)
+        const app = createApp();
+        const agent = request.agent(app);
+        const loginRes = await agent
+          .post('/api/v1/auth/login')
+          .send({ username: 'admin', password: 'Admin@RobloxEngine2026!' });
+        expect(loginRes.status).toBe(200);
+        const csrfToken = loginRes.body.data.csrfToken;
+
+        const retQty = await agent
+          .post('/api/v1/discord-stock/return-to-vault')
+          .set('x-csrf-token', csrfToken)
+          .send({ quantity: 1, order: 'oldest' });
+        expect(retQty.status).toBe(200);
+        expect(retQty.body.data.movedCount).toBe(1);
+        expect(retQty.body.data.botRemovedCount).toBe(1);
+        expect(retQty.body.data.remainingDiscordStock).toBe(1);
+
+        const remStock = DiscordStockService.listDiscordStock({ page: 1, limit: 10 });
+        expect(remStock.total).toBe(1);
+        expect(remStock.items[0].robloxUsername).toBe('histDcReturn6');
+
+        const retSingle = await agent
+          .post('/api/v1/discord-stock/return-to-vault')
+          .set('x-csrf-token', csrfToken)
+          .send({ ids: [remStock.items[0].id] });
+        expect(retSingle.status).toBe(200);
+        expect(retSingle.body.data.movedCount).toBe(1);
+        expect(retSingle.body.data.botRemovedCount).toBe(1);
+        expect(retSingle.body.data.remainingDiscordStock).toBe(0);
+
+        // Verify both returned accounts are back in Account Vault and bot has 0 AVAILABLE items left!
+        const vaultAfterReturn = AccountService.listAccounts({ page: 1, limit: 20 });
+        expect(vaultAfterReturn.total).toBe(2);
+        const vaultNames = vaultAfterReturn.items.map((a) => a.robloxUsername).sort();
+        expect(vaultNames).toEqual(['histDcReturn5', 'histDcReturn6']);
+
+        const botDbCheck = new DatabaseSync(tmpBotDbPath);
+        const availCnt = botDbCheck
+          .prepare("SELECT COUNT(*) AS c FROM stock_items WHERE status = 'AVAILABLE'")
+          .get() as { c: number };
+        botDbCheck.close();
+        expect(Number(availCnt.c)).toBe(0);
+
+        // 6) Verify GET /api/v1/account-history contains ALL 5 exit records (1 SOLD backfill, 1 REPLACE, 1 TAKEN_VAULT, 1 TAKEN_DISCORD, 1 DELETED)
+        const histRes = await agent.get('/api/v1/account-history?page=1&limit=50');
+        expect(histRes.status).toBe(200);
+        const summary = histRes.body.data.summary;
+        expect(summary.total).toBe(5);
+        expect(summary.soldCount).toBe(1);
+        expect(summary.replaceCount).toBe(1);
+        expect(summary.takenVaultCount).toBe(1);
+        expect(summary.takenDiscordCount).toBe(1);
+        expect(summary.deletedCount).toBe(1);
+
+        // Verify COPY works for BOTH backfilled bot SOLD row AND Vault-taken row
+        const histItems = histRes.body.data.items as Array<{
+          id: string;
+          robloxUsername: string;
+          disposition: string;
+          recipient: string | null;
+        }>;
+        const backfilledRow = histItems.find((h) => h.robloxUsername === 'oldBotBuyerAcc');
+        const replaceRow = histItems.find((h) => h.robloxUsername === 'histDcReplace3');
+        const vaultTakenRow = histItems.find((h) => h.robloxUsername === 'histVaultTake1');
+        expect(backfilledRow?.disposition).toBe('SOLD');
+        expect(backfilledRow?.recipient).toBe('777888999');
+        expect(replaceRow?.disposition).toBe('REPLACE');
+        expect(replaceRow?.recipient).toBe('999111222');
+
+        const copyBackfilled = await agent.get(
+          `/api/v1/account-history/${backfilledRow!.id}/formatted-credential`
+        );
+        expect(copyBackfilled.status).toBe(200);
+        expect(copyBackfilled.body.data.formatted).toBe('oldBotBuyerAcc:OldPass!99:old_cookie_xyz');
+
+        const copyVaultTaken = await agent.get(
+          `/api/v1/account-history/${vaultTakenRow!.id}/formatted-credential`
+        );
+        expect(copyVaultTaken.status).toBe(200);
+        expect(copyVaultTaken.body.data.formatted).toMatch(/^histVaultTake1:Pwd_histVaultTake1!7/);
+
+        // Verify export filter & delete history
+        const expReplace = await agent.get('/api/v1/account-history/export?disposition=REPLACE');
+        expect(expReplace.status).toBe(200);
+        expect(expReplace.body.data.count).toBe(1);
+        expect(expReplace.body.data.text).toMatch(/^histDcReplace3:Pwd_histDcReplace3!7/);
+
+        const delHist = await agent
+          .delete('/api/v1/account-history')
+          .set('x-csrf-token', csrfToken)
+          .send({ ids: [vaultTakenRow!.id] });
+        expect(delHist.status).toBe(200);
+        expect(delHist.body.data.deletedCount).toBe(1);
+        expect(delHist.body.data.summary.total).toBe(4);
       } finally {
         if (prevBotDbEnv === undefined) delete process.env.DISCORD_BOT_DB_PATH;
         else process.env.DISCORD_BOT_DB_PATH = prevBotDbEnv;

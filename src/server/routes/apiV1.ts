@@ -15,6 +15,7 @@ import { RegistrationService } from '../services/registrationService.js';
 import { AccountService } from '../services/accountService.js';
 import { BrowserAssistService } from '../services/browserAssistService.js';
 import { DiscordStockService } from '../services/discordStockService.js';
+import { AccountHistoryService } from '../services/accountHistoryService.js';
 import {
   buildManualBookmarkletHref,
   buildManualUserscriptSource,
@@ -1742,6 +1743,31 @@ apiV1Router.post(
   })
 );
 
+const discordStockReturnToVaultSchema = z.object({
+  quantity: z.coerce.number().int().min(1).max(5000).optional(),
+  ids: z.array(z.string().trim().min(1)).max(5000).optional(),
+  order: z.enum(['oldest', 'newest']).optional().default('oldest'),
+  search: z.string().max(200).optional(),
+  syncFilter: z.enum(['ALL', 'SYNCED', 'PENDING']).optional().default('ALL'),
+});
+
+apiV1Router.post(
+  '/discord-stock/return-to-vault',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler(async (req, res) => {
+    const parsed = discordStockReturnToVaultSchema.parse(req.body ?? {});
+    const result = await DiscordStockService.returnDiscordStockToVault({
+      ...parsed,
+      performedById: req.user?.id ?? null,
+    });
+    res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
 apiV1Router.delete(
   '/discord-stock',
   requireAuth,
@@ -1759,6 +1785,108 @@ apiV1Router.delete(
         ...result,
         status: DiscordStockService.getStatus(),
       },
+    });
+  })
+);
+
+// ============================================================================
+// ACCOUNT HISTORY (SOLD / REPLACE / TAKEN / CLEARED / DELETED)
+// ============================================================================
+const accountHistoryDeleteSchema = z.object({
+  ids: z.array(z.string().trim().min(1)).optional(),
+  clearAll: z.boolean().optional(),
+  disposition: z.string().max(32).optional(),
+});
+
+apiV1Router.get(
+  '/account-history',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    DiscordStockService.reconcileConsumedFromLocalBot();
+    await DiscordStockService.reconcileConsumedFromRemoteBot();
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.max(1, Math.min(200, Number(req.query.limit) || 25));
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const disposition =
+      typeof req.query.disposition === 'string' ? req.query.disposition : undefined;
+    const source = typeof req.query.source === 'string' ? req.query.source : undefined;
+    const data = AccountHistoryService.listHistory({
+      page,
+      limit,
+      search,
+      disposition,
+      source,
+    });
+    res.json({
+      success: true,
+      data: {
+        items: data.items,
+        summary: data.summary,
+      },
+      meta: {
+        total: data.total,
+        page: data.page,
+        limit: data.limit,
+        totalPages: data.totalPages,
+      },
+    });
+  })
+);
+
+apiV1Router.get(
+  '/account-history/export',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler(async (req, res) => {
+    DiscordStockService.reconcileConsumedFromLocalBot();
+    await DiscordStockService.reconcileConsumedFromRemoteBot();
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const disposition =
+      typeof req.query.disposition === 'string' ? req.query.disposition : undefined;
+    const source = typeof req.query.source === 'string' ? req.query.source : undefined;
+    const exported = AccountHistoryService.exportHistoryFormatted({
+      search,
+      disposition,
+      source,
+    });
+    res.json({
+      success: true,
+      data: exported,
+    });
+  })
+);
+
+apiV1Router.get(
+  '/account-history/:id/formatted-credential',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler((req, res) => {
+    const item = AccountHistoryService.getFormattedCredentialById(String(req.params.id));
+    if (!item) {
+      throw new ApiError(404, 'HISTORY_ITEM_NOT_FOUND', 'Account history record not found');
+    }
+    res.json({
+      success: true,
+      data: item,
+    });
+  })
+);
+
+apiV1Router.delete(
+  '/account-history',
+  requireAuth,
+  requireRole('ADMIN'),
+  asyncHandler((req, res) => {
+    const parsed = accountHistoryDeleteSchema.parse(req.body ?? {});
+    const result = AccountHistoryService.deleteHistory({
+      ids: parsed.ids,
+      clearAll: parsed.clearAll,
+      disposition: parsed.disposition,
+      performedById: req.user?.id ?? null,
+    });
+    res.json({
+      success: true,
+      data: result,
     });
   })
 );

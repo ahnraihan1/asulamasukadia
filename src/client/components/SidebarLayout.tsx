@@ -15,6 +15,7 @@ import {
   Moon,
   Sun,
   Send,
+  Archive,
 } from 'lucide-react';
 import { UserInfo, BatchRunState } from '../api.js';
 import {
@@ -33,6 +34,7 @@ interface SidebarLayoutProps {
   jobsTotal: number;
   accountsTotal: number;
   discordStockTotal: number;
+  accountHistoryTotal: number;
   toast: ToastMessage | null;
   onDismissToast: () => void;
   onExportAll: () => void;
@@ -65,6 +67,12 @@ const NAV_ITEMS: Array<{
     icon: Send,
   },
   {
+    id: 'history',
+    label: 'Riwayat Akun',
+    subtitle: 'Arsip akun Sold, Replace, Stok Diambil, & Dihapus',
+    icon: Archive,
+  },
+  {
     id: 'logs',
     label: 'Activity & Audit',
     subtitle: 'Audit aktivitas sistem & riwayat konfirmasi registrasi',
@@ -92,6 +100,7 @@ export function SidebarLayout({
   batchState,
   accountsTotal,
   discordStockTotal,
+  accountHistoryTotal,
   toast,
   onDismissToast,
   onExportAll,
@@ -108,6 +117,7 @@ export function SidebarLayout({
     }
     if (id === 'accounts' && accountsTotal > 0) return String(accountsTotal);
     if (id === 'discord-stock' && discordStockTotal > 0) return String(discordStockTotal);
+    if (id === 'history' && accountHistoryTotal > 0) return String(accountHistoryTotal);
     return null;
   };
 

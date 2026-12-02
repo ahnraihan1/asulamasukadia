@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { db, DiscordAccountStockRecord } from '../db/index.js';
 import { CredentialVault, EncryptedEnvelope } from '../vault/credentialVault.js';
+import { AccountHistoryService, RecordAccountHistoryInput } from './accountHistoryService.js';
 
 const SETTING_KEY = 'discord_auto_deposit_config';
 const DEFAULT_INTERVAL_MINUTES = 20;
@@ -313,20 +314,63 @@ export class DiscordStockService {
     }
 
     let activeBotUsernames: Set<string>;
+    const soldBotMap = new Map<
+      string,
+      {
+        id: number;
+        soldTo: string | null;
+        soldAt: string | null;
+        orderId: string | null;
+      }
+    >();
     try {
       const botDb = new DatabaseSync(botDbPath);
       try {
         botDb.exec('PRAGMA busy_timeout = 5000;');
+        const cols = botDb
+          .prepare('PRAGMA table_info(stock_items)')
+          .all() as Array<{ name: string }>;
+        const colNames = new Set(cols.map((c) => c.name));
+        const selectSoldTo = colNames.has('sold_to_user_id') ? 'sold_to_user_id' : 'NULL AS sold_to_user_id';
+        const selectSoldAt = colNames.has('sold_at') ? 'sold_at' : 'NULL AS sold_at';
+        const selectOrder = colNames.has('reserved_by_order_id')
+          ? 'reserved_by_order_id'
+          : 'NULL AS reserved_by_order_id';
+
         const rows = botDb
           .prepare(
-            `SELECT LOWER(CASE WHEN instr(payload, ':') > 0 THEN substr(payload, 1, instr(payload, ':') - 1) ELSE payload END) AS uname
-             FROM stock_items
-             WHERE status IN ('AVAILABLE', 'RESERVED')`
+            `SELECT id,
+                    LOWER(CASE WHEN instr(payload, ':') > 0 THEN substr(payload, 1, instr(payload, ':') - 1) ELSE payload END) AS uname,
+                    status,
+                    ${selectSoldTo},
+                    ${selectSoldAt},
+                    ${selectOrder}
+             FROM stock_items`
           )
-          .all() as Array<{ uname: string }>;
-        activeBotUsernames = new Set(
-          rows.map((r) => String(r.uname || '').trim().toLowerCase()).filter(Boolean)
-        );
+          .all() as Array<{
+          id: number;
+          uname: string;
+          status: string;
+          sold_to_user_id: string | null;
+          sold_at: string | null;
+          reserved_by_order_id: string | null;
+        }>;
+
+        activeBotUsernames = new Set<string>();
+        for (const r of rows) {
+          const uname = String(r.uname || '').trim().toLowerCase();
+          if (!uname) continue;
+          if (r.status === 'AVAILABLE' || r.status === 'RESERVED') {
+            activeBotUsernames.add(uname);
+          } else if (r.status === 'SOLD') {
+            soldBotMap.set(uname, {
+              id: r.id,
+              soldTo: r.sold_to_user_id,
+              soldAt: r.sold_at,
+              orderId: r.reserved_by_order_id,
+            });
+          }
+        }
       } finally {
         botDb.close();
       }
@@ -336,21 +380,64 @@ export class DiscordStockService {
 
     const localSyncedRows = db.raw
       .prepare(
-        `SELECT id, roblox_username
+        `SELECT id, roblox_username, roblox_user_id, credential_id
          FROM discord_account_stock
          WHERE deleted_at IS NULL AND discord_bot_synced = 1`
       )
-      .all() as Array<{ id: string; roblox_username: string }>;
+      .all() as Array<{
+      id: string;
+      roblox_username: string;
+      roblox_user_id: string | null;
+      credential_id: string | null;
+    }>;
 
-    const consumedIds: string[] = [];
+    const consumedRows: typeof localSyncedRows = [];
     for (const row of localSyncedRows) {
       if (!activeBotUsernames.has(row.roblox_username.trim().toLowerCase())) {
-        consumedIds.push(row.id);
+        consumedRows.push(row);
       }
     }
 
-    if (consumedIds.length > 0) {
+    if (consumedRows.length > 0) {
       const now = new Date().toISOString();
+      const consumedIds = consumedRows.map((r) => r.id);
+      const historyEntries: RecordAccountHistoryInput[] = consumedRows.map((row) => {
+        const soldInfo = soldBotMap.get(row.roblox_username.trim().toLowerCase());
+        if (soldInfo) {
+          const rawSoldTo = String(soldInfo.soldTo || '').trim();
+          const isReplace = rawSoldTo.startsWith('REPLACE:');
+          const recipient = isReplace
+            ? rawSoldTo.slice('REPLACE:'.length).trim() || null
+            : rawSoldTo || null;
+          return {
+            robloxUsername: row.roblox_username,
+            robloxUserId: row.roblox_user_id,
+            credentialId: row.credential_id,
+            disposition: isReplace ? 'REPLACE' : 'SOLD',
+            source: 'BOT_DISCORD',
+            recipient,
+            actor: 'discord-bot',
+            notes: isReplace
+              ? 'Warranty replacement via Discord /replace'
+              : soldInfo.orderId
+                ? `Discord Order ${soldInfo.orderId}`
+                : 'Sold via Discord Store Bot',
+            occurredAt: soldInfo.soldAt || now,
+            botItemKey: `bot_sold:${soldInfo.id}`,
+          };
+        }
+        return {
+          robloxUsername: row.roblox_username,
+          robloxUserId: row.roblox_user_id,
+          credentialId: row.credential_id,
+          disposition: 'CLEARED',
+          source: 'BOT_DISCORD',
+          actor: 'discord-bot',
+          notes: 'Dihapus dari stok Bot Discord (/clearstock)',
+          occurredAt: now,
+        };
+      });
+
       db.transaction(() => {
         for (let i = 0; i < consumedIds.length; i += 500) {
           const chunk = consumedIds.slice(i, i + 500);
@@ -363,6 +450,7 @@ export class DiscordStockService {
             )
             .run(now, ...chunk);
         }
+        AccountHistoryService.recordEntries(historyEntries);
         db.logActivity({
           userId: null,
           action: 'RECONCILE_CONSUMED_DISCORD_STOCK',
@@ -387,7 +475,7 @@ export class DiscordStockService {
       readStamp(Number(postMeta?.cnt ?? 0), Number(postMeta?.max_rid ?? 0))
     );
 
-    return consumedIds.length;
+    return consumedRows.length;
   }
 
   /**
@@ -416,11 +504,16 @@ export class DiscordStockService {
 
     const syncedRows = db.raw
       .prepare(
-        `SELECT id, roblox_username
+        `SELECT id, roblox_username, roblox_user_id, credential_id
          FROM discord_account_stock
          WHERE deleted_at IS NULL AND discord_bot_synced = 1`
       )
-      .all() as Array<{ id: string; roblox_username: string }>;
+      .all() as Array<{
+      id: string;
+      roblox_username: string;
+      roblox_user_id: string | null;
+      credential_id: string | null;
+    }>;
 
     if (syncedRows.length === 0) {
       this.lastRemoteReconcileAtMs = nowMs;
@@ -443,7 +536,19 @@ export class DiscordStockService {
         signal: controller.signal,
       });
       const json = (await res.json().catch(() => null)) as
-        | { ok?: boolean; consumedUsernames?: unknown; error?: string }
+        | {
+            ok?: boolean;
+            consumedUsernames?: unknown;
+            consumedDetails?: Array<{
+              username?: string;
+              reason?: 'SOLD' | 'REPLACE' | 'CLEARED';
+              recipient?: string | null;
+              orderId?: string | null;
+              occurredAt?: string | null;
+              botItemId?: number | null;
+            }>;
+            error?: string;
+          }
         | null;
 
       if (!res.ok || !json?.ok || !Array.isArray(json.consumedUsernames)) {
@@ -453,6 +558,30 @@ export class DiscordStockService {
         };
       }
 
+      const detailByLower = new Map<
+        string,
+        {
+          reason: 'SOLD' | 'REPLACE' | 'CLEARED';
+          recipient: string | null;
+          orderId: string | null;
+          occurredAt: string | null;
+          botItemId: number | null;
+        }
+      >();
+      if (Array.isArray(json.consumedDetails)) {
+        for (const d of json.consumedDetails) {
+          const u = String(d?.username || '').trim().toLowerCase();
+          if (!u) continue;
+          detailByLower.set(u, {
+            reason: d.reason === 'REPLACE' || d.reason === 'CLEARED' ? d.reason : 'SOLD',
+            recipient: d.recipient ?? null,
+            orderId: d.orderId ?? null,
+            occurredAt: d.occurredAt ?? null,
+            botItemId: typeof d.botItemId === 'number' ? d.botItemId : null,
+          });
+        }
+      }
+
       const consumedSet = new Set(
         json.consumedUsernames.map((u) => String(u ?? '').trim().toLowerCase()).filter(Boolean)
       );
@@ -460,12 +589,38 @@ export class DiscordStockService {
         return { removedCount: 0, error: null };
       }
 
-      const consumedIds = syncedRows
-        .filter((r) => consumedSet.has(r.roblox_username.trim().toLowerCase()))
-        .map((r) => r.id);
+      const consumedRows = syncedRows.filter((r) =>
+        consumedSet.has(r.roblox_username.trim().toLowerCase())
+      );
 
-      if (consumedIds.length > 0) {
+      if (consumedRows.length > 0) {
         const now = new Date().toISOString();
+        const consumedIds = consumedRows.map((r) => r.id);
+        const historyEntries: RecordAccountHistoryInput[] = consumedRows.map((row) => {
+          const info = detailByLower.get(row.roblox_username.trim().toLowerCase());
+          const reason = info?.reason ?? 'SOLD';
+          return {
+            robloxUsername: row.roblox_username,
+            robloxUserId: row.roblox_user_id,
+            credentialId: row.credential_id,
+            disposition: reason,
+            source: 'BOT_DISCORD',
+            recipient: info?.recipient ?? null,
+            actor: 'discord-bot',
+            notes:
+              reason === 'REPLACE'
+                ? 'Warranty replacement via Discord /replace'
+                : reason === 'CLEARED'
+                  ? 'Dihapus dari stok Bot Discord (/clearstock)'
+                  : info?.orderId
+                    ? `Discord Order ${info.orderId}`
+                    : 'Sold via Discord Store Bot',
+            occurredAt: info?.occurredAt || now,
+            botItemKey:
+              info?.botItemId != null ? `bot_sold:${info.botItemId}` : null,
+          };
+        });
+
         db.transaction(() => {
           for (let i = 0; i < consumedIds.length; i += 500) {
             const chunk = consumedIds.slice(i, i + 500);
@@ -478,6 +633,7 @@ export class DiscordStockService {
               )
               .run(now, ...chunk);
           }
+          AccountHistoryService.recordEntries(historyEntries);
           db.logActivity({
             userId: null,
             action: 'RECONCILE_CONSUMED_DISCORD_STOCK',
@@ -490,7 +646,7 @@ export class DiscordStockService {
         });
       }
 
-      return { removedCount: consumedIds.length, error: null };
+      return { removedCount: consumedRows.length, error: null };
     } catch (err) {
       return {
         removedCount: 0,
@@ -1117,11 +1273,12 @@ export class DiscordStockService {
     let lines: string[] = [];
     let syncedPayloadsToRemove: string[] = [];
     let remainingCount = 0;
+    const actor = AccountHistoryService.resolveActorName(params.performedById);
 
     db.transaction(() => {
       const rows = db.raw
         .prepare(
-          `SELECT id, roblox_username, credential_id, discord_bot_synced
+          `SELECT id, roblox_username, roblox_user_id, credential_id, discord_bot_synced
            FROM discord_account_stock
            ${whereClause}
            ORDER BY deposited_at ${sortDir}, rowid ${sortDir}
@@ -1130,6 +1287,7 @@ export class DiscordStockService {
         .all(...values, quantity) as Array<{
         id: string;
         roblox_username: string;
+        roblox_user_id: string | null;
         credential_id: string | null;
         discord_bot_synced: number;
       }>;
@@ -1150,10 +1308,6 @@ export class DiscordStockService {
         .filter((line) => line.length > 0);
       takenIds = rows.map((r) => r.id);
 
-      const credIds = Array.from(
-        new Set(rows.map((r) => r.credential_id).filter((cid): cid is string => Boolean(cid)))
-      );
-
       for (let i = 0; i < takenIds.length; i += 500) {
         const chunk = takenIds.slice(i, i + 500);
         const placeholders = chunk.map(() => '?').join(',');
@@ -1166,20 +1320,18 @@ export class DiscordStockService {
           .run(now, ...chunk);
       }
 
-      for (let i = 0; i < credIds.length; i += 500) {
-        const chunk = credIds.slice(i, i + 500);
-        const placeholders = chunk.map(() => '?').join(',');
-        db.raw
-          .prepare(
-            `UPDATE credential_metadata
-             SET deleted_at = ?, updated_at = ?
-             WHERE deleted_at IS NULL
-               AND id IN (${placeholders})
-               AND id NOT IN (SELECT credential_id FROM accounts WHERE deleted_at IS NULL AND credential_id IS NOT NULL)
-               AND id NOT IN (SELECT credential_id FROM discord_account_stock WHERE deleted_at IS NULL AND credential_id IS NOT NULL)`
-          )
-          .run(now, now, ...chunk);
-      }
+      AccountHistoryService.recordEntries(
+        rows.map((r) => ({
+          robloxUsername: r.roblox_username,
+          robloxUserId: r.roblox_user_id,
+          credentialId: r.credential_id,
+          disposition: 'TAKEN_DISCORD',
+          source: 'DISCORD_STOCK',
+          actor,
+          notes: `Ambil & hapus stok Discord (${rows.length} akun, ${params.order === 'newest' ? 'LIFO' : 'FIFO'})`,
+          occurredAt: now,
+        }))
+      );
 
       const remRow = db.raw
         .prepare('SELECT COUNT(*) AS total FROM discord_account_stock WHERE deleted_at IS NULL')
@@ -1200,70 +1352,10 @@ export class DiscordStockService {
       });
     });
 
-    // Best-effort cleanup of matching AVAILABLE payloads in Discord Bot (Remote HTTP or Local SQLite)
-    let botRemovedCount = 0;
-    if (syncedPayloadsToRemove.length > 0) {
-      const stored = this.loadStoredConfig();
-      const remoteUrls = !params.customBotDbPath
-        ? normalizeRemoteSyncUrls(stored.remoteSyncUrl)
-        : null;
-      if (remoteUrls) {
-        const secret = this.resolveRemoteSecret(stored);
-        if (secret) {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 9_000);
-          try {
-            const res = await fetch(remoteUrls.removeStockUrl, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${secret}`,
-              },
-              body: JSON.stringify({ lines: syncedPayloadsToRemove }),
-              signal: controller.signal,
-            });
-            const json = (await res.json().catch(() => null)) as
-              | { ok?: boolean; removedCount?: number }
-              | null;
-            if (res.ok && json?.ok) {
-              botRemovedCount = Number(json.removedCount ?? 0);
-            }
-          } catch {
-            // ignore remote removal errors so manual take still succeeds
-          } finally {
-            clearTimeout(timer);
-          }
-        }
-      } else {
-        const botDbPath = this.resolveBotDbPath(params.customBotDbPath);
-        if (fs.existsSync(botDbPath)) {
-          try {
-            const botDb = new DatabaseSync(botDbPath);
-            try {
-              botDb.exec('PRAGMA busy_timeout = 5000;');
-              const deleteAvailable = botDb.prepare(
-                "DELETE FROM stock_items WHERE payload = ? AND status = 'AVAILABLE'"
-              );
-              botDb.exec('BEGIN IMMEDIATE');
-              try {
-                for (const payload of syncedPayloadsToRemove) {
-                  const res = deleteAvailable.run(payload);
-                  botRemovedCount += Number(res.changes ?? 0);
-                }
-                botDb.exec('COMMIT');
-              } catch (err) {
-                botDb.exec('ROLLBACK');
-                throw err;
-              }
-            } finally {
-              botDb.close();
-            }
-          } catch {
-            // ignore local bot DB sync cleanup errors so manual take still succeeds
-          }
-        }
-      }
-    }
+    const botRemovedCount = await this.removeAvailablePayloadsFromBot(
+      syncedPayloadsToRemove,
+      params.customBotDbPath
+    );
 
     return {
       takenCount: lines.length,
@@ -1276,28 +1368,329 @@ export class DiscordStockService {
     };
   }
 
+  private static async removeAvailablePayloadsFromBot(
+    payloads: string[],
+    customBotDbPath?: string
+  ): Promise<number> {
+    if (!payloads.length) return 0;
+    let botRemovedCount = 0;
+    const stored = this.loadStoredConfig();
+    const remoteUrls = !customBotDbPath ? normalizeRemoteSyncUrls(stored.remoteSyncUrl) : null;
+
+    if (remoteUrls) {
+      const secret = this.resolveRemoteSecret(stored);
+      if (secret) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 9_000);
+        try {
+          const res = await fetch(remoteUrls.removeStockUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${secret}`,
+            },
+            body: JSON.stringify({ lines: payloads }),
+            signal: controller.signal,
+          });
+          const json = (await res.json().catch(() => null)) as
+            | { ok?: boolean; removedCount?: number }
+            | null;
+          if (res.ok && json?.ok) {
+            botRemovedCount = Number(json.removedCount ?? 0);
+          }
+        } catch {
+          // ignore remote removal errors
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      return botRemovedCount;
+    }
+
+    const botDbPath = this.resolveBotDbPath(customBotDbPath);
+    if (fs.existsSync(botDbPath)) {
+      try {
+        const botDb = new DatabaseSync(botDbPath);
+        try {
+          botDb.exec('PRAGMA busy_timeout = 5000;');
+          const deleteAvailable = botDb.prepare(
+            "DELETE FROM stock_items WHERE payload = ? AND status = 'AVAILABLE'"
+          );
+          botDb.exec('BEGIN IMMEDIATE');
+          try {
+            for (const payload of payloads) {
+              const res = deleteAvailable.run(payload);
+              botRemovedCount += Number(res.changes ?? 0);
+            }
+            botDb.exec('COMMIT');
+          } catch (err) {
+            botDb.exec('ROLLBACK');
+            throw err;
+          }
+        } finally {
+          botDb.close();
+        }
+      } catch {
+        // ignore local bot DB cleanup errors
+      }
+    }
+    return botRemovedCount;
+  }
+
+  /**
+   * Moves accounts from `discord_account_stock` back to `accounts` (Account Vault)
+   * and removes matching AVAILABLE stock payloads from the Discord bot so they cannot be sold.
+   */
+  public static async returnDiscordStockToVault(params: {
+    quantity?: number;
+    ids?: string[];
+    order?: 'oldest' | 'newest';
+    search?: string;
+    syncFilter?: 'ALL' | 'SYNCED' | 'PENDING';
+    performedById?: string | null;
+    customBotDbPath?: string;
+  }): Promise<{
+    movedCount: number;
+    botRemovedCount: number;
+    remainingDiscordStock: number;
+    status: DiscordStockStatusDTO;
+  }> {
+    // Reconcile first so sold/replaced Discord accounts are never moved back into Account Vault
+    this.reconcileConsumedFromLocalBot(params.customBotDbPath, true);
+    if (!params.customBotDbPath) {
+      await this.reconcileConsumedFromRemoteBot(true);
+    }
+
+    const now = new Date().toISOString();
+    const sortDir = params.order === 'newest' ? 'DESC' : 'ASC';
+
+    let movedCount = 0;
+    let remainingDiscordStock = 0;
+    const syncedPayloadsToRemove: string[] = [];
+
+    db.transaction(() => {
+      let rows: Array<{
+        id: string;
+        source_account_id: string | null;
+        roblox_username: string;
+        roblox_user_id: string | null;
+        credential_id: string | null;
+        discord_bot_synced: number;
+        deposited_at: string;
+      }> = [];
+
+      if (Array.isArray(params.ids) && params.ids.length > 0) {
+        const uniqueIds = Array.from(new Set(params.ids.map((id) => id.trim()).filter(Boolean)));
+        for (let i = 0; i < uniqueIds.length; i += 500) {
+          const chunk = uniqueIds.slice(i, i + 500);
+          const placeholders = chunk.map(() => '?').join(',');
+          const found = db.raw
+            .prepare(
+              `SELECT id, source_account_id, roblox_username, roblox_user_id, credential_id, discord_bot_synced, deposited_at
+               FROM discord_account_stock
+               WHERE deleted_at IS NULL AND id IN (${placeholders})`
+            )
+            .all(...chunk) as typeof rows;
+          rows.push(...found);
+        }
+      } else {
+        const quantity = Math.max(1, Math.min(5000, Math.floor(Number(params.quantity) || 1)));
+        const conditions: string[] = ['deleted_at IS NULL'];
+        const values: Array<string | number> = [];
+
+        if (params.search && params.search.trim()) {
+          conditions.push(
+            "(LOWER(roblox_username) LIKE ? OR LOWER(COALESCE(roblox_user_id, '')) LIKE ?)"
+          );
+          const pat = `%${params.search.trim().toLowerCase()}%`;
+          values.push(pat, pat);
+        }
+        if (params.syncFilter === 'SYNCED') {
+          conditions.push('discord_bot_synced = 1');
+        } else if (params.syncFilter === 'PENDING') {
+          conditions.push('discord_bot_synced = 0');
+        }
+
+        rows = db.raw
+          .prepare(
+            `SELECT id, source_account_id, roblox_username, roblox_user_id, credential_id, discord_bot_synced, deposited_at
+             FROM discord_account_stock
+             WHERE ${conditions.join(' AND ')}
+             ORDER BY deposited_at ${sortDir}, rowid ${sortDir}
+             LIMIT ?`
+          )
+          .all(...values, quantity) as typeof rows;
+      }
+
+      if (rows.length === 0) {
+        const remRow = db.raw
+          .prepare('SELECT COUNT(*) AS total FROM discord_account_stock WHERE deleted_at IS NULL')
+          .get() as { total: number };
+        remainingDiscordStock = Number(remRow?.total ?? 0);
+        return;
+      }
+
+      const findAccountById = db.raw.prepare('SELECT id FROM accounts WHERE id = ?');
+      const findAccountByUsername = db.raw.prepare(
+        'SELECT id FROM accounts WHERE LOWER(roblox_username) = LOWER(?) LIMIT 1'
+      );
+      const restoreAccount = db.raw.prepare(
+        `UPDATE accounts
+         SET deleted_at = NULL,
+             registration_status = 'REGISTERED',
+             credential_id = COALESCE(credential_id, ?),
+             updated_at = ?
+         WHERE id = ?`
+      );
+      const insertAccount = db.raw.prepare(
+        `INSERT INTO accounts (
+           id, roblox_username, roblox_user_id, credential_id, category,
+           registration_status, verification_status, notes, tags_json, created_by_id,
+           created_at, updated_at, deleted_at
+         )
+         VALUES (?, ?, ?, ?, 'STANDARD', 'REGISTERED', 'VERIFIED', ?, ?, ?, ?, ?, NULL)`
+      );
+      const softDeleteStock = db.raw.prepare(
+        'UPDATE discord_account_stock SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL'
+      );
+
+      for (const row of rows) {
+        if (row.discord_bot_synced === 1) {
+          const line = CredentialVault.formatAccountCredentialLine(
+            row.roblox_username,
+            row.credential_id
+          ).trim();
+          if (line) syncedPayloadsToRemove.push(line);
+        }
+
+        const existingById = row.source_account_id
+          ? (findAccountById.get(row.source_account_id) as { id: string } | undefined)
+          : undefined;
+        const existingByName = !existingById
+          ? (findAccountByUsername.get(row.roblox_username) as { id: string } | undefined)
+          : undefined;
+        const targetAccountId = existingById?.id ?? existingByName?.id ?? null;
+
+        if (targetAccountId) {
+          restoreAccount.run(row.credential_id, now, targetAccountId);
+        } else {
+          insertAccount.run(
+            crypto.randomUUID(),
+            row.roblox_username,
+            row.roblox_user_id,
+            row.credential_id,
+            'Dipindahkan kembali dari Stock Akun Discord',
+            JSON.stringify(['from-discord-stock']),
+            params.performedById ?? null,
+            row.deposited_at || now,
+            now
+          );
+        }
+
+        const delRes = softDeleteStock.run(now, row.id);
+        if (Number(delRes.changes ?? 0) > 0) {
+          movedCount++;
+        }
+      }
+
+      const remRow = db.raw
+        .prepare('SELECT COUNT(*) AS total FROM discord_account_stock WHERE deleted_at IS NULL')
+        .get() as { total: number };
+      remainingDiscordStock = Number(remRow?.total ?? 0);
+
+      if (movedCount > 0) {
+        db.logActivity({
+          userId: params.performedById ?? null,
+          action: 'RETURN_DISCORD_STOCK_TO_VAULT',
+          entityType: 'DISCORD_STOCK',
+          details: {
+            movedCount,
+            remainingDiscordStock,
+            order: params.order ?? 'oldest',
+          },
+        });
+      }
+    });
+
+    const botRemovedCount = await this.removeAvailablePayloadsFromBot(
+      syncedPayloadsToRemove,
+      params.customBotDbPath
+    );
+
+    return {
+      movedCount,
+      botRemovedCount,
+      remainingDiscordStock,
+      status: this.getStatus(params.customBotDbPath),
+    };
+  }
+
   public static deleteDiscordStock(params: {
     ids?: string[];
     clearAll?: boolean;
     performedById?: string | null;
   }): { deletedCount: number } {
     const now = new Date().toISOString();
+    const actor = AccountHistoryService.resolveActorName(params.performedById);
     let deletedCount = 0;
 
     db.transaction(() => {
+      let targetRows: Array<{
+        id: string;
+        roblox_username: string;
+        roblox_user_id: string | null;
+        credential_id: string | null;
+      }> = [];
+
       if (params.clearAll) {
+        targetRows = db.raw
+          .prepare(
+            `SELECT id, roblox_username, roblox_user_id, credential_id
+             FROM discord_account_stock
+             WHERE deleted_at IS NULL`
+          )
+          .all() as typeof targetRows;
         const res = db.raw
           .prepare('UPDATE discord_account_stock SET deleted_at = ? WHERE deleted_at IS NULL')
           .run(now);
         deletedCount = Number(res.changes ?? 0);
       } else if (Array.isArray(params.ids) && params.ids.length > 0) {
-        const stmt = db.raw.prepare(
-          'UPDATE discord_account_stock SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL'
-        );
-        for (const id of params.ids) {
-          const res = stmt.run(now, id);
+        const uniqueIds = Array.from(new Set(params.ids.map((id) => id.trim()).filter(Boolean)));
+        for (let i = 0; i < uniqueIds.length; i += 500) {
+          const chunk = uniqueIds.slice(i, i + 500);
+          const placeholders = chunk.map(() => '?').join(',');
+          const found = db.raw
+            .prepare(
+              `SELECT id, roblox_username, roblox_user_id, credential_id
+               FROM discord_account_stock
+               WHERE deleted_at IS NULL AND id IN (${placeholders})`
+            )
+            .all(...chunk) as typeof targetRows;
+          targetRows.push(...found);
+          const res = db.raw
+            .prepare(
+              `UPDATE discord_account_stock SET deleted_at = ? WHERE deleted_at IS NULL AND id IN (${placeholders})`
+            )
+            .run(now, ...chunk);
           deletedCount += Number(res.changes ?? 0);
         }
+      }
+
+      if (targetRows.length > 0) {
+        AccountHistoryService.recordEntries(
+          targetRows.map((r) => ({
+            robloxUsername: r.roblox_username,
+            robloxUserId: r.roblox_user_id,
+            credentialId: r.credential_id,
+            disposition: 'CLEARED',
+            source: 'DISCORD_STOCK',
+            actor,
+            notes: params.clearAll
+              ? `Hapus semua (${targetRows.length} akun) dari Stock Akun Discord`
+              : 'Dihapus manual dari Stock Akun Discord',
+            occurredAt: now,
+          }))
+        );
       }
 
       if (deletedCount > 0) {

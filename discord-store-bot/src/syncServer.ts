@@ -154,11 +154,13 @@ export async function startRemoteSyncServer(params: {
         const usernames = Array.isArray(body.usernames)
           ? body.usernames.map((u) => String(u ?? '').trim()).filter((u) => u.length > 0)
           : [];
-        const consumedUsernames = params.store.findConsumedUsernames(usernames);
+        const consumedDetails = params.store.findConsumedDetails(usernames);
+        const consumedUsernames = consumedDetails.map((d) => d.username);
         const fresh = params.store.getProduct('fresh');
         sendJson(res, 200, {
           ok: true,
           consumedUsernames,
+          consumedDetails,
           availableStock: fresh?.availableStock ?? 0,
         });
         return;
