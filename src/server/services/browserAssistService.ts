@@ -2636,32 +2636,6 @@ export class BrowserAssistService {
         dataSaver,
         blockHeavyMedia,
       });
-      if (localBridge && !this.stopRequested) {
-        this.updateStatus(candidate.id, {
-          candidateId: candidate.id,
-          candidateUsername: candidate.candidate_username,
-          workerId,
-          browserVariant: label,
-          status: 'LAUNCHING',
-          message: `Worker #${workerId}: Pre-check IP proxy (anti-roblox.cn)...`,
-        });
-        const precheck = await localBridge.precheckRobloxAccess({
-          maxRotations: 8,
-          timeoutMs: 6500,
-        });
-        if (this.stopRequested) {
-          return this.updateStatus(candidate.id, {
-            status: 'CANCELED',
-            message: `Worker #${workerId}: Dihentikan saat pre-check proxy.`,
-          });
-        }
-        if (!precheck.ok) {
-          return this.updateStatus(candidate.id, {
-            status: 'ERROR',
-            message: `Worker #${workerId}: Pre-check gagal (${precheck.reason || 'IP China / proxy mati'}) setelah ${precheck.rotated + 1} IP — batal buka Firefox!`,
-          });
-        }
-      }
     }
 
     // Persiapkan profil worker di LUAR withBrowserLaunchGate agar disk I/O tidak memblokir spawn worker lain.

@@ -657,9 +657,10 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
 
     it('blocks telemetry/safebrowsing/heavy-media locally in LocalProxyBridge data-saver without hitting upstream while preserving Roblox/CAPTCHA hosts', async () => {
       expect(isBlockedByDataSaver('safebrowsing.googleapis.com', { dataSaver: true })).toBe(true);
-      expect(isBlockedByDataSaver('metrics.roblox.com', { dataSaver: true })).toBe(true);
-      expect(isBlockedByDataSaver('ecsv2.roblox.com', { dataSaver: true })).toBe(true);
-      expect(isBlockedByDataSaver('locale.roblox.com', { dataSaver: true })).toBe(true);
+      // Pastikan domain internal CreateAccount (metrics/ecsv2/locale) TIDAK diblokir 403 agar tidak memicu "Please try again"
+      expect(isBlockedByDataSaver('metrics.roblox.com', { dataSaver: true })).toBe(false);
+      expect(isBlockedByDataSaver('ecsv2.roblox.com', { dataSaver: true })).toBe(false);
+      expect(isBlockedByDataSaver('locale.roblox.com', { dataSaver: true })).toBe(false);
       expect(isBlockedByDataSaver('clients2.google.com', { dataSaver: true })).toBe(true);
       expect(isBlockedByDataSaver('mozilla.cloudflare-dns.com', { dataSaver: true })).toBe(true);
       expect(isBlockedByDataSaver('ciscobinary.openh264.org', { dataSaver: true })).toBe(true);
@@ -2366,13 +2367,14 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         await new Promise<void>((resolve) => mockServer.close(() => resolve()));
       }
 
-      // 2) Verify userscript v1.5.5 includes Step 2 unknown-error watcher, roblox.cn fast-abort, & pushState hook
+      // 2) Verify userscript v1.5.6 includes single-click submit, Step 2 unknown-error watcher, roblox.cn fast-abort, & pushState hook
       const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.5.5');
+      expect(us).toContain('@version      1.5.6');
       expect(us).toContain('https://www.roblox.cn/*');
       expect(us).toContain('manual-error-signal');
       expect(us).toContain('startStep2ErrorWatcher');
       expect(us).toContain('origPushState');
+      expect(us).not.toContain("dispatchEvent(new MouseEvent('click'");
       expect(() => new Function(us)).not.toThrow();
 
       // 3) Verify Flame Proxy sticky format (-package-premium-country-th-session-XXXX-time-10) rotates uniquely per account

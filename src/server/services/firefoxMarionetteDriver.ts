@@ -506,15 +506,16 @@ export function copyFirefoxProfileSnapshot(params: {
     relocateProfileExtensionPaths(targetDir);
   }
 
-  // Pada reset antar-akun, hapus sisa storage/default origin web non-ekstensi (roblox, arkose, dll.)
+  // Pada reset antar-akun, hapus sisa storage/default & storage/permanent origin web non-ekstensi (roblox, arkose, dll.)
   if (params.onlyMutableState) {
-    const dstStorageDefault = path.join(targetDir, 'storage', 'default');
-    if (fs.existsSync(dstStorageDefault)) {
+    for (const bucket of ['default', 'permanent']) {
+      const dstStorageBucket = path.join(targetDir, 'storage', bucket);
+      if (!fs.existsSync(dstStorageBucket)) continue;
       try {
-        for (const entry of fs.readdirSync(dstStorageDefault)) {
+        for (const entry of fs.readdirSync(dstStorageBucket)) {
           if (entry.startsWith('moz-extension+++') || entry === 'chrome') continue;
           try {
-            fs.rmSync(path.join(dstStorageDefault, entry), { recursive: true, force: true });
+            fs.rmSync(path.join(dstStorageBucket, entry), { recursive: true, force: true });
           } catch {
             // ignore
           }
@@ -719,7 +720,7 @@ export function buildFirefoxUniqueAccountFingerprintPrefs(): string[] {
     `user_pref("dom.maxHardwareConcurrency", ${cores});`,
     `user_pref("intl.accept_languages", ${JSON.stringify(acceptLang)});`,
     'user_pref("privacy.partition.network_state", true);',
-    'user_pref("privacy.partition.always_partition_third_party_non_cookie_storage", true);',
+    'user_pref("privacy.partition.always_partition_third_party_non_cookie_storage", false);',
     'user_pref("dom.battery.enabled", false);',
     'user_pref("device.sensors.enabled", false);',
     'user_pref("geo.enabled", false);',

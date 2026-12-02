@@ -175,27 +175,28 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         return /(?:^|;\\s*)_px3=/.test(document.cookie || '');
       };
 
+      var hasChallengeModal = function() {
+        return Boolean(document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"], iframe[src*="challenge"], iframe[title*="Verification"], iframe[title*="verification"], [data-testid*="challenge"], #arkose-iframe'));
+      };
+
+      var isButtonBusy = function(b) {
+        if (!b) return false;
+        if (b.disabled) return true;
+        if (typeof b.getAttribute === 'function' && b.getAttribute('aria-busy') === 'true') return true;
+        if (typeof b.querySelector === 'function' && b.querySelector('[role="progressbar"], .spinner, .loading')) return true;
+        return false;
+      };
+
       var triggerButtonClick = function(btn) {
-        if (!btn || btn.disabled) return false;
+        if (!btn || isButtonBusy(btn)) return false;
         try {
           if (typeof btn.scrollIntoView === 'function') {
             btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
           }
         } catch (_e) {}
         try { btn.focus(); } catch (_e) {}
+        // Kirim 1 klik tunggal saja (JANGAN dispatchEvent click kedua di tick yang sama agar tidak double-submit POST /v2/signup)
         btn.click();
-        // Watchdog: simulasikan urutan Pointer+Mouse event lengkap agar React 18 handler pasti terpanggil
-        try {
-          var rect = btn.getBoundingClientRect();
-          var cx = rect.left + rect.width / 2;
-          var cy = rect.top + rect.height / 2;
-          var evOpts = { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: 0, pointerId: 1, pointerType: 'mouse' };
-          btn.dispatchEvent(new PointerEvent('pointerdown', evOpts));
-          btn.dispatchEvent(new MouseEvent('mousedown', evOpts));
-          btn.dispatchEvent(new PointerEvent('pointerup', evOpts));
-          btn.dispatchEvent(new MouseEvent('mouseup', evOpts));
-          btn.dispatchEvent(new MouseEvent('click', evOpts));
-        } catch (_e) {}
         return true;
       };
 
@@ -260,15 +261,15 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                 v1Clicking = true;
                 setTimeout(function() {
                   var latestBtn = findV1SignupBtn();
-                  if (latestBtn && !latestBtn.disabled) {
+                  if (latestBtn && !isButtonBusy(latestBtn)) {
                     triggerButtonClick(latestBtn);
-                    // Watchdog: verifikasi klik Sign Up berhasil (tombol disabled/hilang atau captcha muncul), retry jika belum
-                    var wdV1Count = 0;
+                    // Watchdog tenang: pantau tiap 500ms, hanya retry 1x setelah 5.5s jika tombol belum bereaksi (cegah double-submit di proxy mobile)
+                    var v1ClickedAt = Date.now();
+                    var v1Retried = false;
                     var wdV1Timer = setInterval(function() {
-                      wdV1Count++;
                       var curBtn = findV1SignupBtn();
-                      var captcha = document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
-                      if (!curBtn || curBtn.disabled || captcha) {
+                      var elapsedV1 = Date.now() - v1ClickedAt;
+                      if (!curBtn || isButtonBusy(curBtn) || hasChallengeModal()) {
                         clearInterval(wdV1Timer);
                         clearInterval(v1Timer);
                         resolve({
@@ -280,16 +281,16 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                         });
                         return;
                       }
-                      if (wdV1Count >= 6) {
-                        clearInterval(wdV1Timer);
-                        v1Clicking = false;
+                      if (!v1Retried && elapsedV1 >= 5500) {
+                        v1Retried = true;
+                        triggerButtonClick(curBtn);
                         return;
                       }
-                      triggerButtonClick(curBtn);
-                      if (wdV1Count === 3 && curBtn.form && typeof curBtn.form.requestSubmit === 'function') {
-                        try { curBtn.form.requestSubmit(curBtn); } catch (_e) {}
+                      if (elapsedV1 >= 12000) {
+                        clearInterval(wdV1Timer);
+                        v1Clicking = false;
                       }
-                    }, 800);
+                    }, 500);
                     return;
                   }
                   v1Clicking = false;
@@ -354,17 +355,17 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                   subClicking = true;
                   setTimeout(function() {
                     var latestBtn = findAddPasswordBtn();
-                    if (latestBtn && !latestBtn.disabled) {
+                    if (latestBtn && !isButtonBusy(latestBtn)) {
                       triggerButtonClick(latestBtn);
-                      // Watchdog tenang untuk proxy mobile: beri jeda 1800ms agar tidak double-submit POST /v2/signup saat HProxy agak lambat
-                      var wdApCount = 0;
+                      // Watchdog tenang untuk proxy mobile: pantau tiap 500ms, tunggu minimal 5.5 detik sebelum retry tunggal agar tidak spam POST /v2/signup
+                      var apClickedAt = Date.now();
+                      var apRetried = false;
                       var wdApTimer = setInterval(function() {
-                        wdApCount++;
                         var curBtn = findAddPasswordBtn();
-                        var captcha = document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
+                        var elapsedAp = Date.now() - apClickedAt;
                         var panelErrTxt = ((document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document.body).innerText || '');
                         var hasFatalStep2Err = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts/i.test(panelErrTxt);
-                        if (!curBtn || curBtn.disabled || curBtn.getAttribute('aria-busy') === 'true' || captcha || hasFatalStep2Err) {
+                        if (!curBtn || isButtonBusy(curBtn) || hasChallengeModal() || hasFatalStep2Err) {
                           clearInterval(wdApTimer);
                           clearInterval(subTimer);
                           resolve({
@@ -376,16 +377,16 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                           });
                           return;
                         }
-                        if (wdApCount >= 4) {
-                          clearInterval(wdApTimer);
-                          subClicking = false;
+                        if (!apRetried && elapsedAp >= 5500) {
+                          apRetried = true;
+                          triggerButtonClick(curBtn);
                           return;
                         }
-                        triggerButtonClick(curBtn);
-                        if (wdApCount === 2 && curBtn.form && typeof curBtn.form.requestSubmit === 'function') {
-                          try { curBtn.form.requestSubmit(curBtn); } catch (_e) {}
+                        if (elapsedAp >= 12000) {
+                          clearInterval(wdApTimer);
+                          subClicking = false;
                         }
-                      }, 1800);
+                      }, 500);
                       return;
                     }
                     subClicking = false;
@@ -898,39 +899,37 @@ export async function runRobloxAutofillInMarionette(
             );
             if (addBtnId) {
               await session.clickElement(addBtnId).catch(() => {});
+            } else {
+              await session
+                .executeScript(
+                  `var b=document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
+                   if(b && !b.disabled) b.click();`
+                )
+                .catch(() => {});
             }
-            // Watchdog: klik JS + PointerEvent + requestSubmit, lalu verifikasi tombol bereaksi
-            await session
-              .executeScript(
-                `var b=document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
-                 if(b && !b.disabled){
-                   b.click();
-                   try{var r=b.getBoundingClientRect();var o={bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0,pointerId:1,pointerType:'mouse'};b.dispatchEvent(new PointerEvent('pointerdown',o));b.dispatchEvent(new MouseEvent('mousedown',o));b.dispatchEvent(new PointerEvent('pointerup',o));b.dispatchEvent(new MouseEvent('mouseup',o));b.dispatchEvent(new MouseEvent('click',o));}catch(_){}
-                   if(b.form && typeof b.form.requestSubmit==='function') try{b.form.requestSubmit(b);}catch(_){}
-                 }`
-              )
-              .catch(() => {});
-            // Verifikasi watchdog: tombol harus disabled/hilang atau captcha muncul
-            for (let wd = 0; wd < 6; wd++) {
-              await new Promise((r) => setTimeout(r, 700));
+            // Verifikasi tenang: tunggu hingga tombol disabled/hilang atau modal verifikasi muncul tanpa double-submit
+            for (let wd = 0; wd < 12; wd++) {
+              await new Promise((r) => setTimeout(r, 500));
               const btnGone = await session
                 .executeScript<boolean>(
                   `var b=document.querySelector('button[aria-label="Add password"]:not([disabled]), form[data-testid="add-auth-method-page"] button[type="submit"]:not([disabled]), [data-testid="password-auth-method"] button[type="submit"]:not([disabled])');
-                   var cap=document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
-                   return !b || Boolean(cap);`
+                   var busy=Boolean(b && (b.getAttribute('aria-busy')==='true' || b.querySelector('[role="progressbar"], .spinner, .loading')));
+                   var cap=document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"], iframe[src*="challenge"], [data-testid*="challenge"]');
+                   return !b || busy || Boolean(cap);`
                 )
                 .catch(() => false);
               if (btnGone) {
                 submitClicked = true;
                 break;
               }
-              // Re-klik watchdog
-              await session
-                .executeScript(
-                  `var b=document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
-                   if(b && !b.disabled){b.click();try{var r=b.getBoundingClientRect();var o={bubbles:true,cancelable:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0,pointerId:1,pointerType:'mouse'};b.dispatchEvent(new PointerEvent('pointerdown',o));b.dispatchEvent(new MouseEvent('mousedown',o));b.dispatchEvent(new PointerEvent('pointerup',o));b.dispatchEvent(new MouseEvent('mouseup',o));b.dispatchEvent(new MouseEvent('click',o));}catch(_){}if(b.form && typeof b.form.requestSubmit==='function') try{b.form.requestSubmit(b);}catch(_){}}`
-                )
-                .catch(() => {});
+              if (wd === 10) {
+                await session
+                  .executeScript(
+                    `var b=document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
+                     if(b && !b.disabled) b.click();`
+                  )
+                  .catch(() => {});
+              }
             }
             if (submitClicked) break;
             // Jika watchdog gagal verifikasi, lanjut outer while loop untuk retry berikutnya
@@ -1072,8 +1071,8 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.5.5
-// @description  Isi otomatis form CreateAccount Roblox per-worker (cookie loopback bersih, warmup PX, auto-recovery username, anti-double-submit Step 2, fail-fast Step 2 unknown error & roblox.cn, event-driven SPA /home cutoff 0-kuota)
+// @version      1.5.6
+// @description  Isi otomatis form CreateAccount Roblox per-worker (single-click anti-double-submit, watchdog tenang 5.5s untuk proxy mobile, fail-fast Step 2 unknown error & roblox.cn, event-driven SPA /home cutoff)
 // @match        https://www.roblox.com/CreateAccount*
 // @match        https://www.roblox.com/createaccount*
 // @match        https://web.roblox.com/CreateAccount*
@@ -1204,7 +1203,7 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
         return;
       }
 
-      var hasCaptcha = Boolean(document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]'));
+      var hasCaptcha = Boolean(document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"], iframe[src*="challenge"], iframe[title*="Verification"], iframe[title*="verification"], [data-testid*="challenge"], #arkose-iframe'));
       if (hasCaptcha) return;
 
       var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document.body;
@@ -1213,19 +1212,19 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
 
       if (!retriedOnce) {
         retriedOnce = true;
-        retryAtMs = Date.now() + 1800;
+        retryAtMs = Date.now() + 2500;
         setTimeout(function() {
           if (errSignalSent || homeHalted || /\\/home/i.test(location.pathname)) return;
-          if (document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]')) return;
+          if (document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"], iframe[src*="challenge"], iframe[title*="Verification"], iframe[title*="verification"], [data-testid*="challenge"], #arkose-iframe')) return;
           var apBtn = document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"], #signup-button');
           if (apBtn && !apBtn.disabled) {
             try { apBtn.click(); } catch (_e) {}
           }
-        }, 1800);
+        }, 2500);
         return;
       }
 
-      if (Date.now() - retryAtMs >= 3500) {
+      if (Date.now() - retryAtMs >= 5000) {
         errSignalSent = true;
         clearInterval(errWatch);
         var wid = workerIdForErr || resolveWorkerId() || initialWorkerId;
