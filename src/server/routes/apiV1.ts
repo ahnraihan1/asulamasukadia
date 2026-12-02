@@ -16,6 +16,7 @@ import { AccountService } from '../services/accountService.js';
 import { BrowserAssistService } from '../services/browserAssistService.js';
 import { DiscordStockService } from '../services/discordStockService.js';
 import { AccountHistoryService } from '../services/accountHistoryService.js';
+import { BulkToolsService } from '../services/bulkToolsService.js';
 import {
   buildManualBookmarkletHref,
   buildManualUserscriptSource,
@@ -1882,6 +1883,57 @@ apiV1Router.delete(
       ids: parsed.ids,
       clearAll: parsed.clearAll,
       disposition: parsed.disposition,
+      performedById: req.user?.id ?? null,
+    });
+    res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
+// ============================================================================
+// BULK TOOLS (IMPORT ACCOUNTS & DELETE ACCOUNTS BY PASTE) (/api/v1/bulk-tools)
+// ============================================================================
+const bulkToolsImportSchema = z.object({
+  lines: z.array(z.string().max(4096)).min(1).max(10000),
+  target: z.enum(['ACCOUNTS_VAULT', 'DISCORD_STOCK']).default('ACCOUNTS_VAULT'),
+  category: z.string().trim().min(1).max(64).optional().default('STANDARD'),
+});
+
+const bulkToolsDeleteSchema = z.object({
+  lines: z.array(z.string().max(4096)).min(1).max(10000),
+  scope: z.enum(['ALL', 'ACCOUNTS_VAULT', 'DISCORD_STOCK']).default('ALL'),
+});
+
+apiV1Router.post(
+  '/bulk-tools/import',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler(async (req, res) => {
+    const parsed = bulkToolsImportSchema.parse(req.body ?? {});
+    const result = await BulkToolsService.bulkImportAccounts({
+      lines: parsed.lines,
+      target: parsed.target,
+      category: parsed.category,
+      performedById: req.user?.id ?? null,
+    });
+    res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
+apiV1Router.post(
+  '/bulk-tools/delete',
+  requireAuth,
+  requireRole('ADMIN'),
+  asyncHandler(async (req, res) => {
+    const parsed = bulkToolsDeleteSchema.parse(req.body ?? {});
+    const result = await BulkToolsService.bulkDeleteByUsernames({
+      lines: parsed.lines,
+      scope: parsed.scope,
       performedById: req.user?.id ?? null,
     });
     res.json({

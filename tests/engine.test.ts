@@ -12,6 +12,10 @@ import { BrowserAssistService } from '../src/server/services/browserAssistServic
 import { DiscordStockService } from '../src/server/services/discordStockService.js';
 import { AccountHistoryService } from '../src/server/services/accountHistoryService.js';
 import {
+  extractBulkDeleteUsername,
+  parseBulkAccountLine,
+} from '../src/server/services/bulkToolsService.js';
+import {
   applyWindowRectAccountJitter,
   buildFirefoxDataSaverPrefs,
   buildFirefoxDisableWebAuthnPrefs,
@@ -2834,6 +2838,134 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(delHist.status).toBe(200);
         expect(delHist.body.data.deletedCount).toBe(1);
         expect(delHist.body.data.summary.total).toBe(4);
+      } finally {
+        if (prevBotDbEnv === undefined) delete process.env.DISCORD_BOT_DB_PATH;
+        else process.env.DISCORD_BOT_DB_PATH = prevBotDbEnv;
+        fs.rmSync(tmpBotDir, { recursive: true, force: true });
+      }
+    });
+
+    it('supports Bulk Tools import (Vault & Discord Stock) and bulk delete by pasted username/cookie/credential lines', async () => {
+      // 1) Line parser tests across all 4 formats
+      expect(parseBulkAccountLine('Grenlyn8040')).toEqual({
+        username: 'Grenlyn8040',
+        password: null,
+        cookie: null,
+      });
+      expect(parseBulkAccountLine('Pixrift7336:MyPass!99')).toEqual({
+        username: 'Pixrift7336',
+        password: 'MyPass!99',
+        cookie: null,
+      });
+      expect(
+        parseBulkAccountLine('CookieOnly1:_|WARNING:-DO-NOT-SHARE-THIS.--abc:def')
+      ).toEqual({
+        username: 'CookieOnly1',
+        password: null,
+        cookie: '_|WARNING:-DO-NOT-SHARE-THIS.--abc:def',
+      });
+      expect(
+        parseBulkAccountLine('FullLine22:Pass#22:_|WARNING:-DO-NOT-SHARE-THIS.--xyz:123')
+      ).toEqual({
+        username: 'FullLine22',
+        password: 'Pass#22',
+        cookie: '_|WARNING:-DO-NOT-SHARE-THIS.--xyz:123',
+      });
+      expect(parseBulkAccountLine('bad user name!')).toBeNull();
+      expect(extractBulkDeleteUsername('FullLine22:Pass#22:_|WARNING:...')).toBe('FullLine22');
+      expect(extractBulkDeleteUsername('Grenlyn8040')).toBe('Grenlyn8040');
+
+      const tmpBotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-bulk-tools-'));
+      const tmpBotDbPath = path.join(tmpBotDir, 'store.sqlite');
+      const prevBotDbEnv = process.env.DISCORD_BOT_DB_PATH;
+      process.env.DISCORD_BOT_DB_PATH = tmpBotDbPath;
+      try {
+        const botDb = new DatabaseSync(tmpBotDbPath);
+        botDb.exec(`
+          CREATE TABLE stock_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_code TEXT NOT NULL,
+            payload TEXT NOT NULL UNIQUE,
+            status TEXT NOT NULL DEFAULT 'AVAILABLE',
+            reserved_by_order_id TEXT,
+            sold_to_user_id TEXT,
+            sold_at TEXT,
+            created_at TEXT NOT NULL
+          );
+        `);
+        botDb.close();
+
+        const app = createApp();
+        const agent = request.agent(app);
+        const loginRes = await agent
+          .post('/api/v1/auth/login')
+          .send({ username: 'admin', password: 'Admin@RobloxEngine2026!' });
+        expect(loginRes.status).toBe(200);
+        const csrfToken = loginRes.body.data.csrfToken;
+
+        // 2) Bulk Import into ACCOUNTS_VAULT (with duplicate & invalid line)
+        const impVault = await agent
+          .post('/api/v1/bulk-tools/import')
+          .set('x-csrf-token', csrfToken)
+          .send({
+            target: 'ACCOUNTS_VAULT',
+            category: 'VIP',
+            lines: [
+              'BulkVaultOne1:PassOne!1:_|WARNING:-DO-NOT-SHARE-THIS.--c1',
+              'BulkVaultTwo2:PassTwo!2',
+              'bulkVaultOne1:DupPass!1',
+              'invalid space name',
+            ],
+          });
+        expect(impVault.status).toBe(200);
+        expect(impVault.body.data.importedCount).toBe(2);
+        expect(impVault.body.data.duplicateCount).toBe(1);
+        expect(impVault.body.data.invalidCount).toBe(1);
+
+        const vaultExport = AccountService.exportFormattedCredentials();
+        expect(vaultExport.text).toContain('BulkVaultOne1:PassOne!1:_|WARNING:-DO-NOT-SHARE-THIS.--c1');
+        expect(vaultExport.text).toContain('BulkVaultTwo2:PassTwo!2:');
+
+        // 3) Bulk Import into DISCORD_STOCK (auto-syncs to local bot DB)
+        const impDiscord = await agent
+          .post('/api/v1/bulk-tools/import')
+          .set('x-csrf-token', csrfToken)
+          .send({
+            target: 'DISCORD_STOCK',
+            lines: [
+              'BulkDcAlpha1:DcPass!1:_|WARNING:-DO-NOT-SHARE-THIS.--dc1',
+              'BulkDcBeta2:DcPass!2:_|WARNING:-DO-NOT-SHARE-THIS.--dc2',
+            ],
+          });
+        expect(impDiscord.status).toBe(200);
+        expect(impDiscord.body.data.importedCount).toBe(2);
+        expect(impDiscord.body.data.botAddedCount).toBe(2);
+
+        // 4) Bulk Delete across ALL (1 from Vault, 1 from Discord Stock, 1 not found) using mixed formats
+        const delRes = await agent
+          .post('/api/v1/bulk-tools/delete')
+          .set('x-csrf-token', csrfToken)
+          .send({
+            scope: 'ALL',
+            lines: [
+              'BulkVaultOne1',
+              'BulkDcAlpha1:_|WARNING:-DO-NOT-SHARE-THIS.--dc1',
+              'NonExistent999',
+            ],
+          });
+        expect(delRes.status).toBe(200);
+        expect(delRes.body.data.deletedFromVault).toBe(1);
+        expect(delRes.body.data.deletedFromDiscordStock).toBe(1);
+        expect(delRes.body.data.botRemovedCount).toBe(1);
+        expect(delRes.body.data.notFoundCount).toBe(1);
+        expect(delRes.body.data.notFoundSamples).toContain('NonExistent999');
+
+        // Verify remaining counts + AccountHistory recorded both deletions
+        expect(AccountService.listAccounts({ page: 1, limit: 10 }).total).toBe(1);
+        expect(DiscordStockService.listDiscordStock({ page: 1, limit: 10 }).total).toBe(1);
+        const histSummary = AccountHistoryService.getSummary();
+        expect(histSummary.deletedCount).toBe(1);
+        expect(histSummary.clearedCount).toBe(1);
       } finally {
         if (prevBotDbEnv === undefined) delete process.env.DISCORD_BOT_DB_PATH;
         else process.env.DISCORD_BOT_DB_PATH = prevBotDbEnv;

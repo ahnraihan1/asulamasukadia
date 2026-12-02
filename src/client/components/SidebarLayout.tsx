@@ -16,6 +16,7 @@ import {
   Sun,
   Send,
   Archive,
+  Layers,
 } from 'lucide-react';
 import { UserInfo, BatchRunState } from '../api.js';
 import {
@@ -71,6 +72,12 @@ const NAV_ITEMS: Array<{
     label: 'Riwayat Akun',
     subtitle: 'Arsip akun Sold, Replace, Stok Diambil, & Dihapus',
     icon: Archive,
+  },
+  {
+    id: 'bulk-tools',
+    label: 'Bulk Tools',
+    subtitle: 'Import massal & hapus massal akun lewat paste teks / .txt',
+    icon: Layers,
   },
   {
     id: 'logs',

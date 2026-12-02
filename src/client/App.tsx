@@ -37,6 +37,11 @@ import { JobsView } from './components/JobsView.js';
 import { AccountsView } from './components/AccountsView.js';
 import { DiscordStockView } from './components/DiscordStockView.js';
 import { AccountHistoryView } from './components/AccountHistoryView.js';
+import {
+  BulkDeleteResultDTO,
+  BulkImportResultDTO,
+  BulkToolsView,
+} from './components/BulkToolsView.js';
 import { LogsView } from './components/LogsView.js';
 import { SettingsView } from './components/SettingsView.js';
 import { Modals } from './components/Modals.js';
@@ -202,6 +207,7 @@ export function App() {
   const [historySearch, setHistorySearch] = useState('');
   const [historyDisposition, setHistoryDisposition] = useState('ALL');
   const [historyBusy, setHistoryBusy] = useState(false);
+  const [bulkToolsBusy, setBulkToolsBusy] = useState(false);
   const [activityLogs, setActivityLogs] = useState<ActivityLogItem[]>([]);
   const [logsMeta, setLogsMeta] = useState<PaginatedMeta>({
     total: 0,
@@ -813,6 +819,71 @@ export function App() {
       setHistoryBusy(false);
     }
   }, [historyDisposition, loadAccountHistory, showToast]);
+
+  const handleBulkToolsImport = useCallback(
+    async (params: {
+      lines: string[];
+      target: 'ACCOUNTS_VAULT' | 'DISCORD_STOCK';
+      category: string;
+    }): Promise<BulkImportResultDTO | null> => {
+      setBulkToolsBusy(true);
+      try {
+        const res = await api.request<BulkImportResultDTO>('/bulk-tools/import', {
+          method: 'POST',
+          body: JSON.stringify(params),
+        });
+        await Promise.all([loadAccounts(1), loadDiscordStockList(1), loadDiscordStockStatus()]);
+        showToast(
+          'success',
+          `Bulk Import selesai: +${res.data.importedCount} akun masuk ${
+            res.data.target === 'DISCORD_STOCK' ? 'Stock Discord' : 'Accounts Vault'
+          } (duplikat: ${res.data.duplicateCount}, tidak valid: ${res.data.invalidCount})`
+        );
+        return res.data;
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal Bulk Import akun');
+        return null;
+      } finally {
+        setBulkToolsBusy(false);
+      }
+    },
+    [loadAccounts, loadDiscordStockList, loadDiscordStockStatus, showToast]
+  );
+
+  const handleBulkToolsDelete = useCallback(
+    async (params: {
+      lines: string[];
+      scope: 'ALL' | 'ACCOUNTS_VAULT' | 'DISCORD_STOCK';
+    }): Promise<BulkDeleteResultDTO | null> => {
+      setBulkToolsBusy(true);
+      try {
+        const res = await api.request<BulkDeleteResultDTO>('/bulk-tools/delete', {
+          method: 'POST',
+          body: JSON.stringify(params),
+        });
+        await Promise.all([
+          loadAccounts(1),
+          loadDiscordStockList(1),
+          loadDiscordStockStatus(),
+          loadAccountHistory(1),
+        ]);
+        const totalDel = res.data.deletedFromVault + res.data.deletedFromDiscordStock;
+        showToast(
+          'success',
+          `Bulk Delete selesai: ${totalDel} akun dihapus (Vault: ${res.data.deletedFromVault}, Stock Discord: ${res.data.deletedFromDiscordStock}${
+            res.data.botRemovedCount > 0 ? `, Bot Discord: ${res.data.botRemovedCount}` : ''
+          }).`
+        );
+        return res.data;
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal Bulk Delete akun');
+        return null;
+      } finally {
+        setBulkToolsBusy(false);
+      }
+    },
+    [loadAccounts, loadDiscordStockList, loadDiscordStockStatus, loadAccountHistory, showToast]
+  );
 
   const handleDeleteDiscordStockItem = useCallback(
     async (id: string) => {
@@ -2098,6 +2169,15 @@ export function App() {
           onExportFiltered={() => void handleExportAccountHistory()}
           onDeleteItem={(id) => void handleDeleteHistoryItem(id)}
           onClearFiltered={() => void handleClearAccountHistory()}
+        />
+      )}
+
+      {activeTab === 'bulk-tools' && (
+        <BulkToolsView
+          user={user}
+          busy={bulkToolsBusy}
+          onBulkImport={handleBulkToolsImport}
+          onBulkDelete={handleBulkToolsDelete}
         />
       )}
 

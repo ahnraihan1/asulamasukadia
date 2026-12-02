@@ -7,6 +7,7 @@ export type ActiveTab =
   | 'accounts'
   | 'discord-stock'
   | 'history'
+  | 'bulk-tools'
   | 'logs'
   | 'settings';
 

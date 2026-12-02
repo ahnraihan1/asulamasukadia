@@ -1368,7 +1368,7 @@ export class DiscordStockService {
     };
   }
 
-  private static async removeAvailablePayloadsFromBot(
+  public static async removeAvailablePayloadsFromBot(
     payloads: string[],
     customBotDbPath?: string
   ): Promise<number> {
