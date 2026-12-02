@@ -837,7 +837,7 @@ export function buildFirefoxDataSaverPrefs(enabled = true): string[] {
     'user_pref("browser.cache.disk.capacity", 1048576);',
     'user_pref("browser.cache.disk.max_entry_size", 51200);',
     'user_pref("browser.cache.disk.smart_size.enabled", false);',
-    'user_pref("browser.cache.check_doc_frequency", 2);',
+    'user_pref("browser.cache.check_doc_frequency", 3);',
     'user_pref("browser.cache.memory.enable", true);',
   ];
 }

@@ -916,6 +916,62 @@ export async function readRoblosecurityIfChangedAsync(
 }
 
 /**
+ * Menghapus entri disk cache Firefox (`cache2/entries/`) yang teracuni redirect permanen
+ * `HTTP/1.1 301 Moved Permanently -> https://www.roblox.cn/home` (biasanya berukuran < 16 KB)
+ * tanpa menghapus cache aset statis JS/CSS/font agar kuota proxy tetap hemat.
+ */
+export function purgePoisonedRoblox301Cache(profileDir: string): number {
+  const cache2Dir = path.join(profileDir, 'cache2');
+  const entriesDir = path.join(cache2Dir, 'entries');
+  if (!fs.existsSync(entriesDir)) return 0;
+
+  let removed = 0;
+  try {
+    for (const name of fs.readdirSync(entriesDir)) {
+      const fullPath = path.join(entriesDir, name);
+      try {
+        const st = fs.statSync(fullPath);
+        if (!st.isFile() || st.size === 0 || st.size > 16384) continue;
+        const raw = fs.readFileSync(fullPath, 'latin1');
+        if (/roblox\.cn/i.test(raw)) {
+          fs.rmSync(fullPath, { force: true });
+          removed++;
+        }
+      } catch {
+        // ignore locked/vanished cache entry
+      }
+    }
+    if (removed > 0) {
+      for (const idxFile of ['index', 'index.log', 'index.tmp']) {
+        try {
+          fs.rmSync(path.join(cache2Dir, idxFile), { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore unreadable cache2
+  }
+  return removed;
+}
+
+/**
+ * Menghapus seluruh folder disk cache Firefox (`cache2/`) pada profil worker bila terdeteksi
+ * redirect China (`roblox.cn`) agar redirect 301 permanen tidak pernah tersisa.
+ */
+export function clearFirefoxDiskCache(profileDir: string): boolean {
+  const cache2Dir = path.join(profileDir, 'cache2');
+  if (!fs.existsSync(cache2Dir)) return false;
+  try {
+    fs.rmSync(cache2Dir, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Versi async bertahap dari pembersihan jejak Roblox/Arkose/PX di profil worker dengan yield event loop
  * di antara langkah SQLite agar puluhan worker tidak memacetkan HTTP server lokal & proxy bridge.
  */
@@ -925,6 +981,8 @@ export async function cleanFirefoxWorkerRobloxTracesAsync(profileDir: string): P
   clearRobloxAndCaptchaStorage(profileDir);
   await new Promise<void>((r) => setImmediate(r));
   clearRobloxPlacesHistoryInSqlite(profileDir);
+  await new Promise<void>((r) => setImmediate(r));
+  purgePoisonedRoblox301Cache(profileDir);
 }
 
 export interface FirefoxProfileStats {
@@ -1129,6 +1187,7 @@ export function createOrSyncMasterFirefoxProfile(params: {
   });
 
   const removed = sanitizeFirefoxProfileForMaster(masterProfileDir);
+  purgePoisonedRoblox301Cache(masterProfileDir);
   const stats = inspectFirefoxProfileStats(masterProfileDir);
   const nowIso = new Date().toISOString();
 

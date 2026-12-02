@@ -23,6 +23,7 @@ import {
 } from './firefoxMarionetteDriver.js';
 import {
   cleanFirefoxWorkerRobloxTracesAsync,
+  clearFirefoxDiskCache,
   clearRobloxAndCaptchaStorage,
   clearRobloxAuthCookiesInSqlite,
   clearRobloxPlacesHistoryInSqlite,
@@ -32,6 +33,7 @@ import {
   hasRecentRobloxHomeVisitAsync,
   MasterFirefoxProfileStatus,
   openFirefoxNormally,
+  purgePoisonedRoblox301Cache,
   readRoblosecurityFromProfile,
   readRoblosecurityIfChangedAsync,
   setWorkerLoopbackCookieInSqlite,
@@ -2490,6 +2492,7 @@ export class BrowserAssistService {
     clearRobloxAuthCookiesInSqlite(profileDir);
     clearRobloxAndCaptchaStorage(profileDir);
     clearRobloxPlacesHistoryInSqlite(profileDir);
+    purgePoisonedRoblox301Cache(profileDir);
   }
 
   /**
@@ -2776,6 +2779,10 @@ export class BrowserAssistService {
         });
         await new Promise((r) => setTimeout(r, 200));
         await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
+        if (fastErrorReason && /roblox\.cn|ip china/i.test(fastErrorReason)) {
+          // Hapus penuh disk cache cache2/ jika sampai terkena redirect 301 permanen ke roblox.cn
+          clearFirefoxDiskCache(profileDirToUse);
+        }
         return this.updateStatus(candidate.id, {
           status: fastErrorReason ? 'ERROR' : timedOut ? 'TIMEOUT' : 'CANCELED',
           message: fastErrorReason

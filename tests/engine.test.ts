@@ -26,6 +26,7 @@ import {
   getMasterFirefoxProfileStatus,
   hasRecentRobloxHomeVisit,
   hasRecentRobloxHomeVisitAsync,
+  purgePoisonedRoblox301Cache,
   readRoblosecurityIfChangedAsync,
   setWorkerLoopbackCookieInSqlite,
 } from '../src/server/services/firefoxManualCapture.js';
@@ -763,7 +764,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(prefs).toContain('browser.cache.disk.enable", true');
         expect(prefs).toContain('network.trr.mode", 5');
         expect(prefs).toContain('media.gmp-provider.enabled", false');
-        expect(prefs).toContain('browser.cache.check_doc_frequency", 2');
+        expect(prefs).toContain('browser.cache.check_doc_frequency", 3');
 
         expect(FIREFOX_PROXY_BYPASS_LIST).toContain('localhost');
         expect(FIREFOX_PROXY_BYPASS_LIST).toContain('127.0.0.1');
@@ -2427,6 +2428,31 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       } finally {
         pcBridge.close();
         await new Promise<void>((resolve) => precheckMock.close(() => resolve()));
+      }
+
+      // 5) Verify purgePoisonedRoblox301Cache deletes poisoned 301 -> roblox.cn cache2 entries while keeping normal JS assets
+      const tmpCacheProf = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-cache2-poison-'));
+      try {
+        const entriesDir = path.join(tmpCacheProf, 'cache2', 'entries');
+        fs.mkdirSync(entriesDir, { recursive: true });
+        const poisonedFile = path.join(entriesDir, 'AAAA111122223333');
+        const cleanJsFile = path.join(entriesDir, 'BBBB444455556666');
+        const indexFile = path.join(tmpCacheProf, 'cache2', 'index');
+        fs.writeFileSync(
+          poisonedFile,
+          'HTTP/1.1 301 Moved Permanently\r\nlocation: https://www.roblox.cn/home\r\n:https://www.roblox.com/CreateAccount',
+          'latin1'
+        );
+        fs.writeFileSync(cleanJsFile, 'console.log("normal roblox asset");'.repeat(100), 'latin1');
+        fs.writeFileSync(indexFile, 'mock-index', 'latin1');
+
+        const purged = purgePoisonedRoblox301Cache(tmpCacheProf);
+        expect(purged).toBe(1);
+        expect(fs.existsSync(poisonedFile)).toBe(false);
+        expect(fs.existsSync(indexFile)).toBe(false);
+        expect(fs.existsSync(cleanJsFile)).toBe(true);
+      } finally {
+        fs.rmSync(tmpCacheProf, { recursive: true, force: true });
       }
     });
   });
