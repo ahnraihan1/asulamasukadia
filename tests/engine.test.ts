@@ -2358,11 +2358,12 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         await new Promise<void>((resolve) => mockServer.close(() => resolve()));
       }
 
-      // 2) Verify userscript v1.5.4 includes roblox.cn fast-abort + pushState hook and is syntactically valid
+      // 2) Verify userscript v1.5.5 includes Step 2 unknown-error watcher, roblox.cn fast-abort, & pushState hook
       const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.5.4');
+      expect(us).toContain('@version      1.5.5');
       expect(us).toContain('https://www.roblox.cn/*');
       expect(us).toContain('manual-error-signal');
+      expect(us).toContain('startStep2ErrorWatcher');
       expect(us).toContain('origPushState');
       expect(() => new Function(us)).not.toThrow();
 
