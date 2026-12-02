@@ -1896,13 +1896,13 @@ apiV1Router.delete(
 // BULK TOOLS (IMPORT ACCOUNTS & DELETE ACCOUNTS BY PASTE) (/api/v1/bulk-tools)
 // ============================================================================
 const bulkToolsImportSchema = z.object({
-  lines: z.array(z.string().max(4096)).min(1).max(10000),
+  lines: z.array(z.string().max(4096)).min(1).max(100000),
   target: z.enum(['ACCOUNTS_VAULT', 'DISCORD_STOCK']).default('ACCOUNTS_VAULT'),
   category: z.string().trim().min(1).max(64).optional().default('STANDARD'),
 });
 
 const bulkToolsDeleteSchema = z.object({
-  lines: z.array(z.string().max(4096)).min(1).max(10000),
+  lines: z.array(z.string().max(4096)).min(1).max(100000),
   scope: z.enum(['ALL', 'ACCOUNTS_VAULT', 'DISCORD_STOCK']).default('ALL'),
 });
 

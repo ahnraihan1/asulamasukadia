@@ -828,18 +828,53 @@ export function App() {
     }): Promise<BulkImportResultDTO | null> => {
       setBulkToolsBusy(true);
       try {
-        const res = await api.request<BulkImportResultDTO>('/bulk-tools/import', {
-          method: 'POST',
-          body: JSON.stringify(params),
-        });
+        const CHUNK_SIZE = 1000;
+        const totalChunks = Math.max(1, Math.ceil(params.lines.length / CHUNK_SIZE));
+        const agg: BulkImportResultDTO = {
+          target: params.target,
+          totalLines: params.lines.length,
+          importedCount: 0,
+          duplicateCount: 0,
+          invalidCount: 0,
+          botAddedCount: 0,
+          syncError: null,
+          invalidSamples: [],
+        };
+
+        for (let i = 0; i < totalChunks; i++) {
+          const chunk = params.lines.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+          if (totalChunks > 1) {
+            showToast(
+              'success',
+              `Mengimport batch ${i + 1}/${totalChunks} (${Math.min((i + 1) * CHUNK_SIZE, params.lines.length).toLocaleString('id-ID')}/${params.lines.length.toLocaleString('id-ID')} baris)...`
+            );
+          }
+          const res = await api.request<BulkImportResultDTO>('/bulk-tools/import', {
+            method: 'POST',
+            body: JSON.stringify({
+              lines: chunk,
+              target: params.target,
+              category: params.category,
+            }),
+          });
+          agg.importedCount += res.data.importedCount;
+          agg.duplicateCount += res.data.duplicateCount;
+          agg.invalidCount += res.data.invalidCount;
+          agg.botAddedCount += res.data.botAddedCount;
+          if (res.data.syncError) agg.syncError = res.data.syncError;
+          for (const s of res.data.invalidSamples || []) {
+            if (agg.invalidSamples.length < 5) agg.invalidSamples.push(s);
+          }
+        }
+
         await Promise.all([loadAccounts(1), loadDiscordStockList(1), loadDiscordStockStatus()]);
         showToast(
           'success',
-          `Bulk Import selesai: +${res.data.importedCount} akun masuk ${
-            res.data.target === 'DISCORD_STOCK' ? 'Stock Discord' : 'Accounts Vault'
-          } (duplikat: ${res.data.duplicateCount}, tidak valid: ${res.data.invalidCount})`
+          `Bulk Import selesai: +${agg.importedCount.toLocaleString('id-ID')} akun masuk ${
+            agg.target === 'DISCORD_STOCK' ? 'Stock Discord' : 'Accounts Vault'
+          } (duplikat: ${agg.duplicateCount}, tidak valid: ${agg.invalidCount})`
         );
-        return res.data;
+        return agg;
       } catch (err) {
         showToast('error', err instanceof Error ? err.message : 'Gagal Bulk Import akun');
         return null;
@@ -857,24 +892,57 @@ export function App() {
     }): Promise<BulkDeleteResultDTO | null> => {
       setBulkToolsBusy(true);
       try {
-        const res = await api.request<BulkDeleteResultDTO>('/bulk-tools/delete', {
-          method: 'POST',
-          body: JSON.stringify(params),
-        });
+        const CHUNK_SIZE = 1000;
+        const totalChunks = Math.max(1, Math.ceil(params.lines.length / CHUNK_SIZE));
+        const agg: BulkDeleteResultDTO = {
+          scope: params.scope,
+          totalRequested: 0,
+          deletedFromVault: 0,
+          deletedFromDiscordStock: 0,
+          botRemovedCount: 0,
+          notFoundCount: 0,
+          notFoundSamples: [],
+        };
+
+        for (let i = 0; i < totalChunks; i++) {
+          const chunk = params.lines.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+          if (totalChunks > 1) {
+            showToast(
+              'success',
+              `Menghapus batch ${i + 1}/${totalChunks} (${Math.min((i + 1) * CHUNK_SIZE, params.lines.length).toLocaleString('id-ID')}/${params.lines.length.toLocaleString('id-ID')} baris)...`
+            );
+          }
+          const res = await api.request<BulkDeleteResultDTO>('/bulk-tools/delete', {
+            method: 'POST',
+            body: JSON.stringify({
+              lines: chunk,
+              scope: params.scope,
+            }),
+          });
+          agg.totalRequested += res.data.totalRequested;
+          agg.deletedFromVault += res.data.deletedFromVault;
+          agg.deletedFromDiscordStock += res.data.deletedFromDiscordStock;
+          agg.botRemovedCount += res.data.botRemovedCount;
+          agg.notFoundCount += res.data.notFoundCount;
+          for (const s of res.data.notFoundSamples || []) {
+            if (agg.notFoundSamples.length < 8) agg.notFoundSamples.push(s);
+          }
+        }
+
         await Promise.all([
           loadAccounts(1),
           loadDiscordStockList(1),
           loadDiscordStockStatus(),
           loadAccountHistory(1),
         ]);
-        const totalDel = res.data.deletedFromVault + res.data.deletedFromDiscordStock;
+        const totalDel = agg.deletedFromVault + agg.deletedFromDiscordStock;
         showToast(
           'success',
-          `Bulk Delete selesai: ${totalDel} akun dihapus (Vault: ${res.data.deletedFromVault}, Stock Discord: ${res.data.deletedFromDiscordStock}${
-            res.data.botRemovedCount > 0 ? `, Bot Discord: ${res.data.botRemovedCount}` : ''
+          `Bulk Delete selesai: ${totalDel.toLocaleString('id-ID')} akun dihapus (Vault: ${agg.deletedFromVault}, Stock Discord: ${agg.deletedFromDiscordStock}${
+            agg.botRemovedCount > 0 ? `, Bot Discord: ${agg.botRemovedCount}` : ''
           }).`
         );
-        return res.data;
+        return agg;
       } catch (err) {
         showToast('error', err instanceof Error ? err.message : 'Gagal Bulk Delete akun');
         return null;

@@ -27,7 +27,7 @@ export function createApp() {
     })
   );
 
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: '50mb' }));
   app.use(cookieParser());
 
   // Rate limiter for API protection (relaxed in test environment; skip loopback internal worker endpoints for 50-100+ workers)
