@@ -2377,6 +2377,57 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         /^flmDemoUser-package-premium-country-th-session-rg1a2[0-9a-f]{4}-time-10$/
       );
       expect(flame1.proxy.username).not.toBe(flame2.proxy.username);
+
+      // 4) Verify LocalProxyBridge.precheckRobloxAccess skips 302 -> roblox.cn and 404 nginx before opening Firefox
+      const precheckAuths: string[] = [];
+      let precheckHits = 0;
+      const precheckMock = net.createServer((sock) => {
+        sock.once('data', (chunk) => {
+          const m = chunk.toString('latin1').match(/Proxy-Authorization:\s*Basic\s+([A-Za-z0-9+/=]+)/i);
+          precheckAuths.push(m ? Buffer.from(m[1], 'base64').toString('utf8') : '');
+          precheckHits++;
+          if (precheckHits === 1) {
+            sock.end(
+              'HTTP/1.1 302 Found\r\nLocation: https://www.roblox.cn/home\r\nContent-Length: 0\r\n\r\n'
+            );
+            return;
+          }
+          if (precheckHits === 2) {
+            sock.end(
+              'HTTP/1.1 404 Not Found\r\nServer: nginx/1.19.6\r\nContent-Length: 0\r\n\r\n'
+            );
+            return;
+          }
+          sock.end('HTTP/1.1 200 OK\r\nServer: public-gateway\r\nContent-Length: 0\r\n\r\n');
+        });
+      });
+      await new Promise<void>((resolve) => precheckMock.listen(0, '127.0.0.1', resolve));
+      const pcPort = (precheckMock.address() as net.AddressInfo).port;
+      const pcBridge = await LocalProxyBridge.start({
+        server: `http://127.0.0.1:${pcPort}`,
+        username: 'flmDemoUser-package-premium-country-th-session-initcn01-time-10',
+        password: 'demoSecret',
+      });
+      try {
+        const pcRes = await pcBridge.precheckRobloxAccess({
+          maxRotations: 5,
+          timeoutMs: 3000,
+          targetHost: 'www.roblox.com',
+          targetPort: 80,
+          targetPath: '/CreateAccount',
+          useTls: false,
+        });
+        expect(pcRes.ok).toBe(true);
+        expect(pcRes.rotated).toBeGreaterThanOrEqual(1);
+        expect(precheckAuths.length).toBeGreaterThanOrEqual(3);
+        for (const a of precheckAuths) {
+          expect(a).toMatch(/^flmDemoUser-package-premium-country-th-session-[A-Za-z0-9]+-time-10:demoSecret$/);
+        }
+        expect(new Set(precheckAuths).size).toBe(precheckAuths.length);
+      } finally {
+        pcBridge.close();
+        await new Promise<void>((resolve) => precheckMock.close(() => resolve()));
+      }
     });
   });
 });

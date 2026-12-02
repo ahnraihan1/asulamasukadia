@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import net from 'node:net';
+import tls from 'node:tls';
 
 export interface ProxyBridgeOptions {
   dataSaver?: boolean;
@@ -450,6 +451,219 @@ export class LocalProxyBridge {
 
   public get url(): string {
     return `http://127.0.0.1:${this.port}`;
+  }
+
+  /**
+   * Pre-check ringan (`HEAD /CreateAccount` ~2 KB) melalui sesi sticky aktif sebelum membuka Firefox.
+   * Jika Roblox membalas redirect `roblox.cn` (IP terdeteksi China) atau `404 nginx` / node mati,
+   * otomatis memutar token sesi sticky baru (`-session-` / `;sessid.`) hingga menemukan IP bersih
+   * tanpa sempat men-spawn atau membunuh proses Firefox.
+   */
+  public async precheckRobloxAccess(options?: {
+    maxRotations?: number;
+    timeoutMs?: number;
+    targetHost?: string;
+    targetPort?: number;
+    targetPath?: string;
+    useTls?: boolean;
+  }): Promise<{ ok: boolean; rotated: number; reason?: string }> {
+    const targetHost = options?.targetHost ?? 'www.roblox.com';
+    const targetPort = options?.targetPort ?? 443;
+    const targetPath = options?.targetPath ?? '/CreateAccount';
+    const useTls = options?.useTls ?? true;
+    const timeoutMs = options?.timeoutMs ?? 6500;
+
+    const hostLower = this.upstreamHost.trim().toLowerCase();
+    const canRotate =
+      isDataImpulseProxy(this.upstreamHost, this.username) ||
+      isHProxyGatewayHost(hostLower) ||
+      hasEmbeddedStickySession(this.username) ||
+      ((hostLower.endsWith('.decodo.com') || hostLower.endsWith('.smartproxy.com')) &&
+        this.upstreamPort >= 10001 &&
+        this.upstreamPort < 60000);
+    const maxAttempts = canRotate ? Math.max(1, (options?.maxRotations ?? 8) + 1) : 1;
+
+    let lastReason = 'Proxy pre-check gagal';
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) {
+        this.sessionPinned = false;
+        this.initialPinPromise = null;
+        for (const s of this.sockets) {
+          try {
+            if (!s.destroyed) s.destroy();
+          } catch {
+            // ignore
+          }
+        }
+        this.sockets.clear();
+        const rotated = this.rotateDeadStickySession(attempt, this.authHeader);
+        if (!rotated) {
+          break;
+        }
+      }
+
+      const probe = await this.probeSingleHead({
+        targetHost,
+        targetPort,
+        targetPath,
+        useTls,
+        timeoutMs,
+      });
+      if (probe.ok) {
+        return { ok: true, rotated: attempt };
+      }
+      lastReason = probe.reason || lastReason;
+    }
+
+    return { ok: false, rotated: Math.max(0, maxAttempts - 1), reason: lastReason };
+  }
+
+  private probeSingleHead(params: {
+    targetHost: string;
+    targetPort: number;
+    targetPath: string;
+    useTls: boolean;
+    timeoutMs: number;
+  }): Promise<{ ok: boolean; reason?: string }> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const sock = net.connect(this.port, '127.0.0.1');
+      let activeStream: net.Socket | tls.TLSSocket = sock;
+
+      const finish = (res: { ok: boolean; reason?: string }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          if (!activeStream.destroyed) activeStream.destroy();
+        } catch {
+          // ignore
+        }
+        try {
+          if (!sock.destroyed) sock.destroy();
+        } catch {
+          // ignore
+        }
+        resolve(res);
+      };
+
+      const timer = setTimeout(() => {
+        finish({ ok: false, reason: 'Pre-check timeout' });
+      }, params.timeoutMs);
+      timer.unref();
+
+      const evaluateHttpHeaders = (rawHead: string) => {
+        const firstLine = rawHead.split('\r\n')[0] || '';
+        const codeMatch = firstLine.match(/^HTTP\/\d\.\d\s+(\d{3})/i);
+        const statusCode = codeMatch ? Number(codeMatch[1]) : 0;
+        const locMatch = rawHead.match(/\r\nlocation:\s*([^\r\n]+)/i);
+        const location = locMatch ? locMatch[1].trim() : '';
+        const srvMatch = rawHead.match(/\r\nserver:\s*([^\r\n]+)/i);
+        const serverHdr = srvMatch ? srvMatch[1].trim() : '';
+
+        if (location && /roblox\.cn/i.test(location)) {
+          finish({ ok: false, reason: `IP China (redirect ke ${location.slice(0, 60)})` });
+          return;
+        }
+        if (statusCode === 404 && /(?:nginx|openresty)/i.test(serverHdr)) {
+          finish({ ok: false, reason: `404 Not Found (${serverHdr})` });
+          return;
+        }
+        if (statusCode === 0 || statusCode === 407 || statusCode >= 500) {
+          finish({ ok: false, reason: `Proxy/Roblox HTTP ${statusCode || 'error'}` });
+          return;
+        }
+        finish({ ok: true });
+      };
+
+      sock.once('error', (err) => finish({ ok: false, reason: err.message }));
+      sock.once('close', () => finish({ ok: false, reason: 'Koneksi proxy terputus' }));
+
+      sock.once('connect', () => {
+        if (!params.useTls) {
+          let httpBuf = '';
+          const onPlain = (chunk: Buffer) => {
+            httpBuf += chunk.toString('latin1');
+            const idx = httpBuf.indexOf('\r\n\r\n');
+            if (idx !== -1) {
+              sock.off('data', onPlain);
+              evaluateHttpHeaders(httpBuf.slice(0, idx));
+            } else if (httpBuf.length > 65536) {
+              sock.off('data', onPlain);
+              finish({ ok: false, reason: 'Header respons terlalu besar' });
+            }
+          };
+          sock.on('data', onPlain);
+          const portSuffix = params.targetPort === 80 ? '' : `:${params.targetPort}`;
+          sock.write(
+            `HEAD http://${params.targetHost}${portSuffix}${params.targetPath} HTTP/1.1\r\n` +
+              `Host: ${params.targetHost}\r\n` +
+              `User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0\r\n` +
+              `Accept: text/html,application/xhtml+xml\r\n` +
+              `Accept-Language: en-US,en;q=0.9\r\n` +
+              `Connection: close\r\n\r\n`
+          );
+          return;
+        }
+
+        let connectBuf = '';
+        const onConnectResp = (chunk: Buffer) => {
+          connectBuf += chunk.toString('latin1');
+          const idx = connectBuf.indexOf('\r\n\r\n');
+          if (idx === -1) {
+            if (connectBuf.length > 32768) {
+              sock.off('data', onConnectResp);
+              finish({ ok: false, reason: 'Header CONNECT terlalu besar' });
+            }
+            return;
+          }
+          sock.off('data', onConnectResp);
+          const statusLine = connectBuf.slice(0, connectBuf.indexOf('\r\n'));
+          const cm = statusLine.match(/^HTTP\/\d\.\d\s+(\d{3})/i);
+          const code = cm ? Number(cm[1]) : 0;
+          if (code < 200 || code >= 300) {
+            finish({ ok: false, reason: `Proxy CONNECT HTTP ${code || 'error'}` });
+            return;
+          }
+
+          const tlsSock = tls.connect({
+            socket: sock,
+            servername: params.targetHost,
+            rejectUnauthorized: true,
+          });
+          activeStream = tlsSock;
+          let tlsBuf = '';
+
+          tlsSock.once('error', (err) => finish({ ok: false, reason: `TLS error: ${err.message}` }));
+          tlsSock.once('close', () => finish({ ok: false, reason: 'Koneksi TLS terputus' }));
+          tlsSock.on('data', (d: Buffer) => {
+            tlsBuf += d.toString('latin1');
+            const endIdx = tlsBuf.indexOf('\r\n\r\n');
+            if (endIdx !== -1) {
+              evaluateHttpHeaders(tlsBuf.slice(0, endIdx));
+            } else if (tlsBuf.length > 65536) {
+              finish({ ok: false, reason: 'Header TLS respons terlalu besar' });
+            }
+          });
+          tlsSock.once('secureConnect', () => {
+            tlsSock.write(
+              `HEAD ${params.targetPath} HTTP/1.1\r\n` +
+                `Host: ${params.targetHost}\r\n` +
+                `User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0\r\n` +
+                `Accept: text/html,application/xhtml+xml\r\n` +
+                `Accept-Language: en-US,en;q=0.9\r\n` +
+                `Connection: close\r\n\r\n`
+            );
+          });
+        };
+
+        sock.on('data', onConnectResp);
+        sock.write(
+          `CONNECT ${params.targetHost}:${params.targetPort} HTTP/1.1\r\n` +
+            `Host: ${params.targetHost}:${params.targetPort}\r\n\r\n`
+        );
+      });
+    });
   }
 
   private track(s: net.Socket): void {

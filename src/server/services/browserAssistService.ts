@@ -2552,8 +2552,41 @@ export class BrowserAssistService {
 
     let profileDirToUse = info.mainProfileDir || masterDir;
 
+    let localBridge: LocalProxyBridge | null = null;
+    if (params.proxy) {
+      localBridge = await this.getOrStartWorkerBridge(workerId, params.proxy, {
+        dataSaver,
+        blockHeavyMedia,
+      });
+      if (localBridge && !this.stopRequested) {
+        this.updateStatus(candidate.id, {
+          candidateId: candidate.id,
+          candidateUsername: candidate.candidate_username,
+          workerId,
+          browserVariant: label,
+          status: 'LAUNCHING',
+          message: `Worker #${workerId}: Pre-check IP proxy (anti-roblox.cn)...`,
+        });
+        const precheck = await localBridge.precheckRobloxAccess({
+          maxRotations: 8,
+          timeoutMs: 6500,
+        });
+        if (this.stopRequested) {
+          return this.updateStatus(candidate.id, {
+            status: 'CANCELED',
+            message: `Worker #${workerId}: Dihentikan saat pre-check proxy.`,
+          });
+        }
+        if (!precheck.ok) {
+          return this.updateStatus(candidate.id, {
+            status: 'ERROR',
+            message: `Worker #${workerId}: Pre-check gagal (${precheck.reason || 'IP China / proxy mati'}) setelah ${precheck.rotated + 1} IP — batal buka Firefox!`,
+          });
+        }
+      }
+    }
+
     const preparedSession = await this.withBrowserLaunchGate(async () => {
-      let localBridge: LocalProxyBridge | null = null;
       if (useSyncWorkerProfile) {
         profileDirToUse = prepareMainFirefoxProfileForWorker({
           workerId,
@@ -2570,13 +2603,6 @@ export class BrowserAssistService {
       }
 
       const initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
-
-      if (params.proxy) {
-        localBridge = await this.getOrStartWorkerBridge(workerId, params.proxy, {
-          dataSaver,
-          blockHeavyMedia,
-        });
-      }
 
       const normalizedPayload = this.normalizeSignupPayload({
         birthMonth: params.birthMonth,
