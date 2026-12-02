@@ -1072,8 +1072,8 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.5.6
-// @description  Isi otomatis form CreateAccount Roblox per-worker (cookie loopback bersih, warmup PX, auto-recovery username, anti-double-submit Step 2, fail-fast Step 2 unknown error, modal Please try again auto-close & ganti proxy, & roblox.cn)
+// @version      1.5.7
+// @description  Isi otomatis form CreateAccount Roblox per-worker (ringan 0-reflow, modal Please try again auto-close & ganti proxy, fail-fast Step 2 & roblox.cn)
 // @match        https://www.roblox.com/CreateAccount*
 // @match        https://www.roblox.com/createaccount*
 // @match        https://web.roblox.com/CreateAccount*
@@ -1097,20 +1097,21 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
 (function() {
   'use strict';
 
-  function collectDeepText(root, depth) {
-    if (!root || (depth || 0) > 6) return '';
+  // Pembacaan teks ringan 0-reflow (memakai textContent pada container modal saja agar hemat CPU pada 30+ worker)
+  function collectModalErrorText(root) {
+    if (!root) return '';
     var out = '';
     try {
-      if (typeof root.innerText === 'string' && root.innerText) {
-        out += root.innerText + '\\n';
-      } else if (typeof root.textContent === 'string' && root.textContent) {
+      if (typeof root.textContent === 'string' && root.textContent) {
         out += root.textContent + '\\n';
       }
-      var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
-      for (var i = 0; i < all.length && i < 600; i++) {
-        var el = all[i];
-        if (el && el.shadowRoot) {
-          out += collectDeepText(el.shadowRoot, (depth || 0) + 1) + '\\n';
+      if (root.querySelectorAll) {
+        var hosts = root.querySelectorAll('[role="dialog"], [aria-modal="true"], [id*="modal"], [class*="modal"], [id*="dialog"], [data-testid*="challenge"]');
+        for (var i = 0; i < hosts.length && i < 20; i++) {
+          var el = hosts[i];
+          if (el && el.shadowRoot && typeof el.shadowRoot.textContent === 'string') {
+            out += el.shadowRoot.textContent + '\\n';
+          }
         }
       }
     } catch (_e) {}
@@ -1124,7 +1125,7 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     return /reference\\s*id|verify\\s+you['’]?re\\s+human|hold\\s+the\\s+button|something\\s+went\\s+wrong/i.test(txt);
   }
 
-  // Jika berjalan di dalam iframe modal verifikasi, hanya pantau teks error "Please try again" (read-only) lalu lapor ke window.top
+  // Jika berjalan di dalam child iframe, pantau teks error "Please try again" secara ringan (0-reflow, 1500ms) lalu lapor ke window.top
   if (window.top && window.top !== window.self) {
     var frameTryAgainHits = 0;
     var frameReported = false;
@@ -1133,7 +1134,7 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
         clearInterval(frameWatch);
         return;
       }
-      var txt = collectDeepText(document.body, 0);
+      var txt = collectModalErrorText(document.body);
       if (hasTryAgainModalErrorText(txt)) {
         frameTryAgainHits++;
         if (frameTryAgainHits >= 2) {
@@ -1141,7 +1142,7 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
           clearInterval(frameWatch);
           try {
             window.top.postMessage(
-              { type: 'RAGE_TRY_AGAIN_ABORT', reason: 'Modal verifikasi: Please try again' },
+              { type: 'RAGE_TRY_AGAIN_ABORT', reason: 'Modal error: Please try again' },
               '*'
             );
           } catch (_e) {}
@@ -1149,7 +1150,7 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
       } else {
         frameTryAgainHits = 0;
       }
-    }, 750);
+    }, 1500);
     return;
   }
 
@@ -1274,24 +1275,24 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     }
   });
 
-  // Pantau juga DOM utama & open Shadow DOM di halaman CreateAccount (2x berturut-turut ~1.5s agar tidak false-positive)
+  // Pantau modal di halaman CreateAccount secara ringan (0-reflow, tiap 1.5s, butuh 2x berturut-turut)
   var modalTryAgainHits = 0;
   var modalTryAgainWatch = setInterval(function() {
     if (modalAbortSignalSent || homeHalted || /\\/home/i.test(location.pathname)) {
       clearInterval(modalTryAgainWatch);
       return;
     }
-    var txt = collectDeepText(document.body, 0);
+    var txt = collectModalErrorText(document.body);
     if (hasTryAgainModalErrorText(txt)) {
       modalTryAgainHits++;
       if (modalTryAgainHits >= 2) {
         clearInterval(modalTryAgainWatch);
-        sendManualErrorAbort('', 'Modal verifikasi: Please try again (Reference ID)');
+        sendManualErrorAbort('', 'Modal error: Please try again (Reference ID)');
       }
     } else {
       modalTryAgainHits = 0;
     }
-  }, 750);
+  }, 1500);
 
   function startStep2ErrorWatcher(workerIdForErr) {
     if (errorWatcherStarted) return;
