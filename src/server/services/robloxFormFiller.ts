@@ -1072,8 +1072,8 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.5.5
-// @description  Isi otomatis form CreateAccount Roblox per-worker (cookie loopback bersih, warmup PX, auto-recovery username, anti-double-submit Step 2, fail-fast Step 2 unknown error & roblox.cn, event-driven SPA /home cutoff 0-kuota)
+// @version      1.5.6
+// @description  Isi otomatis form CreateAccount Roblox per-worker (cookie loopback bersih, warmup PX, auto-recovery username, anti-double-submit Step 2, fail-fast Step 2 unknown error, modal Please try again auto-close & ganti proxy, & roblox.cn)
 // @match        https://www.roblox.com/CreateAccount*
 // @match        https://www.roblox.com/createaccount*
 // @match        https://web.roblox.com/CreateAccount*
@@ -1083,6 +1083,11 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
 // @match        https://roblox.cn/*
 // @match        http://www.roblox.cn/*
 // @match        http://roblox.cn/*
+// @match        https://*.px-cdn.net/*
+// @match        https://*.px-cloud.net/*
+// @match        https://*.perimeterx.net/*
+// @match        https://*.arkoselabs.com/*
+// @match        https://*.funcaptcha.com/*
 // @grant        GM_xmlhttpRequest
 // @connect      127.0.0.1
 // @connect      localhost
@@ -1091,6 +1096,62 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
 
 (function() {
   'use strict';
+
+  function collectDeepText(root, depth) {
+    if (!root || (depth || 0) > 6) return '';
+    var out = '';
+    try {
+      if (typeof root.innerText === 'string' && root.innerText) {
+        out += root.innerText + '\\n';
+      } else if (typeof root.textContent === 'string' && root.textContent) {
+        out += root.textContent + '\\n';
+      }
+      var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (var i = 0; i < all.length && i < 600; i++) {
+        var el = all[i];
+        if (el && el.shadowRoot) {
+          out += collectDeepText(el.shadowRoot, (depth || 0) + 1) + '\\n';
+        }
+      }
+    } catch (_e) {}
+    return out;
+  }
+
+  function hasTryAgainModalErrorText(txt) {
+    if (!txt) return false;
+    var hasTryAgain = /please\\s+try\\s+again/i.test(txt);
+    if (!hasTryAgain) return false;
+    return /reference\\s*id|verify\\s+you['’]?re\\s+human|hold\\s+the\\s+button|something\\s+went\\s+wrong/i.test(txt);
+  }
+
+  // Jika berjalan di dalam iframe modal verifikasi, hanya pantau teks error "Please try again" (read-only) lalu lapor ke window.top
+  if (window.top && window.top !== window.self) {
+    var frameTryAgainHits = 0;
+    var frameReported = false;
+    var frameWatch = setInterval(function() {
+      if (frameReported) {
+        clearInterval(frameWatch);
+        return;
+      }
+      var txt = collectDeepText(document.body, 0);
+      if (hasTryAgainModalErrorText(txt)) {
+        frameTryAgainHits++;
+        if (frameTryAgainHits >= 2) {
+          frameReported = true;
+          clearInterval(frameWatch);
+          try {
+            window.top.postMessage(
+              { type: 'RAGE_TRY_AGAIN_ABORT', reason: 'Modal verifikasi: Please try again' },
+              '*'
+            );
+          } catch (_e) {}
+        }
+      } else {
+        frameTryAgainHits = 0;
+      }
+    }, 750);
+    return;
+  }
 
   function resolveWorkerId() {
     try {
@@ -1187,6 +1248,50 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
   var started = false;
   var fetchAttempt = 0;
   var errorWatcherStarted = false;
+  var modalAbortSignalSent = false;
+
+  function sendManualErrorAbort(workerIdForErr, reason) {
+    if (modalAbortSignalSent || homeHalted || /\\/home/i.test(location.pathname)) return;
+    modalAbortSignalSent = true;
+    var wid = workerIdForErr || resolveWorkerId() || initialWorkerId;
+    try {
+      GM_xmlhttpRequest({
+        method: 'POST',
+        url: '${cleanBase}/api/v1/registration/manual-error-signal',
+        headers: { 'Content-Type': 'application/json' },
+        data: JSON.stringify({
+          workerId: wid ? Number(wid) : 0,
+          reason: reason || 'Please try again — tutup browser & ganti proxy'
+        })
+      });
+    } catch (_e) {}
+  }
+
+  // Dengarkan laporan read-only dari child iframe bila muncul "Please try again" + "Reference ID"
+  window.addEventListener('message', function(ev) {
+    if (ev && ev.data && ev.data.type === 'RAGE_TRY_AGAIN_ABORT') {
+      sendManualErrorAbort('', ev.data.reason || 'Modal verifikasi: Please try again');
+    }
+  });
+
+  // Pantau juga DOM utama & open Shadow DOM di halaman CreateAccount (2x berturut-turut ~1.5s agar tidak false-positive)
+  var modalTryAgainHits = 0;
+  var modalTryAgainWatch = setInterval(function() {
+    if (modalAbortSignalSent || homeHalted || /\\/home/i.test(location.pathname)) {
+      clearInterval(modalTryAgainWatch);
+      return;
+    }
+    var txt = collectDeepText(document.body, 0);
+    if (hasTryAgainModalErrorText(txt)) {
+      modalTryAgainHits++;
+      if (modalTryAgainHits >= 2) {
+        clearInterval(modalTryAgainWatch);
+        sendManualErrorAbort('', 'Modal verifikasi: Please try again (Reference ID)');
+      }
+    } else {
+      modalTryAgainHits = 0;
+    }
+  }, 750);
 
   function startStep2ErrorWatcher(workerIdForErr) {
     if (errorWatcherStarted) return;

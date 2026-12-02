@@ -2366,12 +2366,14 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         await new Promise<void>((resolve) => mockServer.close(() => resolve()));
       }
 
-      // 2) Verify userscript v1.5.5 includes Step 2 unknown-error watcher, roblox.cn fast-abort, & pushState hook
+      // 2) Verify userscript v1.5.6 includes Step 2 unknown-error watcher, modal Please try again auto-abort, roblox.cn fast-abort, & pushState hook
       const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.5.5');
+      expect(us).toContain('@version      1.5.6');
       expect(us).toContain('https://www.roblox.cn/*');
       expect(us).toContain('manual-error-signal');
       expect(us).toContain('startStep2ErrorWatcher');
+      expect(us).toContain('RAGE_TRY_AGAIN_ABORT');
+      expect(us).toContain('hasTryAgainModalErrorText');
       expect(us).toContain('origPushState');
       expect(() => new Function(us)).not.toThrow();
 
