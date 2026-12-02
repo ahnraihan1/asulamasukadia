@@ -40,10 +40,12 @@ import {
   setWorkerLoopbackCookieInSqlite,
 } from './firefoxManualCapture.js';
 import {
+  allocateEvomiStickyToken,
   allocateFreshStickyToken,
   hasEmbeddedStickySession,
   isBlockedByDataSaver,
   isDataImpulseProxy,
+  isEvomiGatewayHost,
   isHProxyGatewayHost,
   LocalProxyBridge,
   ProxyBridgeOptions,
@@ -1183,28 +1185,69 @@ export class BrowserAssistService {
   }
 
   /**
-   * Parses a proxy string into Playwright proxy options.
+   * Parses a proxy string into Playwright/LocalProxyBridge proxy options.
    * Supports formats:
    * - ip:port
    * - user:pass@ip:port
-   * - http://ip:port
-   * - http://user:pass@ip:port
-   * - ip:port:user:pass
+   * - http://ip:port | https://ip:port
+   * - http://user:pass@ip:port | https://user:pass@ip:port
+   * - ip:port:user:pass | http://ip:port:user:pass
+   * - user:pass:host:port | https://user:pass:host:port (Evomi format)
    * - curl -x "http://user:pass@ip:port" https://...
    */
   public static parseProxyString(raw: string): ParsedProxy | null {
     const trimmed = this.extractProxyFromLine(raw);
     if (!trimmed) return null;
 
-    const colonParts = trimmed.split(':');
-    if (colonParts.length === 4 && !trimmed.includes('@') && !trimmed.includes('//')) {
-      const [host, port, username, password] = colonParts;
-      return {
-        server: `http://${host}:${port}`,
-        username,
-        password,
-        display: `${host}:${port} (auth)`,
-      };
+    const isValidPort = (part: string): boolean => {
+      if (!/^\d{1,5}$/.test(part)) return false;
+      const n = Number(part);
+      return n >= 1 && n <= 65535;
+    };
+
+    const protoMatch = trimmed.match(/^(https?|socks5?):\/\/(.+)$/i);
+    const explicitProto = protoMatch ? `${protoMatch[1].toLowerCase()}:` : null;
+    const cleanBody = (protoMatch ? protoMatch[2] : trimmed).replace(/\/+$/, '');
+
+    if (!cleanBody.includes('@') && !cleanBody.includes('/') && !cleanBody.includes('[')) {
+      const colonParts = cleanBody.split(':');
+      if (colonParts.length === 4) {
+        const [p0, p1, p2, p3] = colonParts;
+        const p1IsPort = isValidPort(p1);
+        const p3IsPort = isValidPort(p3);
+        const isUserPassHostPort =
+          p3IsPort && (!p1IsPort || (p2.includes('.') && !p0.includes('.')));
+
+        if (isUserPassHostPort) {
+          const [username, password, host, port] = colonParts;
+          const proto =
+            explicitProto ??
+            (host.trim().toLowerCase().endsWith('.evomi-proxy.com') ||
+            host.trim().toLowerCase() === 'evomi-proxy.com'
+              ? 'https:'
+              : 'http:');
+          return {
+            server: `${proto}//${host}:${port}`,
+            username,
+            password,
+            display: `${host}:${port} (auth)`,
+          };
+        }
+
+        const [host, port, username, password] = colonParts;
+        const proto =
+          explicitProto ??
+          (host.trim().toLowerCase().endsWith('.evomi-proxy.com') ||
+          host.trim().toLowerCase() === 'evomi-proxy.com'
+            ? 'https:'
+            : 'http:');
+        return {
+          server: `${proto}//${host}:${port}`,
+          username,
+          password,
+          display: `${host}:${port} (auth)`,
+        };
+      }
     }
 
     const withProtocol = /^https?:\/\/|^socks5?:\/\//i.test(trimmed)
@@ -1213,14 +1256,16 @@ export class BrowserAssistService {
 
     try {
       const url = new URL(withProtocol);
-      const server = `${url.protocol}//${url.hostname}:${url.port || '80'}`;
+      const defaultPort = url.protocol === 'https:' ? '443' : '80';
+      const resolvedPort = url.port || defaultPort;
+      const server = `${url.protocol}//${url.hostname}:${resolvedPort}`;
       const username = url.username ? decodeURIComponent(url.username) : undefined;
       const password = url.password ? decodeURIComponent(url.password) : undefined;
       return {
         server,
         username,
         password,
-        display: `${url.hostname}:${url.port || '80'}${username ? ' (auth)' : ''}`,
+        display: `${url.hostname}:${resolvedPort}${username ? ' (auth)' : ''}`,
       };
     } catch {
       return {
@@ -1233,6 +1278,8 @@ export class BrowserAssistService {
   /**
    * Menghasilkan proxy sticky UNIK untuk 1 akun agar tidak pernah memakai ulang IP lama:
    * - Untuk DataImpulse (`*.dataimpulse.com`), membuat `;sessid.<unik>` di port 823 (unlimited sticky sessions).
+   * - Untuk Evomi (`*.evomi-proxy.com`, `*.evomi.com`), menyisipkan/merotasi `_session-<8alnum>` pada password (atau username jika tag ada di username) sambil mempertahankan `_country-XX` / `_lifetime-XX`.
+   * - Untuk HProxy (`*.hproxy.com`), menyisipkan/merotasi `-session-<unik>` pada username.
    * - Untuk format template (`{SESSION}` / `{RAND}`), menyisipkan token acak per akun.
    * - Untuk proxy statis biasa, mengembalikan proxy asli (`isDynamicSession: false`) agar mode strict tidak mengulanginya.
    */
@@ -1242,9 +1289,11 @@ export class BrowserAssistService {
     workerId: number
   ): { proxy: ParsedProxy; isDynamicSession: boolean } {
     const token = allocateFreshStickyToken(`rg${workerId}a${attemptNumber}`);
+    let hostLower = '';
 
     try {
       const u = new URL(baseProxy.server);
+      hostLower = u.hostname.trim().toLowerCase();
       const baseUser = baseProxy.username || '';
       if (isDataImpulseProxy(u.hostname, baseUser)) {
         const cleanUser = baseUser.replace(/;sessid\.[^;]*/gi, '');
@@ -1263,10 +1312,10 @@ export class BrowserAssistService {
       // Dukungan Decodo / Smartproxy (*.decodo.com, *.smartproxy.com):
       // Jika menggunakan port sticky (mis. 10001..19999, 20001..29999, 30001..39999, 40001..49999)
       // dan belum memakai parameter _session-, otomatis putar nomor port sticky per akun (9.999 port/blok)
-      const hostLower = u.hostname.trim().toLowerCase();
       if (
         (hostLower.endsWith('.decodo.com') || hostLower.endsWith('.smartproxy.com')) &&
-        !hasEmbeddedStickySession(baseUser)
+        !hasEmbeddedStickySession(baseUser) &&
+        !hasEmbeddedStickySession(baseProxy.password)
       ) {
         const currentPort = Number(u.port || 30001);
         const blockBase =
@@ -1292,52 +1341,94 @@ export class BrowserAssistService {
       // ignore URL parse error and fall through to placeholder check
     }
 
+    const isEvomi = isEvomiGatewayHost(hostLower);
+
     if (
       /\{(session|rand)\}/i.test(baseProxy.username || '') ||
       /\{(session|rand)\}/i.test(baseProxy.password || '')
     ) {
-      const rep = (val?: string) => (val ? val.replace(/\{(session|rand)\}/gi, token) : val);
+      const placeholderTok = isEvomi ? allocateEvomiStickyToken() : token;
+      const rep = (val?: string) => (val ? val.replace(/\{(session|rand)\}/gi, placeholderTok) : val);
       return {
         proxy: {
           server: baseProxy.server,
           username: rep(baseProxy.username),
           password: rep(baseProxy.password),
-          display: `${baseProxy.display} [${token}]`,
+          display: `${baseProxy.display} [${placeholderTok}]`,
+        },
+        isDynamicSession: true,
+      };
+    }
+
+    if (hasEmbeddedStickySession(baseProxy.password)) {
+      const stickyTok = isEvomi ? allocateEvomiStickyToken() : token;
+      const nextPassword = replaceEmbeddedStickySession(baseProxy.password!, stickyTok);
+      return {
+        proxy: {
+          server: baseProxy.server,
+          username: baseProxy.username,
+          password: nextPassword,
+          display: `${baseProxy.display} [${stickyTok}] (${isEvomi ? 'evomi-sticky' : 'sticky'})`,
         },
         isDynamicSession: true,
       };
     }
 
     if (hasEmbeddedStickySession(baseProxy.username)) {
-      const nextUsername = replaceEmbeddedStickySession(baseProxy.username!, token);
+      const stickyTok = isEvomi ? allocateEvomiStickyToken() : token;
+      const nextUsername = replaceEmbeddedStickySession(baseProxy.username!, stickyTok);
       return {
         proxy: {
           server: baseProxy.server,
           username: nextUsername,
           password: baseProxy.password,
-          display: `${baseProxy.display} [${token}] (sticky)`,
+          display: `${baseProxy.display} [${stickyTok}] (${isEvomi ? 'evomi-sticky' : 'sticky'})`,
         },
         isDynamicSession: true,
       };
     }
 
-    try {
-      const u = new URL(baseProxy.server);
-      if (isHProxyGatewayHost(u.hostname)) {
-        const baseUser = baseProxy.username || '';
-        const nextUsername = baseUser ? `${baseUser}-session-${token}` : `session-${token}`;
+    if (isEvomi) {
+      const evToken = allocateEvomiStickyToken();
+      const baseUser = baseProxy.username || '';
+      const basePass = baseProxy.password || '';
+      const userHasEvomiTags = /_(?:country|region|city|isp|asn|lifetime|mode)[-_]/i.test(baseUser);
+      const passHasEvomiTags = /_(?:country|region|city|isp|asn|lifetime|mode)[-_]/i.test(basePass);
+      if (userHasEvomiTags && !passHasEvomiTags) {
         return {
           proxy: {
             server: baseProxy.server,
-            username: nextUsername,
+            username: `${baseUser}_session-${evToken}`,
             password: baseProxy.password,
-            display: `${baseProxy.display} [${token}] (hproxy-sticky)`,
+            display: `${baseProxy.display} [${evToken}] (evomi-sticky)`,
           },
           isDynamicSession: true,
         };
       }
-    } catch {
-      // ignore invalid URL
+      const nextPassword = basePass ? `${basePass}_session-${evToken}` : `session-${evToken}`;
+      return {
+        proxy: {
+          server: baseProxy.server,
+          username: baseProxy.username,
+          password: nextPassword,
+          display: `${baseProxy.display} [${evToken}] (evomi-sticky)`,
+        },
+        isDynamicSession: true,
+      };
+    }
+
+    if (isHProxyGatewayHost(hostLower)) {
+      const baseUser = baseProxy.username || '';
+      const nextUsername = baseUser ? `${baseUser}-session-${token}` : `session-${token}`;
+      return {
+        proxy: {
+          server: baseProxy.server,
+          username: nextUsername,
+          password: baseProxy.password,
+          display: `${baseProxy.display} [${token}] (hproxy-sticky)`,
+        },
+        isDynamicSession: true,
+      };
     }
 
     return {

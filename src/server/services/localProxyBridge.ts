@@ -189,6 +189,26 @@ export function allocateFreshStickyToken(prefix: string): string {
   return fallback;
 }
 
+/**
+ * Menghasilkan token sesi sticky 8 karakter alfanumerik unik khusus Evomi
+ * (aturan resmi Evomi: 6–10 karakter alfanumerik untuk `_session-<ID>`).
+ */
+export function allocateEvomiStickyToken(): string {
+  for (let i = 0; i < 16; i++) {
+    const candidate = crypto.randomBytes(4).toString('hex');
+    if (!usedStickyTokens.has(candidate)) {
+      if (usedStickyTokens.size > 50000) {
+        usedStickyTokens.clear();
+      }
+      usedStickyTokens.add(candidate);
+      return candidate;
+    }
+  }
+  const fallback = `${crypto.randomBytes(4).toString('hex')}${crypto.randomBytes(1).toString('hex')}`;
+  usedStickyTokens.add(fallback);
+  return fallback;
+}
+
 const DATAIMPULSE_FAILOVER_COUNTRIES = [
   'id',
   'my',
@@ -202,26 +222,27 @@ const DATAIMPULSE_FAILOVER_COUNTRIES = [
   'in',
 ] as const;
 
-const EMBEDDED_STICKY_SESSION_REGEX = /([_-](?:session|sessid|sess|sid)[_-])([A-Za-z0-9]+)/i;
+const EMBEDDED_STICKY_SESSION_REGEX =
+  /([_-](?:hardsession|lockedsession|session|sessid|sess|sid)[_-])([A-Za-z0-9]+)/i;
 
 /**
- * Mendeteksi parameter sesi sticky tertanam pada username proxy
- * (mis. Legion Proxy `_session-zflnht74p0`, `-session-abc123`, `-sid-xyz`).
+ * Mendeteksi parameter sesi sticky tertanam pada username/password proxy
+ * (mis. Evomi `_session-a1b2c3d4`, `_hardsession-`, Legion Proxy `_session-zflnht74p0`, `-session-abc123`, `-sid-xyz`).
  */
-export function hasEmbeddedStickySession(username?: string): boolean {
-  return Boolean(username && EMBEDDED_STICKY_SESSION_REGEX.test(username));
+export function hasEmbeddedStickySession(value?: string): boolean {
+  return Boolean(value && EMBEDDED_STICKY_SESSION_REGEX.test(value));
 }
 
 /**
  * Mengganti token sesi sticky tertanam dengan token baru sambil mempertahankan parameter negara/TTL lain.
  */
-export function replaceEmbeddedStickySession(username: string, nextToken: string): string {
-  return username.replace(EMBEDDED_STICKY_SESSION_REGEX, `$1${nextToken}`);
+export function replaceEmbeddedStickySession(value: string, nextToken: string): string {
+  return value.replace(EMBEDDED_STICKY_SESSION_REGEX, `$1${nextToken}`);
 }
 
-export function extractEmbeddedStickyToken(username?: string): string | null {
-  if (!username) return null;
-  const m = username.match(EMBEDDED_STICKY_SESSION_REGEX);
+export function extractEmbeddedStickyToken(value?: string): string | null {
+  if (!value) return null;
+  const m = value.match(EMBEDDED_STICKY_SESSION_REGEX);
   return m?.[2] ?? null;
 }
 
@@ -231,6 +252,20 @@ export function extractEmbeddedStickyToken(username?: string): string | null {
 export function isHProxyGatewayHost(hostname: string): boolean {
   const hostLower = hostname.trim().toLowerCase();
   return hostLower === 'hproxy.com' || hostLower.endsWith('.hproxy.com');
+}
+
+/**
+ * Mendeteksi apakah host proxy merupakan gateway Evomi (`*.evomi.com` atau `*.evomi-proxy.com`,
+ * mis. `mp.evomi-proxy.com`, `mp.evomi.com`, `rp.evomi.com`).
+ */
+export function isEvomiGatewayHost(hostname: string): boolean {
+  const hostLower = hostname.trim().toLowerCase();
+  return (
+    hostLower === 'evomi.com' ||
+    hostLower.endsWith('.evomi.com') ||
+    hostLower === 'evomi-proxy.com' ||
+    hostLower.endsWith('.evomi-proxy.com')
+  );
 }
 
 /**
@@ -265,6 +300,7 @@ export class LocalProxyBridge {
   public port = 0;
   private upstreamHost: string;
   private upstreamPort: number;
+  private upstreamIsTls = false;
   private username?: string;
   private password?: string;
   private authHeader: string | null = null;
@@ -281,12 +317,13 @@ export class LocalProxyBridge {
     const u = new URL(
       /^\w+:\/\//.test(upstream.server) ? upstream.server : `http://${upstream.server}`
     );
+    this.upstreamIsTls = u.protocol === 'https:';
     this.upstreamHost =
       u.hostname.toLowerCase().endsWith('.dataimpulse.com') &&
       /;sessid\./i.test(upstream.username || '')
         ? '74.81.81.81'
         : u.hostname;
-    this.upstreamPort = Number(u.port || 80);
+    this.upstreamPort = Number(u.port || (this.upstreamIsTls ? 443 : 80));
     this.dataSaver = upstream.dataSaver ?? true;
     this.blockHeavyMedia = upstream.blockHeavyMedia ?? false;
     this.onChinaRedirect = upstream.onChinaRedirect;
@@ -324,18 +361,22 @@ export class LocalProxyBridge {
       return false;
     }
     const user = this.username || '';
+    const pass = this.password || '';
     const hostLower = this.upstreamHost.trim().toLowerCase();
     const isDi = isDataImpulseProxy(this.upstreamHost, user);
     const isHProxy = isHProxyGatewayHost(hostLower);
-    const hasEmbedded = !isDi && hasEmbeddedStickySession(user);
+    const isEvomi = isEvomiGatewayHost(hostLower);
+    const hasEmbeddedUser = !isDi && hasEmbeddedStickySession(user);
+    const hasEmbeddedPass = !isDi && hasEmbeddedStickySession(pass);
     const isDecodoPortSticky =
       !isDi &&
-      !hasEmbedded &&
+      !hasEmbeddedUser &&
+      !hasEmbeddedPass &&
       (hostLower.endsWith('.decodo.com') || hostLower.endsWith('.smartproxy.com')) &&
       this.upstreamPort >= 10001 &&
       this.upstreamPort < 60000;
 
-    if (!isDi && !isHProxy && !hasEmbedded && !isDecodoPortSticky) {
+    if (!isDi && !isHProxy && !isEvomi && !hasEmbeddedUser && !hasEmbeddedPass && !isDecodoPortSticky) {
       return false;
     }
 
@@ -346,13 +387,40 @@ export class LocalProxyBridge {
       return true;
     }
 
-    if (hasEmbedded) {
+    if (hasEmbeddedPass) {
+      const oldToken = extractEmbeddedStickyToken(pass) || 'st';
+      const basePrefix = oldToken.replace(/r\d+[0-9a-f]{4,}$/i, '').slice(0, 10) || 'st';
+      const freshToken = isEvomi
+        ? allocateEvomiStickyToken()
+        : allocateFreshStickyToken(`${basePrefix}r${attempt + 1}`);
+      // Pertahankan tag _country-XX & _lifetime-XX pada password (Evomi) agar tidak bocor ke pool global
+      const nextPass = replaceEmbeddedStickySession(pass, freshToken);
+      this.setAuth(this.username, nextPass);
+      return true;
+    }
+
+    if (hasEmbeddedUser) {
       const oldToken = extractEmbeddedStickyToken(user) || 'st';
       const basePrefix = oldToken.replace(/r\d+[0-9a-f]{4,}$/i, '').slice(0, 10) || 'st';
-      const freshToken = allocateFreshStickyToken(`${basePrefix}r${attempt + 1}`);
-      // JANGAN pernah menghapus tag -country-xx pada HProxy agar IP tidak bocor ke pool global/China (roblox.cn)
+      const freshToken = isEvomi
+        ? allocateEvomiStickyToken()
+        : allocateFreshStickyToken(`${basePrefix}r${attempt + 1}`);
+      // JANGAN pernah menghapus tag -country-xx / _country-XX agar IP tidak bocor ke pool global/China (roblox.cn)
       const nextUser = replaceEmbeddedStickySession(user, freshToken);
       this.setAuth(nextUser, this.password);
+      return true;
+    }
+
+    if (isEvomi) {
+      const freshToken = allocateEvomiStickyToken();
+      const userHasEvomiTags = /_(?:country|region|city|isp|asn|lifetime|mode)[-_]/i.test(user);
+      const passHasEvomiTags = /_(?:country|region|city|isp|asn|lifetime|mode)[-_]/i.test(pass);
+      if (userHasEvomiTags && !passHasEvomiTags) {
+        this.setAuth(`${user}_session-${freshToken}`, this.password);
+      } else {
+        const nextPass = pass ? `${pass}_session-${freshToken}` : `session-${freshToken}`;
+        this.setAuth(this.username, nextPass);
+      }
       return true;
     }
 
@@ -392,16 +460,31 @@ export class LocalProxyBridge {
     return true;
   }
 
+  private canRotateStickySession(): boolean {
+    const hostLower = this.upstreamHost.trim().toLowerCase();
+    return (
+      isDataImpulseProxy(this.upstreamHost, this.username) ||
+      isHProxyGatewayHost(hostLower) ||
+      isEvomiGatewayHost(hostLower) ||
+      hasEmbeddedStickySession(this.username) ||
+      hasEmbeddedStickySession(this.password) ||
+      ((hostLower.endsWith('.decodo.com') || hostLower.endsWith('.smartproxy.com')) &&
+        this.upstreamPort >= 10001 &&
+        this.upstreamPort < 60000)
+    );
+  }
+
   public updateUpstream(upstream: BridgeUpstreamConfig): void {
     const u = new URL(
       /^\w+:\/\//.test(upstream.server) ? upstream.server : `http://${upstream.server}`
     );
+    this.upstreamIsTls = u.protocol === 'https:';
     this.upstreamHost =
       u.hostname.toLowerCase().endsWith('.dataimpulse.com') &&
       /;sessid\./i.test(upstream.username || '')
         ? '74.81.81.81'
         : u.hostname;
-    this.upstreamPort = Number(u.port || 80);
+    this.upstreamPort = Number(u.port || (this.upstreamIsTls ? 443 : 80));
     if (upstream.dataSaver !== undefined) this.dataSaver = upstream.dataSaver;
     if (upstream.blockHeavyMedia !== undefined) this.blockHeavyMedia = upstream.blockHeavyMedia;
     if (upstream.onChinaRedirect !== undefined) this.onChinaRedirect = upstream.onChinaRedirect;
@@ -473,14 +556,7 @@ export class LocalProxyBridge {
     const useTls = options?.useTls ?? true;
     const timeoutMs = options?.timeoutMs ?? 6500;
 
-    const hostLower = this.upstreamHost.trim().toLowerCase();
-    const canRotate =
-      isDataImpulseProxy(this.upstreamHost, this.username) ||
-      isHProxyGatewayHost(hostLower) ||
-      hasEmbeddedStickySession(this.username) ||
-      ((hostLower.endsWith('.decodo.com') || hostLower.endsWith('.smartproxy.com')) &&
-        this.upstreamPort >= 10001 &&
-        this.upstreamPort < 60000);
+    const canRotate = this.canRotateStickySession();
     const maxAttempts = canRotate ? Math.max(1, (options?.maxRotations ?? 8) + 1) : 1;
 
     let lastReason = 'Proxy pre-check gagal';
@@ -799,10 +875,7 @@ export class LocalProxyBridge {
     const baseFilteredHeaders = rawHeaders.filter(
       (l) => !/^(proxy-authorization|proxy-connection|connection):/i.test(l)
     );
-    const canRotateSticky =
-      isDataImpulseProxy(this.upstreamHost, this.username) ||
-      isHProxyGatewayHost(this.upstreamHost) ||
-      hasEmbeddedStickySession(this.username);
+    const canRotateSticky = this.canRotateStickySession();
     const maxAttempts = canRotateSticky ? 6 : 3;
 
     try {
@@ -884,14 +957,39 @@ export class LocalProxyBridge {
     | { kind: 'HTTP_ERROR'; retryable: boolean; is407: boolean; rawResponse: Buffer }
   > {
     return new Promise((resolve) => {
-      const upstream = net.connect(this.upstreamPort, this.upstreamHost);
+      const isLoopbackUpstream =
+        this.upstreamHost === '127.0.0.1' ||
+        this.upstreamHost === 'localhost' ||
+        this.upstreamHost === '::1';
+      const upstream: net.Socket = this.upstreamIsTls
+        ? tls.connect({
+            host: this.upstreamHost,
+            port: this.upstreamPort,
+            servername: net.isIP(this.upstreamHost) ? undefined : this.upstreamHost,
+            rejectUnauthorized: !isLoopbackUpstream,
+          })
+        : net.connect(this.upstreamPort, this.upstreamHost);
+      const connectEvent = this.upstreamIsTls ? 'secureConnect' : 'connect';
       let settled = false;
       let respBuf = Buffer.alloc(0);
+
+      const safeDestroyUpstream = () => {
+        upstream.on('error', () => {});
+        if (!upstream.destroyed) upstream.destroy();
+      };
+
+      const onUpstreamConnect = () => {
+        upstream.write(reqHead);
+        if (!isConnect && clientRest.length > 0) {
+          upstream.write(clientRest);
+        }
+      };
 
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          upstream.destroy();
+          cleanupBeforePipe();
+          safeDestroyUpstream();
           resolve({ kind: 'HTTP_ERROR', retryable: true, is407: false, rawResponse: Buffer.alloc(0) });
         }
       }, 10000);
@@ -901,13 +999,14 @@ export class LocalProxyBridge {
         upstream.off('data', onUpstreamData);
         upstream.off('error', onUpstreamErr);
         upstream.off('close', onUpstreamClose);
+        upstream.off(connectEvent, onUpstreamConnect);
       };
 
       const onUpstreamErr = () => {
         if (!settled) {
           settled = true;
           cleanupBeforePipe();
-          upstream.destroy();
+          safeDestroyUpstream();
           resolve({ kind: 'HTTP_ERROR', retryable: true, is407: false, rawResponse: Buffer.alloc(0) });
         }
       };
@@ -932,7 +1031,7 @@ export class LocalProxyBridge {
           if (respBuf.length > 65536) {
             settled = true;
             cleanupBeforePipe();
-            upstream.destroy();
+            safeDestroyUpstream();
             resolve({ kind: 'HTTP_ERROR', retryable: false, is407: false, rawResponse: Buffer.alloc(0) });
           }
           return;
@@ -948,13 +1047,13 @@ export class LocalProxyBridge {
           statusCode === 404 && /\r\nserver:\s*(?:nginx|openresty)/i.test(headersRaw);
 
         if (statusCode === 407) {
-          upstream.destroy();
+          safeDestroyUpstream();
           resolve({ kind: 'HTTP_ERROR', retryable: true, is407: true, rawResponse: respBuf });
           return;
         }
 
         if (isConnect && (statusCode < 200 || statusCode >= 300)) {
-          upstream.destroy();
+          safeDestroyUpstream();
           resolve({ kind: 'HTTP_ERROR', retryable: true, is407: false, rawResponse: respBuf });
           return;
         }
@@ -964,7 +1063,7 @@ export class LocalProxyBridge {
           ((statusCode >= 500 && statusCode <= 504) || statusCode === 568 || isNginxProxy404) &&
           clientRest.length === 0
         ) {
-          upstream.destroy();
+          safeDestroyUpstream();
           resolve({ kind: 'HTTP_ERROR', retryable: true, is407: false, rawResponse: respBuf });
           return;
         }
@@ -976,13 +1075,7 @@ export class LocalProxyBridge {
       upstream.once('error', onUpstreamErr);
       upstream.once('close', onUpstreamClose);
       upstream.on('data', onUpstreamData);
-
-      upstream.once('connect', () => {
-        upstream.write(reqHead);
-        if (!isConnect && clientRest.length > 0) {
-          upstream.write(clientRest);
-        }
-      });
+      upstream.once(connectEvent, onUpstreamConnect);
     });
   }
 

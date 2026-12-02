@@ -868,14 +868,14 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   value={proxyText}
                   onChange={(e) => setProxyText(e.target.value)}
                   placeholder={
-                    'mobile-gb.hproxy.com:8080:user-session-xxxx:pass\nhpx_api_key_anda (atau tambahkan negara: hpx_api_key TH)\nuser:pass@gw.dataimpulse.com:10000\ncurl -U "user:pass" -x "th.decodo.com:30001" "https://ip.decodo.com/json"'
+                    'https://user:pass_country-TH:mp.evomi-proxy.com:3001\nmobile-gb.hproxy.com:8080:user-session-xxxx:pass\nhpx_api_key_anda (atau tambahkan negara: hpx_api_key TH)\nuser:pass@gw.dataimpulse.com:10000'
                   }
                   className="w-full rounded-xl border border-zinc-800 bg-zinc-950/90 p-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
                 />
 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-zinc-400">
-                    Dukung HProxy (<code>hpx_...</code> / <code>host:port:user:pass</code>), Decodo, DataImpulse, <code>curl -x</code>.
+                    Dukung Evomi (<code>https://user:pass:host:port</code>), HProxy (<code>hpx_...</code> / <code>host:port:user:pass</code>), Decodo, DataImpulse, <code>curl -x</code>.
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -933,7 +933,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       className="accent-emerald-500"
                     />
                     <span>
-                      <strong>1 Akun = 1 Proxy Sticky Unik</strong> (Session ID baru tiap akun HProxy / Decodo / DataImpulse)
+                      <strong>1 Akun = 1 Proxy Sticky Unik</strong> (Session ID baru tiap akun Evomi / HProxy / Decodo / DataImpulse)
                     </span>
                   </label>
 

@@ -51,6 +51,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import tls from 'node:tls';
 import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../src/server/app.js';
 
@@ -2971,6 +2972,291 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         if (prevBotDbEnv === undefined) delete process.env.DISCORD_BOT_DB_PATH;
         else process.env.DISCORD_BOT_DB_PATH = prevBotDbEnv;
         fs.rmSync(tmpBotDir, { recursive: true, force: true });
+      }
+    });
+
+    it('parses Evomi https://user:pass:host:port formats, allocates 6-10 char password sticky sessions, and tunnels over real TLS HTTPS upstream proxy with session rotation', async () => {
+      // 1) Parsing Evomi & 4-part URL variations
+      const evomiShortPort = BrowserAssistService.parseProxyString(
+        'https://demoUser:demoSecret_country-TH:mp.evomi-proxy.com:300'
+      );
+      expect(evomiShortPort).toEqual({
+        server: 'https://mp.evomi-proxy.com:300',
+        username: 'demoUser',
+        password: 'demoSecret_country-TH',
+        display: 'mp.evomi-proxy.com:300 (auth)',
+      });
+
+      const evomiHttps = BrowserAssistService.parseProxyString(
+        'https://demoUser:demoSecret_country-TH:mp.evomi-proxy.com:3001'
+      );
+      expect(evomiHttps).toEqual({
+        server: 'https://mp.evomi-proxy.com:3001',
+        username: 'demoUser',
+        password: 'demoSecret_country-TH',
+        display: 'mp.evomi-proxy.com:3001 (auth)',
+      });
+
+      const evomiHostFirst = BrowserAssistService.parseProxyString(
+        'http://rp.evomi.com:1000:demoUser:demoSecret_session-sgn34f3e'
+      );
+      expect(evomiHostFirst).toEqual({
+        server: 'http://rp.evomi.com:1000',
+        username: 'demoUser',
+        password: 'demoSecret_session-sgn34f3e',
+        display: 'rp.evomi.com:1000 (auth)',
+      });
+
+      const evomiBareHttpsHost = BrowserAssistService.parseProxyString(
+        'demoUser:demoSecret_country-TH:mp.evomi-proxy.com:3001'
+      );
+      expect(evomiBareHttpsHost?.server).toBe('https://mp.evomi-proxy.com:3001');
+      expect(evomiBareHttpsHost?.username).toBe('demoUser');
+      expect(evomiBareHttpsHost?.password).toBe('demoSecret_country-TH');
+
+      const evomiBareHttpHost = BrowserAssistService.parseProxyString(
+        'demoUser:demoSecret_country-TH:mp.evomi.com:3000'
+      );
+      expect(evomiBareHttpHost?.server).toBe('http://mp.evomi.com:3000');
+
+      const evomiAtStyle = BrowserAssistService.parseProxyString(
+        'https://demoUser:demoSecret_country-TH@mp.evomi-proxy.com:3001'
+      );
+      expect(evomiAtStyle?.server).toBe('https://mp.evomi-proxy.com:3001');
+      expect(evomiAtStyle?.username).toBe('demoUser');
+      expect(evomiAtStyle?.password).toBe('demoSecret_country-TH');
+
+      const httpsDefaultPort = BrowserAssistService.parseProxyString(
+        'https://demoUser:demoSecret@proxy.example.com'
+      );
+      expect(httpsDefaultPort?.server).toBe('https://proxy.example.com:443');
+
+      const numericPassDisambig = BrowserAssistService.parseProxyString(
+        'demoUser:12345:mp.evomi.com:3000'
+      );
+      expect(numericPassDisambig).toEqual({
+        server: 'http://mp.evomi.com:3000',
+        username: 'demoUser',
+        password: '12345',
+        display: 'mp.evomi.com:3000 (auth)',
+      });
+
+      const hostPortUserNumericPass = BrowserAssistService.parseProxyString(
+        '1.2.3.4:8080:demoUser:12345'
+      );
+      expect(hostPortUserNumericPass).toEqual({
+        server: 'http://1.2.3.4:8080',
+        username: 'demoUser',
+        password: '12345',
+        display: '1.2.3.4:8080 (auth)',
+      });
+
+      // 2) Sticky session allocation for Evomi (unique 6-10 alnum token in password, preserving _country-TH)
+      const alloc1 = BrowserAssistService.allocateUniqueStickyProxy(evomiHttps!, 1, 1);
+      const alloc2 = BrowserAssistService.allocateUniqueStickyProxy(evomiHttps!, 2, 1);
+      expect(alloc1.isDynamicSession).toBe(true);
+      expect(alloc2.isDynamicSession).toBe(true);
+      expect(alloc1.proxy.server).toBe('https://mp.evomi-proxy.com:3001');
+      expect(alloc1.proxy.username).toBe('demoUser');
+      expect(alloc1.proxy.password).toMatch(/^demoSecret_country-TH_session-[a-z0-9]{6,10}$/i);
+      expect(alloc2.proxy.password).toMatch(/^demoSecret_country-TH_session-[a-z0-9]{6,10}$/i);
+      expect(alloc1.proxy.password).not.toBe(alloc2.proxy.password);
+
+      // Replaces existing _hardsession- while keeping _country-TH & _lifetime-30
+      const withHardSession = BrowserAssistService.parseProxyString(
+        'https://demoUser:demoSecret_country-TH_hardsession-old12345_lifetime-30:mp.evomi-proxy.com:3001'
+      )!;
+      const allocHard = BrowserAssistService.allocateUniqueStickyProxy(withHardSession, 3, 1);
+      expect(allocHard.isDynamicSession).toBe(true);
+      expect(allocHard.proxy.password).toMatch(
+        /^demoSecret_country-TH_hardsession-[a-z0-9]{6,10}_lifetime-30$/i
+      );
+      expect(allocHard.proxy.password).not.toContain('old12345');
+
+      // Username-tag Evomi format injects _session- into username
+      const userTaggedEvomi = BrowserAssistService.parseProxyString(
+        'https://demoUser_country-US:demoSecret:mp.evomi-proxy.com:3001'
+      )!;
+      const allocUserTag = BrowserAssistService.allocateUniqueStickyProxy(userTaggedEvomi, 4, 1);
+      expect(allocUserTag.isDynamicSession).toBe(true);
+      expect(allocUserTag.proxy.username).toMatch(/^demoUser_country-US_session-[a-z0-9]{6,10}$/i);
+      expect(allocUserTag.proxy.password).toBe('demoSecret');
+
+      // 3) Real TLS HTTPS upstream proxy tunnel + password _session- rotation on 503
+      const buildSelfSignedTestCert = () => {
+        const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+        const spkiDer = publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
+        const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }) as string;
+
+        const derLen = (len: number): Buffer => {
+          if (len < 0x80) return Buffer.from([len]);
+          const bytes: number[] = [];
+          let n = len;
+          while (n > 0) {
+            bytes.unshift(n & 0xff);
+            n >>= 8;
+          }
+          return Buffer.from([0x80 | bytes.length, ...bytes]);
+        };
+        const derTag = (tag: number, content: Buffer): Buffer =>
+          Buffer.concat([Buffer.from([tag]), derLen(content.length), content]);
+        const derSeq = (...items: Buffer[]) => derTag(0x30, Buffer.concat(items));
+        const derSet = (...items: Buffer[]) => derTag(0x31, Buffer.concat(items));
+        const derInt = (buf: Buffer) => {
+          const b = buf[0] & 0x80 ? Buffer.concat([Buffer.from([0x00]), buf]) : buf;
+          return derTag(0x02, b);
+        };
+        const derOid = (oid: number[]) => {
+          const out = [oid[0] * 40 + oid[1]];
+          for (let i = 2; i < oid.length; i++) {
+            let v = oid[i];
+            const enc = [v & 0x7f];
+            v >>= 7;
+            while (v > 0) {
+              enc.unshift((v & 0x7f) | 0x80);
+              v >>= 7;
+            }
+            out.push(...enc);
+          }
+          return derTag(0x06, Buffer.from(out));
+        };
+        const derBitStr = (buf: Buffer) => derTag(0x03, Buffer.concat([Buffer.from([0x00]), buf]));
+        const derUtf8 = (s: string) => derTag(0x0c, Buffer.from(s, 'utf8'));
+        const derUtcTime = (d: Date) => {
+          const pad = (n: number) => String(n).padStart(2, '0');
+          const s =
+            `${String(d.getUTCFullYear()).slice(-2)}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}` +
+            `${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
+          return derTag(0x17, Buffer.from(s, 'ascii'));
+        };
+
+        const sha256WithRsaAlg = derSeq(
+          derOid([1, 2, 840, 113549, 1, 1, 11]),
+          Buffer.from([0x05, 0x00])
+        );
+        const name = derSeq(derSet(derSeq(derOid([2, 5, 4, 3]), derUtf8('127.0.0.1'))));
+        const notBefore = new Date(Date.now() - 86400_000);
+        const notAfter = new Date(Date.now() + 365 * 86400_000);
+        const tbsCert = derSeq(
+          derTag(0xa0, derInt(Buffer.from([2]))),
+          derInt(crypto.randomBytes(8)),
+          sha256WithRsaAlg,
+          name,
+          derSeq(derUtcTime(notBefore), derUtcTime(notAfter)),
+          name,
+          spkiDer
+        );
+        const sig = crypto.sign('sha256', tbsCert, privateKey);
+        const certDer = derSeq(tbsCert, sha256WithRsaAlg, derBitStr(sig));
+        const certB64 = certDer.toString('base64').match(/.{1,64}/g)!.join('\n');
+        return {
+          key: privPem,
+          cert: `-----BEGIN CERTIFICATE-----\n${certB64}\n-----END CERTIFICATE-----\n`,
+        };
+      };
+
+      const { key, cert } = buildSelfSignedTestCert();
+      const seenAuthCreds: string[] = [];
+      const mockTlsUpstream = tls.createServer({ key, cert }, (sock) => {
+        let reqBuf = '';
+        const onData = (chunk: Buffer) => {
+          reqBuf += chunk.toString('latin1');
+          const hdrEnd = reqBuf.indexOf('\r\n\r\n');
+          if (hdrEnd === -1) return;
+          sock.off('data', onData);
+          const m = reqBuf.match(/Proxy-Authorization:\s*Basic\s+([A-Za-z0-9+/=]+)/i);
+          const decoded = m ? Buffer.from(m[1], 'base64').toString('utf8') : '';
+          seenAuthCreds.push(decoded);
+          if (seenAuthCreds.length === 1) {
+            sock.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+            return;
+          }
+          sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          sock.on('data', (payload) => {
+            sock.write(Buffer.concat([Buffer.from('TLS-ECHO:'), payload]));
+          });
+        };
+        sock.on('data', onData);
+      });
+      await new Promise<void>((resolve) => mockTlsUpstream.listen(0, '127.0.0.1', resolve));
+      const tlsPort = (mockTlsUpstream.address() as net.AddressInfo).port;
+
+      const mockPlainUpstream = net.createServer((sock) => {
+        sock.once('data', () => {
+          sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          sock.on('data', (payload) => {
+            sock.write(Buffer.concat([Buffer.from('PLAIN-ECHO:'), payload]));
+          });
+        });
+      });
+      await new Promise<void>((resolve) => mockPlainUpstream.listen(0, '127.0.0.1', resolve));
+      const plainPort = (mockPlainUpstream.address() as net.AddressInfo).port;
+
+      const bridge = await LocalProxyBridge.start({
+        server: `https://127.0.0.1:${tlsPort}`,
+        username: 'demoUser',
+        password: 'demoSecret_country-TH_session-dead1234_lifetime-30',
+      });
+
+      try {
+        const tlsEcho = await new Promise<string>((resolve, reject) => {
+          const c = net.connect(bridge.port, '127.0.0.1');
+          let stage = 0;
+          c.once('connect', () => {
+            c.write('CONNECT www.roblox.com:443 HTTP/1.1\r\nHost: www.roblox.com:443\r\n\r\n');
+          });
+          c.on('data', (d) => {
+            const s = d.toString('latin1');
+            if (stage === 0) {
+              expect(s).toContain('200 Connection Established');
+              stage = 1;
+              c.write('PING');
+            } else {
+              c.destroy();
+              resolve(s);
+            }
+          });
+          c.once('error', reject);
+        });
+
+        expect(tlsEcho).toBe('TLS-ECHO:PING');
+        expect(seenAuthCreds.length).toBe(2);
+        expect(seenAuthCreds[0]).toBe('demoUser:demoSecret_country-TH_session-dead1234_lifetime-30');
+        expect(seenAuthCreds[1]).toMatch(
+          /^demoUser:demoSecret_country-TH_session-[a-z0-9]+_lifetime-30$/i
+        );
+        expect(seenAuthCreds[1]).not.toBe(seenAuthCreds[0]);
+
+        // Switching same bridge instance from https:// back to http:// works cleanly
+        bridge.updateUpstream({
+          server: `http://127.0.0.1:${plainPort}`,
+          username: 'plainUser',
+          password: 'plainPass',
+        });
+        const plainEcho = await new Promise<string>((resolve, reject) => {
+          const c = net.connect(bridge.port, '127.0.0.1');
+          let stage = 0;
+          c.once('connect', () => {
+            c.write('CONNECT www.roblox.com:443 HTTP/1.1\r\nHost: www.roblox.com:443\r\n\r\n');
+          });
+          c.on('data', (d) => {
+            const s = d.toString('latin1');
+            if (stage === 0) {
+              expect(s).toContain('200 Connection Established');
+              stage = 1;
+              c.write('PONG');
+            } else {
+              c.destroy();
+              resolve(s);
+            }
+          });
+          c.once('error', reject);
+        });
+        expect(plainEcho).toBe('PLAIN-ECHO:PONG');
+      } finally {
+        bridge.close();
+        mockTlsUpstream.close();
+        mockPlainUpstream.close();
       }
     });
   });
