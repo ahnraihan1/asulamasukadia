@@ -34,6 +34,7 @@ import {
   MasterFirefoxProfileStatus,
   openFirefoxNormally,
   purgePoisonedRoblox301Cache,
+  purgePoisonedRoblox301CacheAsync,
   readRoblosecurityFromProfile,
   readRoblosecurityIfChangedAsync,
   setWorkerLoopbackCookieInSqlite,
@@ -217,7 +218,8 @@ export interface BatchRunState {
   activeWorkerCount: number;
   config: BatchRegistrationConfig | null;
   workers: WorkerSlotStatus[];
-  registeredLines: string[]; // username:password:cookie
+  registeredLines: string[]; // username:password:cookie (preview terbaru maks 200 baris untuk hemat bandwidth)
+  registeredLinesTotal?: number;
   startedAt: string | null;
   updatedAt: string | null;
   proxyTotalBytes?: number;
@@ -242,7 +244,10 @@ interface ParsedProxy {
 }
 
 export class BrowserAssistService {
+  private static readonly MAX_SESSIONS_CACHE = 500;
+  private static readonly MAX_BATCH_PREVIEW_LINES = 200;
   private static sessions = new Map<string, AssistedSessionStatus>();
+  private static batchRegisteredLinesFull: string[] = [];
   private static activeContexts = new Map<string, BrowserContext>();
   private static activeMarionetteSessions = new Map<string, FirefoxMarionetteSession>();
   private static persistentManualBridges = new Map<number, LocalProxyBridge>();
@@ -724,6 +729,10 @@ export class BrowserAssistService {
   public static getBatchState(): BatchRunState {
     this.syncLiveProxyStats();
     return this.batchState;
+  }
+
+  public static getBatchRegisteredLinesFull(): string[] {
+    return this.batchRegisteredLinesFull;
   }
 
   public static getProfilesRootDir(): string {
@@ -1818,11 +1827,13 @@ export class BrowserAssistService {
       },
       workers,
       registeredLines: [],
+      registeredLinesTotal: 0,
       startedAt: now,
       updatedAt: now,
       proxyTotalBytes: 0,
       proxyTotalBlockedRequests: 0,
     };
+    this.batchRegisteredLinesFull = [];
 
     let proxyCursor = 0;
     let consecutiveFailures = 0;
@@ -1952,6 +1963,7 @@ export class BrowserAssistService {
           variant: resolvedVariant,
           clearProfile: resolvedVariant === 'FIREFOX_MAIN' ? false : clearProfileBeforeRun,
           customFirefoxProfilePath: config.customFirefoxProfilePath,
+          cachedFirefoxInfo: firefoxInfo,
           useMasterWarmProfile,
           proxy: assignedProxy,
           proxyDataSaver: config.proxyDataSaver ?? true,
@@ -1984,7 +1996,12 @@ export class BrowserAssistService {
           consecutiveFailures = 0;
           workerSlot.completedByWorker++;
           this.batchState.completedCount++;
+          this.batchRegisteredLinesFull.unshift(result.formattedOutput);
           this.batchState.registeredLines.unshift(result.formattedOutput);
+          if (this.batchState.registeredLines.length > this.MAX_BATCH_PREVIEW_LINES) {
+            this.batchState.registeredLines.length = this.MAX_BATCH_PREVIEW_LINES;
+          }
+          this.batchState.registeredLinesTotal = this.batchRegisteredLinesFull.length;
           workerSlot.message = `Berhasil simpan ${result.robloxUsername}:password:cookie!`;
         } else {
           this.batchState.failedCount++;
@@ -2238,6 +2255,12 @@ export class BrowserAssistService {
       updatedAt: new Date().toISOString(),
     };
     this.sessions.set(candidateId, updated);
+    if (this.sessions.size > this.MAX_SESSIONS_CACHE) {
+      const oldestKey = this.sessions.keys().next().value;
+      if (oldestKey && oldestKey !== candidateId) {
+        this.sessions.delete(oldestKey);
+      }
+    }
     return updated;
   }
 
@@ -2251,6 +2274,7 @@ export class BrowserAssistService {
     variant: 'CHROME' | 'EDGE' | 'FIREFOX' | 'FIREFOX_MAIN' | 'FIREFOX_MANUAL' | 'CHROMIUM';
     clearProfile: boolean;
     customFirefoxProfilePath?: string;
+    cachedFirefoxInfo?: FirefoxProfileInfo;
     useMasterWarmProfile?: boolean;
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
@@ -2507,6 +2531,7 @@ export class BrowserAssistService {
     totalWorkers?: number;
     tileRect?: WindowRect | null;
     customFirefoxProfilePath?: string;
+    cachedFirefoxInfo?: FirefoxProfileInfo;
     useMasterWarmProfile?: boolean;
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
@@ -2524,7 +2549,7 @@ export class BrowserAssistService {
     const blockHeavyMedia = params.proxyBlockHeavyMedia ?? false;
     const preferMaster = params.useMasterWarmProfile ?? true;
 
-    const info = detectFirefoxProfiles(params.customFirefoxProfilePath);
+    const info = params.cachedFirefoxInfo ?? detectFirefoxProfiles(params.customFirefoxProfilePath);
     const masterDir = getMasterFirefoxProfileDir(this.getProfilesRootDir());
     const hasMaster = preferMaster && hasValidMasterFirefoxProfile(masterDir);
 
@@ -2589,24 +2614,35 @@ export class BrowserAssistService {
       }
     }
 
-    const preparedSession = await this.withBrowserLaunchGate(async () => {
-      if (useSyncWorkerProfile) {
-        profileDirToUse = prepareMainFirefoxProfileForWorker({
-          workerId,
-          profilesRootDir: this.getProfilesRootDir(),
-          customProfilePath: params.customFirefoxProfilePath,
-          forceCopy: true,
-          useMasterProfile: preferMaster,
-          fastReset: true,
-        }).profileDir;
-        // Pastikan profil worker mulai dalam kondisi bebas cookie/storage/history Roblox/PX/Arkose & terikat ke workerId lokal ini
+    // Persiapkan profil worker di LUAR withBrowserLaunchGate agar disk I/O tidak memblokir spawn worker lain.
+    // Bila fastReset dari Master Profile yang sudah steril berhasil, skip pembersihan 8 SQLite redundant!
+    let initBaselineCookie: string | null = null;
+    if (useSyncWorkerProfile) {
+      const prep = prepareMainFirefoxProfileForWorker({
+        workerId,
+        profilesRootDir: this.getProfilesRootDir(),
+        customProfilePath: params.customFirefoxProfilePath,
+        forceCopy: true,
+        useMasterProfile: preferMaster,
+        fastReset: true,
+      });
+      profileDirToUse = prep.profileDir;
+      if (prep.usedMasterProfile && prep.fastResetApplied) {
+        // Master Profile sudah steril dari Roblox/Arkose/PX; cukup pastikan bebas cache 301 & tanam cookie workerId
+        await purgePoisonedRoblox301CacheAsync(profileDirToUse);
+        setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
+        initBaselineCookie = null;
+      } else {
         await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
         setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
-        await new Promise<void>((r) => setImmediate(r));
+        initBaselineCookie = null;
       }
+      await new Promise<void>((r) => setImmediate(r));
+    } else {
+      initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
+    }
 
-      const initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
-
+    const preparedSession = await this.withBrowserLaunchGate(async () => {
       const normalizedPayload = this.normalizeSignupPayload({
         birthMonth: params.birthMonth,
         birthDay: params.birthDay,
@@ -2718,7 +2754,9 @@ export class BrowserAssistService {
           sessionStartMs
         );
         const nowMs = Date.now();
-        const forceCheck = wokeBySignal || nowMs - lastForceReadAt >= 3000;
+        // Fallback forceCheck cukup 12 detik karena getSqliteFileSignatureAsync sudah memantau mtime+size
+        // cookies.sqlite & -wal tiap 500-1000ms dan manual-home-signal membangunkan worker secara instan
+        const forceCheck = wokeBySignal || nowMs - lastForceReadAt >= 12000;
         if (forceCheck) lastForceReadAt = nowMs;
 
         const readRes = await readRoblosecurityIfChangedAsync(
@@ -2867,6 +2905,7 @@ export class BrowserAssistService {
     variant: 'CHROME' | 'EDGE' | 'FIREFOX' | 'FIREFOX_MAIN' | 'FIREFOX_MANUAL' | 'CHROMIUM';
     clearProfile: boolean;
     customFirefoxProfilePath?: string;
+    cachedFirefoxInfo?: FirefoxProfileInfo;
     useMasterWarmProfile?: boolean;
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
@@ -3125,7 +3164,9 @@ export class BrowserAssistService {
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       }
       const filePath = path.join(dir, 'registered_accounts.txt');
-      fs.appendFileSync(filePath, `${formattedLine}\n`, { encoding: 'utf8', mode: 0o600 });
+      void fs.promises
+        .appendFile(filePath, `${formattedLine}\n`, { encoding: 'utf8', mode: 0o600 })
+        .catch(() => {});
     } catch {
       // ignore fs errors in test environments
     }

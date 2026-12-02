@@ -1070,8 +1070,8 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.5.3
-// @description  Isi otomatis form CreateAccount Roblox per-worker (cookie loopback bersih, warmup PX, auto-recovery username, watchdog klik Continue/Add password/Sign Up, fast-abort roblox.cn 404 nginx, & cutoff /home 0-kuota)
+// @version      1.5.4
+// @description  Isi otomatis form CreateAccount Roblox per-worker (cookie loopback bersih, warmup PX, auto-recovery username, watchdog klik Continue/Add password/Sign Up, fast-abort roblox.cn 404 nginx, event-driven SPA /home cutoff 0-kuota)
 // @match        https://www.roblox.com/CreateAccount*
 // @match        https://www.roblox.com/createaccount*
 // @match        https://web.roblox.com/CreateAccount*
@@ -1121,9 +1121,15 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     return;
   }
 
+  var spaHomeWatch = null;
+
   function haltHomeAndSignal() {
     if (homeHalted) return;
     homeHalted = true;
+    if (spaHomeWatch) {
+      clearInterval(spaHomeWatch);
+      spaHomeWatch = null;
+    }
     var homeWid = resolveWorkerId() || initialWorkerId;
     try {
       GM_xmlhttpRequest({
@@ -1146,13 +1152,34 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     return;
   }
 
-  // Pantau perpindahan SPA (pushState) dari CreateAccount -> /home agar tetap memutus apis.roblox.com /home seketika
-  var spaHomeWatch = setInterval(function() {
-    if (/\\/home/i.test(location.pathname)) {
-      clearInterval(spaHomeWatch);
+  function checkSpaHome() {
+    if (!homeHalted && /\\/home/i.test(location.pathname)) {
       haltHomeAndSignal();
     }
-  }, 200);
+  }
+
+  // Event-driven SPA hook + fallback ringan 500ms (hemat CPU saat 50+ tab terbuka)
+  try {
+    var origPushState = history.pushState;
+    if (typeof origPushState === 'function') {
+      history.pushState = function() {
+        var r = origPushState.apply(this, arguments);
+        checkSpaHome();
+        return r;
+      };
+    }
+    var origReplaceState = history.replaceState;
+    if (typeof origReplaceState === 'function') {
+      history.replaceState = function() {
+        var r = origReplaceState.apply(this, arguments);
+        checkSpaHome();
+        return r;
+      };
+    }
+    window.addEventListener('popstate', checkSpaHome);
+  } catch (_e) {}
+
+  spaHomeWatch = setInterval(checkSpaHome, 500);
 
   var fill = ${ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN};
   var started = false;

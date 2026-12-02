@@ -668,6 +668,9 @@ export class LocalProxyBridge {
 
   private track(s: net.Socket): void {
     this.sockets.add(s);
+    s.setTimeout(90_000, () => {
+      if (!s.destroyed) s.destroy();
+    });
     s.on('close', () => this.sockets.delete(s));
     s.on('error', () => {
       if (!s.destroyed) s.destroy();

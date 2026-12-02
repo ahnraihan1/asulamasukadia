@@ -30,13 +30,25 @@ export function createApp() {
   app.use(express.json({ limit: '2mb' }));
   app.use(cookieParser());
 
-  // Rate limiter for API protection (relaxed in test environment for 5,000-record load test)
+  // Rate limiter for API protection (relaxed in test environment; skip loopback internal worker endpoints for 50-100+ workers)
   if (env.NODE_ENV !== 'test') {
     const limiter = rateLimit({
       windowMs: 60 * 1000,
       max: 300,
       standardHeaders: true,
       legacyHeaders: false,
+      skip: (req) => {
+        const ip = (req.ip || req.socket?.remoteAddress || '').toLowerCase();
+        const isLoopback =
+          ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1' || ip === 'localhost';
+        if (!isLoopback) return false;
+        const p = req.path || '';
+        return (
+          p.startsWith('/v1/registration/manual-') ||
+          p === '/v1/registration/rage-autofill.user.js' ||
+          p === '/v1/system/health'
+        );
+      },
       message: {
         success: false,
         error: {

@@ -45,13 +45,17 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
       $h = [int]$req.h
 
       $handles = New-Object System.Collections.Generic.List[IntPtr]
+      $rootAlive = $false
       if ($rootPid -gt 0) {
         $p = Get-Process -Id $rootPid -EA SilentlyContinue
-        if ($p -and $p.MainWindowHandle -ne 0 -and [RageWinTile]::IsWindowVisible($p.MainWindowHandle)) {
-          $handles.Add($p.MainWindowHandle)
+        if ($p) {
+          $rootAlive = $true
+          if ($p.MainWindowHandle -ne 0 -and [RageWinTile]::IsWindowVisible($p.MainWindowHandle)) {
+            $handles.Add($p.MainWindowHandle)
+          }
         }
       }
-      if ($handles.Count -eq 0 -and $token) {
+      if ($handles.Count -eq 0 -and -not $rootAlive -and $token) {
         $procs = Get-CimInstance Win32_Process -Filter "Name='$procName'" -EA SilentlyContinue
         $matched = $procs | Where-Object {
           $_.CommandLine -and $_.CommandLine -notmatch '-contentproc' -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine.ToLower().Contains($token.ToLower())
@@ -449,9 +453,9 @@ export async function applyWin32WindowRect(params: {
   const targetH = Math.round(params.rect.height);
 
   // Tunggu sebentar agar OS sempat membuat HWND jendela browser pada koordinat xulstore.json
-  await new Promise((r) => setTimeout(r, 450));
+  await new Promise((r) => setTimeout(r, 600));
 
-  const deadline = Date.now() + 7000;
+  const deadline = Date.now() + 7500;
   while (Date.now() < deadline) {
     const res = await win32HelperDaemon.send(
       {
@@ -468,24 +472,10 @@ export async function applyWin32WindowRect(params: {
     );
 
     if (res && res.moved === true) {
-      await new Promise((r) => setTimeout(r, 300));
-      await win32HelperDaemon.send(
-        {
-          cmd: 'tile_once',
-          procName: params.processName,
-          token: params.matchToken || '',
-          rootPid: params.spawnedPid ?? null,
-          x: targetX,
-          y: targetY,
-          w: targetW,
-          h: targetH,
-        },
-        2000
-      );
       return true;
     }
 
-    await new Promise((r) => setTimeout(r, 350));
+    await new Promise((r) => setTimeout(r, 650));
   }
 
   return false;

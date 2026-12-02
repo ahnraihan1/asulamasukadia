@@ -856,6 +856,22 @@ apiV1Router.get(
   })
 );
 
+apiV1Router.get(
+  '/registration/batch-output',
+  requireAuth,
+  asyncHandler((_req, res) => {
+    const lines = BrowserAssistService.getBatchRegisteredLinesFull();
+    res.json({
+      success: true,
+      data: {
+        lines,
+        total: lines.length,
+        text: lines.join('\n'),
+      },
+    });
+  })
+);
+
 const resolveLocalApiBaseUrl = (req: Request): string => {
   const hostHeader = req.get('host');
   return hostHeader && /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(hostHeader)

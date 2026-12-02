@@ -833,12 +833,23 @@ export function buildFirefoxDataSaverPrefs(enabled = true): string[] {
     'user_pref("extensions.blocklist.enabled", false);',
     'user_pref("extensions.getAddons.cache.enabled", false);',
     'user_pref("services.settings.poll_interval", 31536000);',
+    // Optimasi RAM & proses OS untuk 50-100+ worker (tiap worker hanya membuka 1 tab CreateAccount):
+    // tetap menjaga Canvas/WebGL/Arkose 100% natural tanpa spoofing.
+    'user_pref("dom.ipc.processCount", 1);',
+    'user_pref("dom.ipc.processCount.webIsolated", 1);',
+    'user_pref("dom.ipc.processPrelaunch.enabled", false);',
+    'user_pref("browser.sessionhistory.max_entries", 2);',
+    'user_pref("browser.sessionhistory.max_total_viewers", 0);',
+    'user_pref("accessibility.force_disabled", 1);',
+    'user_pref("media.autoplay.default", 5);',
+    // Cap disk cache ke 64 MB (cukup untuk semua aset statis JS/CSS/font Roblox ~15-25 MB, hemat 90%+ disk & cegah 30k+ file cache2)
     'user_pref("browser.cache.disk.enable", true);',
-    'user_pref("browser.cache.disk.capacity", 1048576);',
-    'user_pref("browser.cache.disk.max_entry_size", 51200);',
+    'user_pref("browser.cache.disk.capacity", 65536);',
+    'user_pref("browser.cache.disk.max_entry_size", 5120);',
     'user_pref("browser.cache.disk.smart_size.enabled", false);',
     'user_pref("browser.cache.check_doc_frequency", 3);',
     'user_pref("browser.cache.memory.enable", true);',
+    'user_pref("browser.cache.memory.capacity", 32768);',
   ];
 }
 

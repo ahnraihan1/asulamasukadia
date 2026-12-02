@@ -26,6 +26,7 @@ import {
   Send,
 } from 'lucide-react';
 import {
+  api,
   BatchRunState,
   BrowserVariant,
   ChromeExtensionInfo,
@@ -1391,54 +1392,74 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
             )}
 
             {/* Live Registered Output Stream */}
-            {batchState && batchState.registeredLines.length > 0 && (
-              <div className="rounded-xl border border-emerald-500/25 bg-zinc-950/90 p-3.5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                    <span className="font-mono text-xs font-semibold text-emerald-300">
-                      LIVE OUTPUT ({batchState.registeredLines.length} AKUN TERSIMPAN)
-                    </span>
+            {batchState && batchState.registeredLines.length > 0 && (() => {
+              const totalSaved = Math.max(
+                batchState.registeredLinesTotal ?? batchState.registeredLines.length,
+                batchState.registeredLines.length
+              );
+              const isCapped = totalSaved > batchState.registeredLines.length;
+              const resolveFullOutputText = async (): Promise<string> => {
+                if (!isCapped) return batchState.registeredLines.join('\n');
+                try {
+                  const res = await api.request<{ text: string; total: number }>(
+                    '/registration/batch-output'
+                  );
+                  if (res.data?.text) return res.data.text;
+                } catch {
+                  // fallback ke preview jika offline
+                }
+                return batchState.registeredLines.join('\n');
+              };
+
+              return (
+                <div className="rounded-xl border border-emerald-500/25 bg-zinc-950/90 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                      <span className="font-mono text-xs font-semibold text-emerald-300">
+                        LIVE OUTPUT ({totalSaved} AKUN TERSIMPAN
+                        {isCapped ? ` · tampil ${batchState.registeredLines.length} terbaru` : ''})
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const fullText = await resolveFullOutputText();
+                          const count = downloadExportFile(fullText, 'txt');
+                          onNotify('success', `Berhasil mengunduh ${count} akun ke file .TXT!`);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1 font-mono text-[11px] text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
+                      >
+                        <Download className="h-3 w-3 text-cyan-400" />
+                        DOWNLOAD .TXT
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const fullText = await resolveFullOutputText();
+                          await navigator.clipboard.writeText(fullText);
+                          onNotify(
+                            'success',
+                            `Seluruh ${totalSaved} hasil username:password:cookie disalin ke clipboard!`
+                          );
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1 font-mono text-[11px] text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                      >
+                        <Copy className="h-3 w-3" />
+                        COPY SEMUA ({totalSaved})
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const count = downloadExportFile(
-                          batchState.registeredLines.join('\n'),
-                          'txt'
-                        );
-                        onNotify('success', `Berhasil mengunduh ${count} akun ke file .TXT!`);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1 font-mono text-[11px] text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
-                    >
-                      <Download className="h-3 w-3 text-cyan-400" />
-                      DOWNLOAD .TXT
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(batchState.registeredLines.join('\n'));
-                        onNotify(
-                          'success',
-                          'Seluruh hasil username:password:cookie disalin ke clipboard!'
-                        );
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1 font-mono text-[11px] text-zinc-200 hover:bg-zinc-800 cursor-pointer"
-                    >
-                      <Copy className="h-3 w-3" />
-                      COPY SEMUA ({batchState.registeredLines.length})
-                    </button>
-                  </div>
+                  <textarea
+                    readOnly
+                    rows={5}
+                    value={batchState.registeredLines.join('\n')}
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs text-emerald-300 focus:outline-none"
+                  />
                 </div>
-                <textarea
-                  readOnly
-                  rows={5}
-                  value={batchState.registeredLines.join('\n')}
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs text-emerald-300 focus:outline-none"
-                />
-              </div>
-            )}
+              );
+            })()}
           </section>
         </div>
       </div>

@@ -764,6 +764,10 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(prefs).toContain('browser.cache.disk.enable", true');
         expect(prefs).toContain('network.trr.mode", 5');
         expect(prefs).toContain('media.gmp-provider.enabled", false');
+        expect(prefs).toContain('dom.ipc.processCount", 1');
+        expect(prefs).toContain('dom.ipc.processPrelaunch.enabled", false');
+        expect(prefs).toContain('browser.cache.disk.capacity", 65536');
+        expect(prefs).toContain('browser.cache.memory.capacity", 32768');
         expect(prefs).toContain('browser.cache.check_doc_frequency", 3');
 
         expect(FIREFOX_PROXY_BYPASS_LIST).toContain('localhost');
@@ -2354,11 +2358,12 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         await new Promise<void>((resolve) => mockServer.close(() => resolve()));
       }
 
-      // 2) Verify userscript v1.5.3 includes roblox.cn fast-abort and is syntactically valid
+      // 2) Verify userscript v1.5.4 includes roblox.cn fast-abort + pushState hook and is syntactically valid
       const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.5.3');
+      expect(us).toContain('@version      1.5.4');
       expect(us).toContain('https://www.roblox.cn/*');
       expect(us).toContain('manual-error-signal');
+      expect(us).toContain('origPushState');
       expect(() => new Function(us)).not.toThrow();
 
       // 3) Verify Flame Proxy sticky format (-package-premium-country-th-session-XXXX-time-10) rotates uniquely per account

@@ -239,6 +239,7 @@ export interface BatchRunState {
   activeWorkerCount: number;
   workers: WorkerSlotStatus[];
   registeredLines: string[];
+  registeredLinesTotal?: number;
   startedAt: string | null;
   updatedAt: string | null;
   proxyTotalBytes?: number;

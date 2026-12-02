@@ -1069,12 +1069,17 @@ export function App() {
     }
   };
 
-  // Poll multi-worker batch status
+  // Smart adaptive polling untuk multi-worker batch status:
+  // - 1.5s saat batch berjalan di tab Generator
+  // - 5s saat batch berjalan di tab lain, 8s saat idle
+  // - Berhenti saat tab browser tersembunyi (document.hidden), langsung refresh saat kembali aktif
+  const isBatchRunning = Boolean(batchState?.running);
   useEffect(() => {
     if (!user) return;
     let active = true;
 
     const fetchBatch = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const res = await api.request<BatchRunState>('/registration/batch-status');
         if (active && res.data) {
@@ -1086,15 +1091,24 @@ export function App() {
     };
 
     void fetchBatch();
+    const intervalMs = isBatchRunning ? (activeTab === 'generator' ? 1500 : 5000) : 8000;
     const timer = setInterval(() => {
       void fetchBatch();
-    }, 1500);
+    }, intervalMs);
+
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        void fetchBatch();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       active = false;
       clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [user]);
+  }, [user, isBatchRunning, activeTab]);
 
   const handlePruneFailedCandidates = async () => {
     try {

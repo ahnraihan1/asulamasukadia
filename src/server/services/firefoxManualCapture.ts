@@ -919,6 +919,9 @@ export async function readRoblosecurityIfChangedAsync(
  * Menghapus entri disk cache Firefox (`cache2/entries/`) yang teracuni redirect permanen
  * `HTTP/1.1 301 Moved Permanently -> https://www.roblox.cn/home` (biasanya berukuran < 16 KB)
  * tanpa menghapus cache aset statis JS/CSS/font agar kuota proxy tetap hemat.
+ *
+ * Jika jumlah file cache2 membengkak ekstrem (> 2.000 file dari profil lama 1 GB), langsung
+ * bersihkan folder `cache2/` sekali agar tidak memblokir event loop dengan puluhan ribu `statSync`.
  */
 export function purgePoisonedRoblox301Cache(profileDir: string): number {
   const cache2Dir = path.join(profileDir, 'cache2');
@@ -927,7 +930,12 @@ export function purgePoisonedRoblox301Cache(profileDir: string): number {
 
   let removed = 0;
   try {
-    for (const name of fs.readdirSync(entriesDir)) {
+    const entries = fs.readdirSync(entriesDir);
+    if (entries.length > 2000) {
+      fs.rmSync(cache2Dir, { recursive: true, force: true });
+      return entries.length;
+    }
+    for (const name of entries) {
       const fullPath = path.join(entriesDir, name);
       try {
         const st = fs.statSync(fullPath);
@@ -952,6 +960,54 @@ export function purgePoisonedRoblox301Cache(profileDir: string): number {
     }
   } catch {
     // ignore unreadable cache2
+  }
+  return removed;
+}
+
+/**
+ * Versi async non-blocking dari `purgePoisonedRoblox301Cache` dengan yield periodik
+ * agar scan `cache2/entries/` tidak pernah memacetkan event loop saat 50+ worker aktif.
+ */
+export async function purgePoisonedRoblox301CacheAsync(profileDir: string): Promise<number> {
+  const cache2Dir = path.join(profileDir, 'cache2');
+  const entriesDir = path.join(cache2Dir, 'entries');
+  let entries: string[];
+  try {
+    entries = await fs.promises.readdir(entriesDir);
+  } catch {
+    return 0;
+  }
+
+  if (entries.length > 2000) {
+    await fs.promises.rm(cache2Dir, { recursive: true, force: true }).catch(() => {});
+    return entries.length;
+  }
+
+  let removed = 0;
+  for (let i = 0; i < entries.length; i++) {
+    if (i > 0 && i % 64 === 0) {
+      await new Promise<void>((r) => setImmediate(r));
+    }
+    const fullPath = path.join(entriesDir, entries[i]);
+    try {
+      const st = await fs.promises.stat(fullPath);
+      if (!st.isFile() || st.size === 0 || st.size > 16384) continue;
+      const raw = await fs.promises.readFile(fullPath, 'latin1');
+      if (/roblox\.cn/i.test(raw)) {
+        await fs.promises.rm(fullPath, { force: true });
+        removed++;
+      }
+    } catch {
+      // ignore locked/vanished cache entry
+    }
+  }
+
+  if (removed > 0) {
+    await Promise.all(
+      ['index', 'index.log', 'index.tmp'].map((idxFile) =>
+        fs.promises.rm(path.join(cache2Dir, idxFile), { force: true }).catch(() => {})
+      )
+    );
   }
   return removed;
 }
@@ -982,7 +1038,7 @@ export async function cleanFirefoxWorkerRobloxTracesAsync(profileDir: string): P
   await new Promise<void>((r) => setImmediate(r));
   clearRobloxPlacesHistoryInSqlite(profileDir);
   await new Promise<void>((r) => setImmediate(r));
-  purgePoisonedRoblox301Cache(profileDir);
+  await purgePoisonedRoblox301CacheAsync(profileDir);
 }
 
 export interface FirefoxProfileStats {
