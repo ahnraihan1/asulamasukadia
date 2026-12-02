@@ -98,6 +98,7 @@ interface AccountsViewProps {
   vaultHubBusy?: boolean;
   onSaveVaultHubConfig?: (cfg: {
     enabled: boolean;
+    allowRemoteControl: boolean;
     hubUrl: string;
     hubSecret?: string;
     vpsLabel: string;
@@ -163,6 +164,7 @@ export function AccountsView({
   const [confirmingTake, setConfirmingTake] = useState(false);
   const [hubPanelOpen, setHubPanelOpen] = useState(false);
   const [hubEnabledDraft, setHubEnabledDraft] = useState(false);
+  const [hubAllowRemoteDraft, setHubAllowRemoteDraft] = useState(true);
   const [hubUrlDraft, setHubUrlDraft] = useState('');
   const [hubSecretDraft, setHubSecretDraft] = useState('');
   const [hubLabelDraft, setHubLabelDraft] = useState('VPS-2');
@@ -171,6 +173,7 @@ export function AccountsView({
   useEffect(() => {
     if (!vaultHubStatus) return;
     setHubEnabledDraft(vaultHubStatus.enabled);
+    setHubAllowRemoteDraft(vaultHubStatus.allowRemoteControl ?? true);
     setHubUrlDraft(vaultHubStatus.hubUrl || '');
     setHubLabelDraft(vaultHubStatus.vpsLabel || 'VPS-2');
     setHubDeleteLocalDraft(vaultHubStatus.deleteLocalAfterPush ?? true);
@@ -535,7 +538,16 @@ export function AccountsView({
                       onChange={(e) => setHubDeleteLocalDraft(e.target.checked)}
                       className="accent-emerald-500"
                     />
-                    <span>Pindahkan (hapus di VPS ini setelah terkirim)</span>
+                    <span>Pindahkan ke Pusat</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-cyan-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={hubAllowRemoteDraft}
+                      onChange={(e) => setHubAllowRemoteDraft(e.target.checked)}
+                      className="accent-cyan-500"
+                    />
+                    <span>Izinkan Kontrol Jarak Jauh</span>
                   </label>
                 </div>
 
@@ -576,6 +588,7 @@ export function AccountsView({
                         onClick={() =>
                           onSaveVaultHubConfig({
                             enabled: hubEnabledDraft,
+                            allowRemoteControl: hubAllowRemoteDraft,
                             hubUrl: hubUrlDraft,
                             hubSecret: hubSecretDraft || undefined,
                             vpsLabel: hubLabelDraft,

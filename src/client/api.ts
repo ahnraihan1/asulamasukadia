@@ -315,7 +315,9 @@ export interface AccountHistorySummary {
 }
 
 export interface VaultHubSyncStatus {
+  nodeId: string;
   enabled: boolean;
+  allowRemoteControl: boolean;
   hubUrl: string;
   hasHubSecret: boolean;
   receiveSecret: string | null;
@@ -330,6 +332,25 @@ export interface VaultHubSyncStatus {
   totalReceivedCount: number;
   lastReceivedAt: string | null;
   activeVaultCount: number;
+}
+
+export interface RemoteWorkerNode {
+  nodeId: string;
+  vpsLabel: string;
+  allowRemoteControl: boolean;
+  online: boolean;
+  lastSeenAt: string;
+  hostname: string;
+  platform: string;
+  batchState: BatchRunState | null;
+  firefoxProfileInfo: FirefoxProfileInfo | null;
+  proxyConfig: {
+    configured: boolean;
+    useProxy: boolean;
+    proxyText: string;
+  } | null;
+  discordAutoDepositEnabled: boolean;
+  watched: boolean;
 }
 
 class ApiClient {

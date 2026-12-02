@@ -21,6 +21,7 @@ import {
   AccountHistoryItem,
   AccountHistorySummary,
   VaultHubSyncStatus,
+  RemoteWorkerNode,
 } from './api.js';
 import {
   ActiveTab,
@@ -169,6 +170,12 @@ export function App() {
   const [takingAccounts, setTakingAccounts] = useState(false);
   const [vaultHubStatus, setVaultHubStatus] = useState<VaultHubSyncStatus | null>(null);
   const [vaultHubBusy, setVaultHubBusy] = useState(false);
+  const [remoteVpsNodes, setRemoteVpsNodes] = useState<RemoteWorkerNode[]>([]);
+  const [targetVpsNodeId, setTargetVpsNodeId] = useState<string>('LOCAL');
+  const [remoteProxyDrafts, setRemoteProxyDrafts] = useState<
+    Record<string, { useProxy: boolean; proxyText: string; dirty?: boolean }>
+  >({});
+  const [remoteCustomProfilePaths, setRemoteCustomProfilePaths] = useState<Record<string, string>>({});
 
   // Accounts state
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
@@ -546,6 +553,7 @@ export function App() {
   const handleSaveVaultHubConfig = useCallback(
     async (cfg: {
       enabled: boolean;
+      allowRemoteControl: boolean;
       hubUrl: string;
       hubSecret?: string;
       vpsLabel: string;
@@ -652,6 +660,123 @@ export function App() {
       setVaultHubBusy(false);
     }
   }, [showToast]);
+
+  const mergeRemoteNodeSnapshot = useCallback((updatedNode: RemoteWorkerNode | null | undefined) => {
+    if (!updatedNode) return;
+    setRemoteVpsNodes((prev) => {
+      const idx = prev.findIndex((n) => n.nodeId === updatedNode.nodeId);
+      if (idx === -1) return [...prev, updatedNode];
+      const next = [...prev];
+      next[idx] = updatedNode;
+      return next;
+    });
+    if (updatedNode.proxyConfig) {
+      setRemoteProxyDrafts((prev) => {
+        const current = prev[updatedNode.nodeId];
+        if (current?.dirty) return prev;
+        return {
+          ...prev,
+          [updatedNode.nodeId]: {
+            useProxy: Boolean(updatedNode.proxyConfig?.useProxy),
+            proxyText: updatedNode.proxyConfig?.proxyText ?? '',
+            dirty: false,
+          },
+        };
+      });
+    }
+  }, []);
+
+  const loadRemoteVpsNodes = useCallback(async () => {
+    if (!user) return;
+    try {
+      const watchQ =
+        activeTab === 'generator' && targetVpsNodeId !== 'LOCAL'
+          ? `?watchNodeId=${encodeURIComponent(targetVpsNodeId)}`
+          : '';
+      const res = await api.request<{ nodes: RemoteWorkerNode[] }>(`/vault-hub/nodes${watchQ}`);
+      const nodes = res.data?.nodes ?? [];
+      setRemoteVpsNodes(nodes);
+      setRemoteProxyDrafts((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const node of nodes) {
+          if (node.proxyConfig && !next[node.nodeId]?.dirty) {
+            const incomingUse = Boolean(node.proxyConfig.useProxy);
+            const incomingText = node.proxyConfig.proxyText ?? '';
+            if (
+              !next[node.nodeId] ||
+              next[node.nodeId].useProxy !== incomingUse ||
+              next[node.nodeId].proxyText !== incomingText
+            ) {
+              next[node.nodeId] = {
+                useProxy: incomingUse,
+                proxyText: incomingText,
+                dirty: false,
+              };
+              changed = true;
+            }
+          }
+        }
+        return changed ? next : prev;
+      });
+    } catch {
+      // ignore background poll errors
+    }
+  }, [user, activeTab, targetVpsNodeId]);
+
+  const dispatchRemoteVpsCommand = useCallback(
+    async <T = unknown,>(
+      nodeId: string,
+      action:
+        | 'BATCH_START'
+        | 'BATCH_PAUSE'
+        | 'BATCH_RESUME'
+        | 'BATCH_STOP'
+        | 'SAVE_PROXY'
+        | 'HPROXY_IMPORT'
+        | 'SYNC_MASTER_PROFILE'
+        | 'RESET_PROFILES'
+        | 'GET_STATE',
+      payload: Record<string, unknown> = {}
+    ): Promise<{ commandId: string; ok: boolean; data?: T; node: RemoteWorkerNode | null }> => {
+      const res = await api.request<{
+        commandId: string;
+        ok: boolean;
+        data?: T;
+        node: RemoteWorkerNode | null;
+      }>(`/vault-hub/nodes/${encodeURIComponent(nodeId)}/command`, {
+        method: 'POST',
+        body: JSON.stringify({ action, payload }),
+      });
+      if (res.data?.node) {
+        mergeRemoteNodeSnapshot(res.data.node);
+      }
+      return res.data;
+    },
+    [mergeRemoteNodeSnapshot]
+  );
+
+  const handleSelectTargetVps = useCallback((nodeId: string) => {
+    setTargetVpsNodeId(nodeId);
+  }, []);
+
+  const handleRemoveRemoteVpsNode = useCallback(
+    async (nodeId: string) => {
+      try {
+        await api.request(`/vault-hub/nodes/${encodeURIComponent(nodeId)}`, {
+          method: 'DELETE',
+        });
+        setRemoteVpsNodes((prev) => prev.filter((n) => n.nodeId !== nodeId));
+        if (targetVpsNodeId === nodeId) {
+          setTargetVpsNodeId('LOCAL');
+        }
+        showToast('success', 'Node VPS dihapus dari daftar monitor.');
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal menghapus node VPS');
+      }
+    },
+    [targetVpsNodeId, showToast]
+  );
 
   const handleSyncPendingDiscordBot = useCallback(async () => {
     setDiscordStockBusy(true);
@@ -1336,9 +1461,108 @@ export function App() {
     }
   };
 
+  const selectedRemoteNode =
+    targetVpsNodeId !== 'LOCAL'
+      ? remoteVpsNodes.find((n) => n.nodeId === targetVpsNodeId) ?? null
+      : null;
+  const isControllingRemote = targetVpsNodeId !== 'LOCAL' && selectedRemoteNode !== null;
+
+  const effectiveBatchState = isControllingRemote
+    ? (selectedRemoteNode.batchState ?? null)
+    : batchState;
+
+  const effectiveFirefoxProfileInfo = isControllingRemote
+    ? (selectedRemoteNode.firefoxProfileInfo ?? null)
+    : firefoxProfileInfo;
+
+  const effectiveCustomFirefoxPath = isControllingRemote
+    ? (remoteCustomProfilePaths[selectedRemoteNode.nodeId] ??
+        selectedRemoteNode.firefoxProfileInfo?.mainProfileDir ??
+        '')
+    : customFirefoxProfilePath;
+
+  const setEffectiveCustomFirefoxPath = (val: string) => {
+    if (isControllingRemote && selectedRemoteNode) {
+      setRemoteCustomProfilePaths((prev) => ({
+        ...prev,
+        [selectedRemoteNode.nodeId]: val,
+      }));
+      return;
+    }
+    setCustomFirefoxProfilePath(val);
+  };
+
+  const activeRemoteProxyDraft = isControllingRemote
+    ? (remoteProxyDrafts[selectedRemoteNode.nodeId] ?? {
+        useProxy: Boolean(selectedRemoteNode.proxyConfig?.useProxy),
+        proxyText: selectedRemoteNode.proxyConfig?.proxyText ?? '',
+      })
+    : null;
+
+  const effectiveUseProxy = isControllingRemote
+    ? Boolean(activeRemoteProxyDraft?.useProxy)
+    : useProxy;
+
+  const setEffectiveUseProxy = (val: boolean) => {
+    if (isControllingRemote && selectedRemoteNode) {
+      setRemoteProxyDrafts((prev) => {
+        const cur = prev[selectedRemoteNode.nodeId] ?? {
+          useProxy: Boolean(selectedRemoteNode.proxyConfig?.useProxy),
+          proxyText: selectedRemoteNode.proxyConfig?.proxyText ?? '',
+        };
+        return {
+          ...prev,
+          [selectedRemoteNode.nodeId]: { ...cur, useProxy: val, dirty: true },
+        };
+      });
+      return;
+    }
+    setUseProxy(val);
+  };
+
+  const effectiveProxyText = isControllingRemote
+    ? (activeRemoteProxyDraft?.proxyText ?? '')
+    : proxyText;
+
+  const setEffectiveProxyText = (val: string) => {
+    if (isControllingRemote && selectedRemoteNode) {
+      setRemoteProxyDrafts((prev) => {
+        const cur = prev[selectedRemoteNode.nodeId] ?? {
+          useProxy: Boolean(selectedRemoteNode.proxyConfig?.useProxy),
+          proxyText: selectedRemoteNode.proxyConfig?.proxyText ?? '',
+        };
+        return {
+          ...prev,
+          [selectedRemoteNode.nodeId]: { ...cur, proxyText: val, dirty: true },
+        };
+      });
+      return;
+    }
+    setProxyText(val);
+  };
+
   const handleSyncMasterFirefoxProfile = async () => {
     setSyncingMasterProfile(true);
     try {
+      if (isControllingRemote && selectedRemoteNode) {
+        const res = await dispatchRemoteVpsCommand<{
+          exists: boolean;
+          nonRobloxPlacesCount: number;
+          nonRobloxCookiesCount: number;
+          extensionCount: number;
+          lastSanitizedRemoved?: { cookies: number; storage: number; history: number };
+        }>(selectedRemoteNode.nodeId, 'SYNC_MASTER_PROFILE', {
+          sourceProfilePath: effectiveCustomFirefoxPath.trim() || undefined,
+        });
+        const info = res.data;
+        const rem = info?.lastSanitizedRemoved;
+        showToast(
+          'success',
+          `[${selectedRemoteNode.vpsLabel}] Master Warm Profile siap (${info?.nonRobloxPlacesCount ?? 0} history web lain, ${info?.nonRobloxCookiesCount ?? 0} cookie non-Roblox, ${info?.extensionCount ?? 0} ekstensi). Dibersihkan: ${rem?.cookies ?? 0} cookie, ${rem?.history ?? 0} history, ${rem?.storage ?? 0} storage Roblox.`
+        );
+        return;
+      }
+
       const res = await api.request<{
         exists: boolean;
         nonRobloxPlacesCount: number;
@@ -1369,6 +1593,19 @@ export function App() {
 
   const handleResetWorkerProfiles = async () => {
     try {
+      if (isControllingRemote && selectedRemoteNode) {
+        const r = await dispatchRemoteVpsCommand<{ clearedFolders: number }>(
+          selectedRemoteNode.nodeId,
+          'RESET_PROFILES',
+          {}
+        );
+        showToast(
+          'success',
+          `[${selectedRemoteNode.vpsLabel}] Berhasil membersihkan ${r.data?.clearedFolders ?? 0} folder profil worker sementara!`
+        );
+        return;
+      }
+
       const r = await api.request<{ clearedFolders: number }>('/registration/reset-profiles', {
         method: 'POST',
       });
@@ -1386,6 +1623,39 @@ export function App() {
     const key = tokens[0] || '';
     if (!key.startsWith('hpx_')) return null;
     const country = tokens[1] && /^[a-z]{2,3}$/i.test(tokens[1]) ? tokens[1].toUpperCase() : undefined;
+
+    if (isControllingRemote && selectedRemoteNode) {
+      const res = await dispatchRemoteVpsCommand<{
+        lines: string[];
+        proxyText: string;
+        planName: string;
+        dataGbRemaining: number | null;
+      }>(selectedRemoteNode.nodeId, 'HPROXY_IMPORT', {
+        apiKey: key,
+        country,
+        count: 20,
+        stickyMinutes: 30,
+        saveConfig: true,
+      });
+      const imported = res.data;
+      if (!imported) throw new Error('Respons import HProxy remote kosong');
+      setRemoteProxyDrafts((prev) => ({
+        ...prev,
+        [selectedRemoteNode.nodeId]: {
+          useProxy: true,
+          proxyText: imported.proxyText,
+          dirty: false,
+        },
+      }));
+      const gbText =
+        imported.dataGbRemaining !== null ? ` (Sisa kuota: ${imported.dataGbRemaining} GB)` : '';
+      showToast(
+        'success',
+        `[${selectedRemoteNode.vpsLabel}] Berhasil import ${imported.lines.length} proxy sticky dari ${imported.planName}${gbText}!`
+      );
+      return imported.proxyText;
+    }
+
     const res = await api.request<{
       lines: string[];
       proxyText: string;
@@ -1412,8 +1682,29 @@ export function App() {
     return res.data.proxyText;
   };
 
+  const persistExpandedProxy = (nextText: string) => {
+    if (isControllingRemote && selectedRemoteNode) {
+      setRemoteProxyDrafts((prev) => ({
+        ...prev,
+        [selectedRemoteNode.nodeId]: { useProxy: true, proxyText: nextText, dirty: false },
+      }));
+      void dispatchRemoteVpsCommand(selectedRemoteNode.nodeId, 'SAVE_PROXY', {
+        useProxy: true,
+        proxyText: nextText,
+      }).catch(() => {});
+      return;
+    }
+    setProxyText(nextText);
+    void api
+      .request('/registration/proxy-config', {
+        method: 'POST',
+        body: JSON.stringify({ useProxy: true, proxyText: nextText }),
+      })
+      .catch(() => {});
+  };
+
   const handleExpandStickyPorts = async () => {
-    const firstLine = proxyText
+    const firstLine = effectiveProxyText
       .split(/\r?\n/)
       .map((l) => l.trim())
       .find(Boolean);
@@ -1447,14 +1738,7 @@ export function App() {
           `$1${seed}p${String(i + 1).padStart(2, '0')}`
         )
       );
-      const nextText = lines.join('\n');
-      setProxyText(nextText);
-      void api
-        .request('/registration/proxy-config', {
-          method: 'POST',
-          body: JSON.stringify({ useProxy: true, proxyText: nextText }),
-        })
-        .catch(() => {});
+      persistExpandedProxy(lines.join('\n'));
       showToast('success', 'Berhasil ekspansi 20 sesi sticky unik & disimpan!');
       return;
     }
@@ -1491,14 +1775,7 @@ export function App() {
       const lines = Array.from({ length: 20 }, (_, i) =>
         buildEvomiLine(`${seed}p${String(i + 1).padStart(2, '0')}`)
       );
-      const nextText = lines.join('\n');
-      setProxyText(nextText);
-      void api
-        .request('/registration/proxy-config', {
-          method: 'POST',
-          body: JSON.stringify({ useProxy: true, proxyText: nextText }),
-        })
-        .catch(() => {});
+      persistExpandedProxy(lines.join('\n'));
       showToast('success', 'Berhasil ekspansi 20 sesi sticky Evomi unik & disimpan!');
       return;
     }
@@ -1506,20 +1783,13 @@ export function App() {
     const isFourPartHostPortUserPass = !clean.includes('@') && !clean.includes('//') && colonCount === 3;
     const m = !isFourPartHostPortUserPass ? clean.match(/^(.*?:)(\d{2,5})$/) : null;
     if (!m) {
-      setProxyText(clean);
+      setEffectiveProxyText(clean);
       showToast('success', 'Format proxy dibersihkan.');
       return;
     }
     const basePort = Number(m[2]);
     const lines = Array.from({ length: 20 }, (_, i) => `${m[1]}${basePort + i}`);
-    const nextText = lines.join('\n');
-    setProxyText(nextText);
-    void api
-      .request('/registration/proxy-config', {
-        method: 'POST',
-        body: JSON.stringify({ useProxy: true, proxyText: nextText }),
-      })
-      .catch(() => {});
+    persistExpandedProxy(lines.join('\n'));
     showToast(
       'success',
       `Berhasil ekspansi 20 port sticky (${basePort}–${basePort + 19}) & disimpan!`
@@ -1528,12 +1798,31 @@ export function App() {
 
   const handleSaveProxyConfig = async () => {
     try {
-      const firstLine = proxyText
+      const firstLine = effectiveProxyText
         .split(/\r?\n/)
         .map((l) => l.trim())
         .find(Boolean);
       if (firstLine && firstLine.startsWith('hpx_')) {
         await tryImportHProxyFromText(firstLine);
+        return;
+      }
+      if (isControllingRemote && selectedRemoteNode) {
+        await dispatchRemoteVpsCommand(selectedRemoteNode.nodeId, 'SAVE_PROXY', {
+          useProxy: effectiveUseProxy,
+          proxyText: effectiveProxyText,
+        });
+        setRemoteProxyDrafts((prev) => ({
+          ...prev,
+          [selectedRemoteNode.nodeId]: {
+            useProxy: effectiveUseProxy,
+            proxyText: effectiveProxyText,
+            dirty: false,
+          },
+        }));
+        showToast(
+          'success',
+          `[${selectedRemoteNode.vpsLabel}] Daftar proxy terenkripsi berhasil disimpan!`
+        );
         return;
       }
       await api.request('/registration/proxy-config', {
@@ -1550,25 +1839,82 @@ export function App() {
     e.preventDefault();
     setGenLoading(true);
     try {
-      let effectiveProxyText = proxyText;
-      const firstProxyLine = effectiveProxyText
+      let activeProxyText = effectiveProxyText;
+      const firstProxyLine = activeProxyText
         .split(/\r?\n/)
         .map((line) => line.trim())
         .find(Boolean);
-      if (useProxy && firstProxyLine && firstProxyLine.startsWith('hpx_')) {
+      if (effectiveUseProxy && firstProxyLine && firstProxyLine.startsWith('hpx_')) {
         const imported = await tryImportHProxyFromText(firstProxyLine);
-        if (imported) effectiveProxyText = imported;
+        if (imported) activeProxyText = imported;
       }
 
-      const proxyList = effectiveProxyText
+      const proxyList = activeProxyText
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean);
 
+      if (isControllingRemote && selectedRemoteNode) {
+        await dispatchRemoteVpsCommand(selectedRemoteNode.nodeId, 'SAVE_PROXY', {
+          useProxy: effectiveUseProxy,
+          proxyText: activeProxyText,
+        }).catch(() => {});
+        setRemoteProxyDrafts((prev) => ({
+          ...prev,
+          [selectedRemoteNode.nodeId]: {
+            useProxy: effectiveUseProxy,
+            proxyText: activeProxyText,
+            dirty: false,
+          },
+        }));
+        const remotePath = effectiveCustomFirefoxPath.trim();
+        const remoteRes = await dispatchRemoteVpsCommand<BatchRunState>(
+          selectedRemoteNode.nodeId,
+          'BATCH_START',
+          {
+            usernamePrefix: genPrefix,
+            usernameLength: genLength,
+            passwordPrefix: genPasswordPrefix,
+            passwordLength: genPasswordLength,
+            birthDay,
+            birthMonth,
+            birthYear,
+            gender,
+            quantity: genQuantity,
+            workerCount,
+            browserVariant,
+            clearProfileBeforeRun:
+              browserVariant === 'FIREFOX_MAIN' ? false : clearProfileBeforeRun,
+            customFirefoxProfilePath:
+              (browserVariant === 'FIREFOX_MAIN' || browserVariant === 'FIREFOX_MANUAL') &&
+              remotePath
+                ? remotePath
+                : undefined,
+            useMasterWarmProfile,
+            useProxy: effectiveUseProxy,
+            proxyList,
+            proxyDataSaver,
+            proxyBlockHeavyMedia,
+            proxyOneAccountOneSticky,
+            proxyDistributionMode,
+            autoSplitWindow,
+            windowSplitMode,
+            workerTimeoutSeconds,
+            autoDepositToDiscord: selectedRemoteNode.discordAutoDepositEnabled,
+          }
+        );
+        const startedState = remoteRes.data ?? remoteRes.node?.batchState;
+        showToast(
+          'success',
+          `[${selectedRemoteNode.vpsLabel}] Memulai ${startedState?.activeWorkerCount ?? workerCount} Worker (${browserVariant}) untuk ${startedState?.totalTarget ?? genQuantity} akun!`
+        );
+        return;
+      }
+
       void api
         .request('/registration/proxy-config', {
           method: 'POST',
-          body: JSON.stringify({ useProxy, proxyText: effectiveProxyText }),
+          body: JSON.stringify({ useProxy, proxyText: activeProxyText }),
         })
         .catch(() => {});
 
@@ -1621,6 +1967,14 @@ export function App() {
 
   const handlePauseBatchWorkers = async () => {
     try {
+      if (isControllingRemote && selectedRemoteNode) {
+        await dispatchRemoteVpsCommand(selectedRemoteNode.nodeId, 'BATCH_PAUSE', {});
+        showToast(
+          'success',
+          `[${selectedRemoteNode.vpsLabel}] Batch dijeda (Paused). Klik Resume untuk melanjutkan antrean.`
+        );
+        return;
+      }
       const res = await api.request<BatchRunState>('/registration/batch-pause', {
         method: 'POST',
       });
@@ -1633,6 +1987,11 @@ export function App() {
 
   const handleResumeBatchWorkers = async () => {
     try {
+      if (isControllingRemote && selectedRemoteNode) {
+        await dispatchRemoteVpsCommand(selectedRemoteNode.nodeId, 'BATCH_RESUME', {});
+        showToast('success', `[${selectedRemoteNode.vpsLabel}] Batch dilanjutkan kembali (Resumed)!`);
+        return;
+      }
       const res = await api.request<BatchRunState>('/registration/batch-resume', {
         method: 'POST',
       });
@@ -1645,6 +2004,11 @@ export function App() {
 
   const handleStopBatchWorkers = async () => {
     try {
+      if (isControllingRemote && selectedRemoteNode) {
+        await dispatchRemoteVpsCommand(selectedRemoteNode.nodeId, 'BATCH_STOP', {});
+        showToast('success', `[${selectedRemoteNode.vpsLabel}] Seluruh Worker dihentikan.`);
+        return;
+      }
       const res = await api.request<BatchRunState>('/registration/batch-stop', {
         method: 'POST',
       });
@@ -1695,6 +2059,33 @@ export function App() {
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [user, isBatchRunning, activeTab]);
+
+  // Polling Daftar VPS Worker Remote (+ mode fast-watch saat mengontrol node remote di Generator)
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    const pollNodes = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (active) await loadRemoteVpsNodes();
+    };
+    void pollNodes();
+    const intervalMs =
+      activeTab === 'generator' ? (targetVpsNodeId !== 'LOCAL' ? 1500 : 4000) : 10000;
+    const timer = setInterval(() => {
+      void pollNodes();
+    }, intervalMs);
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        void pollNodes();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [user, activeTab, targetVpsNodeId, loadRemoteVpsNodes]);
 
   const handlePruneFailedCandidates = async () => {
     try {
@@ -2264,9 +2655,9 @@ export function App() {
           setWindowSplitMode={setWindowSplitMode}
           workerTimeoutSeconds={workerTimeoutSeconds}
           setWorkerTimeoutSeconds={setWorkerTimeoutSeconds}
-          firefoxProfileInfo={firefoxProfileInfo}
-          customFirefoxProfilePath={customFirefoxProfilePath}
-          setCustomFirefoxProfilePath={setCustomFirefoxProfilePath}
+          firefoxProfileInfo={effectiveFirefoxProfileInfo}
+          customFirefoxProfilePath={effectiveCustomFirefoxPath}
+          setCustomFirefoxProfilePath={setEffectiveCustomFirefoxPath}
           useMasterWarmProfile={useMasterWarmProfile}
           setUseMasterWarmProfile={setUseMasterWarmProfile}
           syncingMasterProfile={syncingMasterProfile}
@@ -2277,10 +2668,10 @@ export function App() {
           onResetWorkerProfiles={() => void handleResetWorkerProfiles()}
           manualBookmarkletHref={manualBookmarkletHref}
           manualUserscriptUrl={manualUserscriptUrl}
-          useProxy={useProxy}
-          setUseProxy={setUseProxy}
-          proxyText={proxyText}
-          setProxyText={setProxyText}
+          useProxy={effectiveUseProxy}
+          setUseProxy={setEffectiveUseProxy}
+          proxyText={effectiveProxyText}
+          setProxyText={setEffectiveProxyText}
           proxyDataSaver={proxyDataSaver}
           setProxyDataSaver={setProxyDataSaver}
           proxyBlockHeavyMedia={proxyBlockHeavyMedia}
@@ -2292,7 +2683,7 @@ export function App() {
           onExpandStickyPorts={() => void handleExpandStickyPorts()}
           onSaveProxyConfig={() => void handleSaveProxyConfig()}
           genLoading={genLoading}
-          batchState={batchState}
+          batchState={effectiveBatchState}
           onStartBatchWorkers={handleStartBatchWorkers}
           onPauseBatchWorkers={() => void handlePauseBatchWorkers()}
           onResumeBatchWorkers={() => void handleResumeBatchWorkers()}
@@ -2316,6 +2707,10 @@ export function App() {
           onToggleAutoDepositDiscord={(enabled) => void handleToggleAutoDepositDiscord(enabled)}
           onUpdateDiscordInterval={(m) => void handleUpdateDiscordInterval(m)}
           onDepositDiscordNow={() => void handleDepositDiscordNow()}
+          targetVpsNodeId={targetVpsNodeId}
+          onSelectTargetVps={handleSelectTargetVps}
+          remoteVpsNodes={remoteVpsNodes}
+          onRemoveRemoteVpsNode={(id) => void handleRemoveRemoteVpsNode(id)}
         />
       )}
 

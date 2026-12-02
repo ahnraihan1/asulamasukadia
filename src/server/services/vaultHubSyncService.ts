@@ -2,12 +2,66 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { db } from '../db/index.js';
 import { CredentialVault, EncryptedEnvelope } from '../vault/credentialVault.js';
+import type { BatchRunState } from './browserAssistService.js';
+import type { FirefoxProfileInfo } from './firefoxMarionetteDriver.js';
 
 const SETTING_KEY = 'vault_hub_sync_config_v1';
 const VALID_ROBLOX_USERNAME_RE = /^[a-zA-Z0-9_]{3,20}$/;
 
+export type RemoteWorkerCommandAction =
+  | 'BATCH_START'
+  | 'BATCH_PAUSE'
+  | 'BATCH_RESUME'
+  | 'BATCH_STOP'
+  | 'SAVE_PROXY'
+  | 'HPROXY_IMPORT'
+  | 'SYNC_MASTER_PROFILE'
+  | 'RESET_PROFILES'
+  | 'GET_STATE';
+
+export interface RemoteWorkerCommand {
+  commandId: string;
+  action: RemoteWorkerCommandAction;
+  payload: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface RemoteWorkerCommandResult {
+  commandId: string;
+  ok: boolean;
+  data?: unknown;
+  error?: string;
+}
+
+export interface RemoteProxyConfigSnapshot {
+  configured: boolean;
+  useProxy: boolean;
+  proxyText: string;
+}
+
+export interface RemoteWorkerNodeDTO {
+  nodeId: string;
+  vpsLabel: string;
+  allowRemoteControl: boolean;
+  online: boolean;
+  lastSeenAt: string;
+  hostname: string;
+  platform: string;
+  batchState: BatchRunState | null;
+  firefoxProfileInfo: (FirefoxProfileInfo & { masterProfile?: unknown }) | null;
+  proxyConfig: RemoteProxyConfigSnapshot | null;
+  discordAutoDepositEnabled: boolean;
+  watched: boolean;
+}
+
+interface InternalRemoteNodeEntry extends Omit<RemoteWorkerNodeDTO, 'online' | 'watched'> {
+  lastSeenMs: number;
+}
+
 interface StoredVaultHubConfig {
+  nodeId?: string;
   enabled: boolean;
+  allowRemoteControl: boolean;
   hubUrl: string;
   hubSecretEnc: EncryptedEnvelope | null;
   receiveSecretEnc: EncryptedEnvelope | null;
@@ -22,7 +76,9 @@ interface StoredVaultHubConfig {
 }
 
 export interface VaultHubSyncStatusDTO {
+  nodeId: string;
   enabled: boolean;
+  allowRemoteControl: boolean;
   hubUrl: string;
   hasHubSecret: boolean;
   receiveSecret: string | null;
@@ -70,6 +126,8 @@ export function normalizeVaultHubBaseUrl(rawUrl?: string | null): string | null 
 
 export class VaultHubSyncService {
   private static schedulerTimer: NodeJS.Timeout | null = null;
+  private static schedulerActive = false;
+  private static workerLoopRunning = false;
   private static pushDebounceTimer: NodeJS.Timeout | null = null;
   private static pushInFlight: Promise<{
     pushedCount: number;
@@ -78,6 +136,25 @@ export class VaultHubSyncService {
     error: string | null;
   }> | null = null;
 
+  // Hub Relay state (ketika VPS ini menjadi RAGE Pusat / Penerima)
+  private static connectedNodes = new Map<string, InternalRemoteNodeEntry>();
+  private static pendingCommandsByNode = new Map<string, RemoteWorkerCommand[]>();
+  private static pollWaitersByNode = new Map<string, Set<() => void>>();
+  private static watchedUntilByNode = new Map<string, number>();
+  private static commandResultWaiters = new Map<
+    string,
+    {
+      resolve: (res: RemoteWorkerCommandResult) => void;
+      timer: NodeJS.Timeout;
+    }
+  >();
+
+  // Cache lokal di Worker VPS untuk menghindari scan SQLite Firefox berlebihan saat fast-poll
+  private static cachedFirefoxProfileInfo: {
+    at: number;
+    value: (FirefoxProfileInfo & { masterProfile?: unknown }) | null;
+  } | null = null;
+
   private static loadStoredConfig(): StoredVaultHubConfig {
     const row = db.raw
       .prepare('SELECT value_json FROM system_settings WHERE key = ?')
@@ -85,6 +162,7 @@ export class VaultHubSyncService {
 
     const defaults: StoredVaultHubConfig = {
       enabled: false,
+      allowRemoteControl: true,
       hubUrl: (process.env.VAULT_HUB_URL || '').trim(),
       hubSecretEnc: null,
       receiveSecretEnc: null,
@@ -104,10 +182,25 @@ export class VaultHubSyncService {
       return {
         ...defaults,
         ...parsed,
+        allowRemoteControl:
+          parsed.allowRemoteControl !== undefined ? Boolean(parsed.allowRemoteControl) : true,
       };
     } catch {
       return defaults;
     }
+  }
+
+  public static getOrCreateNodeId(): string {
+    const stored = this.loadStoredConfig();
+    if (stored.nodeId && stored.nodeId.trim().length >= 8) {
+      return stored.nodeId.trim();
+    }
+    const generated = `vps_${crypto.randomUUID()}`;
+    this.saveStoredConfig({
+      ...stored,
+      nodeId: generated,
+    });
+    return generated;
   }
 
   private static saveStoredConfig(cfg: StoredVaultHubConfig): void {
@@ -190,7 +283,17 @@ export class VaultHubSyncService {
     );
   }
 
+  public static isWorkerAgentEnabled(): boolean {
+    const stored = this.loadStoredConfig();
+    return Boolean(
+      (stored.enabled || stored.allowRemoteControl) &&
+        normalizeVaultHubBaseUrl(stored.hubUrl) &&
+        this.resolveSenderSecret(stored).length >= 8
+    );
+  }
+
   public static getStatus(includeReceiveSecret = false): VaultHubSyncStatusDTO {
+    const nodeId = this.getOrCreateNodeId();
     const stored = this.loadStoredConfig();
     const counts = db.raw
       .prepare(
@@ -203,7 +306,9 @@ export class VaultHubSyncService {
       .get() as { active_cnt: number; pending_cnt: number; synced_cnt: number };
 
     return {
+      nodeId,
       enabled: stored.enabled,
+      allowRemoteControl: stored.allowRemoteControl,
       hubUrl: stored.hubUrl,
       hasHubSecret: this.resolveSenderSecret(stored).length > 0,
       receiveSecret: includeReceiveSecret ? this.getOrCreateReceiveSecret() : null,
@@ -223,6 +328,7 @@ export class VaultHubSyncService {
 
   public static updateConfig(params: {
     enabled?: boolean;
+    allowRemoteControl?: boolean;
     hubUrl?: string;
     hubSecret?: string;
     clearHubSecret?: boolean;
@@ -230,8 +336,13 @@ export class VaultHubSyncService {
     deleteLocalAfterPush?: boolean;
     performedById?: string | null;
   }): VaultHubSyncStatusDTO {
+    const nodeId = this.getOrCreateNodeId();
     const current = this.loadStoredConfig();
     const enabled = params.enabled !== undefined ? Boolean(params.enabled) : current.enabled;
+    const allowRemoteControl =
+      params.allowRemoteControl !== undefined
+        ? Boolean(params.allowRemoteControl)
+        : current.allowRemoteControl;
     const deleteLocalAfterPush =
       params.deleteLocalAfterPush !== undefined
         ? Boolean(params.deleteLocalAfterPush)
@@ -267,7 +378,9 @@ export class VaultHubSyncService {
 
     this.saveStoredConfig({
       ...current,
+      nodeId,
       enabled,
+      allowRemoteControl,
       hubUrl,
       hubSecretEnc,
       vpsLabel,
@@ -279,11 +392,20 @@ export class VaultHubSyncService {
       userId: params.performedById ?? null,
       action: 'UPDATE_VAULT_HUB_CONFIG',
       entityType: 'VAULT_HUB',
-      details: { enabled, hasHubUrl: Boolean(hubUrl), vpsLabel, deleteLocalAfterPush },
+      details: {
+        enabled,
+        allowRemoteControl,
+        hasHubUrl: Boolean(hubUrl),
+        vpsLabel,
+        deleteLocalAfterPush,
+      },
     });
 
     if (enabled) {
       this.triggerImmediatePushAsync();
+    }
+    if (this.schedulerActive && this.isWorkerAgentEnabled()) {
+      this.ensureWorkerControlLoop();
     }
 
     return this.getStatus(true);
@@ -710,16 +832,498 @@ export class VaultHubSyncService {
     };
   }
 
+  // ==========================================================================
+  // HUB REMOTE WORKER CONTROL RELAY (PUSAT <-> VPS WORKER)
+  // ==========================================================================
+  private static wakePollWaiters(nodeId: string): void {
+    const set = this.pollWaitersByNode.get(nodeId);
+    if (!set || set.size === 0) return;
+    const waiters = Array.from(set);
+    set.clear();
+    for (const wake of waiters) wake();
+  }
+
+  public static isNodeWatched(nodeId: string): boolean {
+    const until = this.watchedUntilByNode.get(nodeId) ?? 0;
+    return until > Date.now();
+  }
+
+  public static listRemoteNodes(watchNodeId?: string): RemoteWorkerNodeDTO[] {
+    const now = Date.now();
+    if (watchNodeId && watchNodeId !== 'LOCAL') {
+      const wasWatched = this.isNodeWatched(watchNodeId);
+      this.watchedUntilByNode.set(watchNodeId, now + 10_000);
+      if (!wasWatched) {
+        this.wakePollWaiters(watchNodeId);
+      }
+    }
+
+    const list: RemoteWorkerNodeDTO[] = [];
+    for (const entry of this.connectedNodes.values()) {
+      list.push({
+        nodeId: entry.nodeId,
+        vpsLabel: entry.vpsLabel,
+        allowRemoteControl: entry.allowRemoteControl,
+        online: now - entry.lastSeenMs < 28_000,
+        lastSeenAt: entry.lastSeenAt,
+        hostname: entry.hostname,
+        platform: entry.platform,
+        batchState: entry.batchState,
+        firefoxProfileInfo: entry.firefoxProfileInfo,
+        proxyConfig: entry.proxyConfig,
+        discordAutoDepositEnabled: entry.discordAutoDepositEnabled,
+        watched: this.isNodeWatched(entry.nodeId),
+      });
+    }
+    return list.sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return a.vpsLabel.localeCompare(b.vpsLabel);
+    });
+  }
+
+  public static removeRemoteNode(nodeId: string): boolean {
+    const existed = this.connectedNodes.delete(nodeId);
+    this.pendingCommandsByNode.delete(nodeId);
+    this.watchedUntilByNode.delete(nodeId);
+    this.wakePollWaiters(nodeId);
+    return existed;
+  }
+
+  public static async handleWorkerPoll(params: {
+    nodeId: string;
+    vpsLabel?: string;
+    allowRemoteControl?: boolean;
+    hostname?: string;
+    platform?: string;
+    batchState?: BatchRunState | null;
+    firefoxProfileInfo?: (FirefoxProfileInfo & { masterProfile?: unknown }) | null;
+    proxyConfig?: RemoteProxyConfigSnapshot | null;
+    discordAutoDepositEnabled?: boolean;
+    holdMs?: number;
+    commandResult?: RemoteWorkerCommandResult | null;
+  }): Promise<{
+    ok: true;
+    commands: RemoteWorkerCommand[];
+    watchActive: boolean;
+  }> {
+    const nodeId = String(params.nodeId || '').trim().slice(0, 80);
+    if (!nodeId) {
+      throw new Error('nodeId wajib diisi');
+    }
+
+    const nowMs = Date.now();
+    const prev = this.connectedNodes.get(nodeId);
+    this.connectedNodes.set(nodeId, {
+      nodeId,
+      vpsLabel: (params.vpsLabel || prev?.vpsLabel || 'VPS-REMOTE').trim().slice(0, 48),
+      allowRemoteControl:
+        params.allowRemoteControl !== undefined
+          ? Boolean(params.allowRemoteControl)
+          : (prev?.allowRemoteControl ?? true),
+      lastSeenMs: nowMs,
+      lastSeenAt: new Date(nowMs).toISOString(),
+      hostname: params.hostname || prev?.hostname || '',
+      platform: params.platform || prev?.platform || '',
+      batchState: params.batchState !== undefined ? params.batchState : (prev?.batchState ?? null),
+      firefoxProfileInfo:
+        params.firefoxProfileInfo !== undefined
+          ? params.firefoxProfileInfo
+          : (prev?.firefoxProfileInfo ?? null),
+      proxyConfig:
+        params.proxyConfig !== undefined ? params.proxyConfig : (prev?.proxyConfig ?? null),
+      discordAutoDepositEnabled:
+        params.discordAutoDepositEnabled !== undefined
+          ? Boolean(params.discordAutoDepositEnabled)
+          : (prev?.discordAutoDepositEnabled ?? false),
+    });
+
+    if (params.commandResult?.commandId) {
+      const waiter = this.commandResultWaiters.get(params.commandResult.commandId);
+      if (waiter) {
+        clearTimeout(waiter.timer);
+        this.commandResultWaiters.delete(params.commandResult.commandId);
+        waiter.resolve(params.commandResult);
+      }
+    }
+
+    const popCommands = (): RemoteWorkerCommand[] => {
+      const q = this.pendingCommandsByNode.get(nodeId);
+      if (!q || q.length === 0) return [];
+      this.pendingCommandsByNode.set(nodeId, []);
+      return q;
+    };
+
+    const immediate = popCommands();
+    if (immediate.length > 0) {
+      return {
+        ok: true,
+        commands: immediate,
+        watchActive: this.isNodeWatched(nodeId),
+      };
+    }
+
+    const watchActive = this.isNodeWatched(nodeId);
+    const maxAllowedHold = watchActive ? 1400 : 12_000;
+    const requestedHold = Math.max(0, Math.min(maxAllowedHold, Number(params.holdMs ?? 0)));
+
+    if (requestedHold > 0) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        let waiters = this.pollWaitersByNode.get(nodeId);
+        if (!waiters) {
+          waiters = new Set();
+          this.pollWaitersByNode.set(nodeId, waiters);
+        }
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          waiters?.delete(finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, requestedHold);
+        timer.unref?.();
+        waiters.add(finish);
+      });
+    }
+
+    return {
+      ok: true,
+      commands: popCommands(),
+      watchActive: this.isNodeWatched(nodeId),
+    };
+  }
+
+  public static async dispatchRemoteCommand(params: {
+    nodeId: string;
+    action: RemoteWorkerCommandAction;
+    payload?: Record<string, unknown>;
+    timeoutMs?: number;
+  }): Promise<{
+    commandId: string;
+    ok: boolean;
+    data?: unknown;
+    error?: string;
+    node: RemoteWorkerNodeDTO | null;
+  }> {
+    const node = this.connectedNodes.get(params.nodeId);
+    if (!node) {
+      throw new Error('VPS worker belum terhubung ke RAGE Pusat.');
+    }
+    if (Date.now() - node.lastSeenMs >= 35_000) {
+      throw new Error(`VPS ${node.vpsLabel} sedang offline (terakhir aktif ${node.lastSeenAt}).`);
+    }
+    if (!node.allowRemoteControl) {
+      throw new Error(`Kontrol jarak jauh dinonaktifkan pada ${node.vpsLabel}.`);
+    }
+
+    const commandId = crypto.randomUUID();
+    const cmd: RemoteWorkerCommand = {
+      commandId,
+      action: params.action,
+      payload: params.payload ?? {},
+      createdAt: Date.now(),
+    };
+
+    const timeoutMs = Math.max(2000, Math.min(30_000, params.timeoutMs ?? 15_000));
+    const resultPromise = new Promise<RemoteWorkerCommandResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.commandResultWaiters.delete(commandId);
+        reject(new Error(`Timeout menunggu respons dari ${node.vpsLabel} (${params.action})`));
+      }, timeoutMs);
+      timer.unref?.();
+      this.commandResultWaiters.set(commandId, { resolve, timer });
+    });
+
+    const queue = this.pendingCommandsByNode.get(params.nodeId) ?? [];
+    queue.push(cmd);
+    this.pendingCommandsByNode.set(params.nodeId, queue);
+    this.wakePollWaiters(params.nodeId);
+
+    const cmdResult = await resultPromise;
+    const latestNode = this.listRemoteNodes(params.nodeId).find((n) => n.nodeId === params.nodeId) ?? null;
+
+    if (!cmdResult.ok) {
+      throw new Error(cmdResult.error || `Perintah ${params.action} gagal di ${node.vpsLabel}`);
+    }
+
+    return {
+      commandId: cmdResult.commandId,
+      ok: true,
+      data: cmdResult.data,
+      node: latestNode,
+    };
+  }
+
+  private static async buildLocalWorkerTelemetrySnapshot(forceProfileRefresh = false): Promise<{
+    nodeId: string;
+    vpsLabel: string;
+    allowRemoteControl: boolean;
+    hostname: string;
+    platform: string;
+    batchState: BatchRunState;
+    firefoxProfileInfo: (FirefoxProfileInfo & { masterProfile?: unknown }) | null;
+    proxyConfig: RemoteProxyConfigSnapshot;
+    discordAutoDepositEnabled: boolean;
+  }> {
+    const [{ BrowserAssistService }, { DiscordStockService }] = await Promise.all([
+      import('./browserAssistService.js'),
+      import('./discordStockService.js'),
+    ]);
+    const stored = this.loadStoredConfig();
+    const nodeId = this.getOrCreateNodeId();
+    const batchState = BrowserAssistService.getBatchState();
+    const proxyConfig = BrowserAssistService.getProxyConfig();
+    const discordCfg = DiscordStockService.getAutoDepositConfig();
+
+    const now = Date.now();
+    if (
+      forceProfileRefresh ||
+      !this.cachedFirefoxProfileInfo ||
+      now - this.cachedFirefoxProfileInfo.at > 20_000
+    ) {
+      try {
+        this.cachedFirefoxProfileInfo = {
+          at: now,
+          value: BrowserAssistService.getFirefoxProfileInfo(),
+        };
+      } catch {
+        this.cachedFirefoxProfileInfo = { at: now, value: null };
+      }
+    }
+
+    return {
+      nodeId,
+      vpsLabel: stored.vpsLabel,
+      allowRemoteControl: stored.allowRemoteControl,
+      hostname: os.hostname(),
+      platform: process.platform,
+      batchState,
+      firefoxProfileInfo: this.cachedFirefoxProfileInfo.value,
+      proxyConfig,
+      discordAutoDepositEnabled: discordCfg.enabled,
+    };
+  }
+
+  public static async executeLocalRemoteCommand(
+    cmd: RemoteWorkerCommand
+  ): Promise<RemoteWorkerCommandResult> {
+    const stored = this.loadStoredConfig();
+    if (!stored.allowRemoteControl) {
+      return {
+        commandId: cmd.commandId,
+        ok: false,
+        error: 'Kontrol jarak jauh dinonaktifkan pada VPS ini.',
+      };
+    }
+
+    try {
+      const [{ BrowserAssistService }, { DiscordStockService }] = await Promise.all([
+        import('./browserAssistService.js'),
+        import('./discordStockService.js'),
+      ]);
+
+      switch (cmd.action) {
+        case 'GET_STATE': {
+          const snap = await this.buildLocalWorkerTelemetrySnapshot(true);
+          return { commandId: cmd.commandId, ok: true, data: snap };
+        }
+        case 'BATCH_START': {
+          const cfg = (cmd.payload.config ?? cmd.payload) as Record<string, unknown>;
+          if (typeof cfg.autoDepositToDiscord === 'boolean') {
+            DiscordStockService.updateAutoDepositConfig({
+              enabled: cfg.autoDepositToDiscord,
+              performedById: null,
+            });
+          }
+          const state = await BrowserAssistService.startBatchWorkers(cfg as any, null);
+          return { commandId: cmd.commandId, ok: true, data: state };
+        }
+        case 'BATCH_PAUSE': {
+          const state = BrowserAssistService.pauseBatchWorkers();
+          return { commandId: cmd.commandId, ok: true, data: state };
+        }
+        case 'BATCH_RESUME': {
+          const state = BrowserAssistService.resumeBatchWorkers();
+          return { commandId: cmd.commandId, ok: true, data: state };
+        }
+        case 'BATCH_STOP': {
+          const state = await BrowserAssistService.stopBatchWorkers();
+          return { commandId: cmd.commandId, ok: true, data: state };
+        }
+        case 'SAVE_PROXY': {
+          const useProxy = Boolean(cmd.payload.useProxy);
+          const proxyText = String(cmd.payload.proxyText ?? '');
+          const saved = BrowserAssistService.saveProxyConfig({ useProxy, proxyText });
+          return { commandId: cmd.commandId, ok: true, data: saved };
+        }
+        case 'HPROXY_IMPORT': {
+          const imported = await BrowserAssistService.importHProxyProxies({
+            apiKey: String(cmd.payload.apiKey ?? ''),
+            country: typeof cmd.payload.country === 'string' ? cmd.payload.country : undefined,
+            count: typeof cmd.payload.count === 'number' ? cmd.payload.count : undefined,
+            stickyMinutes:
+              typeof cmd.payload.stickyMinutes === 'number' ? cmd.payload.stickyMinutes : undefined,
+          });
+          if (cmd.payload.saveConfig !== false) {
+            BrowserAssistService.saveProxyConfig({
+              useProxy: true,
+              proxyText: imported.proxyText,
+            });
+          }
+          return { commandId: cmd.commandId, ok: true, data: imported };
+        }
+        case 'SYNC_MASTER_PROFILE': {
+          const src =
+            typeof cmd.payload.sourceProfilePath === 'string'
+              ? cmd.payload.sourceProfilePath
+              : undefined;
+          const status = BrowserAssistService.syncMasterFirefoxProfile(src);
+          this.cachedFirefoxProfileInfo = {
+            at: Date.now(),
+            value: BrowserAssistService.getFirefoxProfileInfo(src),
+          };
+          return { commandId: cmd.commandId, ok: true, data: status };
+        }
+        case 'RESET_PROFILES': {
+          const res = BrowserAssistService.resetAllWorkerProfiles();
+          return { commandId: cmd.commandId, ok: true, data: res };
+        }
+        default:
+          return {
+            commandId: cmd.commandId,
+            ok: false,
+            error: `Aksi remote tidak dikenal: ${String(cmd.action)}`,
+          };
+      }
+    } catch (err) {
+      return {
+        commandId: cmd.commandId,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  public static async runSingleWorkerPollCycle(
+    pendingResult: RemoteWorkerCommandResult | null = null
+  ): Promise<{
+    nextPendingResult: RemoteWorkerCommandResult | null;
+    hadCommands: boolean;
+  }> {
+    const stored = this.loadStoredConfig();
+    const baseUrl = normalizeVaultHubBaseUrl(stored.hubUrl);
+    const secret = this.resolveSenderSecret(stored);
+    if (!baseUrl || !secret) {
+      return { nextPendingResult: null, hadCommands: false };
+    }
+
+    const forceProfileRefresh = Boolean(pendingResult);
+    const snapshot = await this.buildLocalWorkerTelemetrySnapshot(forceProfileRefresh);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 18_000);
+    try {
+      const res = await fetch(`${baseUrl}/api/v1/vault-hub/receive/worker-poll`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${secret}`,
+        },
+        body: JSON.stringify({
+          ...snapshot,
+          holdMs: pendingResult ? 0 : 12_000,
+          commandResult: pendingResult,
+        }),
+        signal: controller.signal,
+      });
+
+      const json = (await res.json().catch(() => null)) as {
+        success?: boolean;
+        data?: { commands?: RemoteWorkerCommand[]; watchActive?: boolean };
+      } | null;
+
+      if (!res.ok || !json?.success) {
+        return { nextPendingResult: null, hadCommands: false };
+      }
+
+      const commands = Array.isArray(json.data?.commands) ? json.data.commands : [];
+      if (commands.length === 0) {
+        return { nextPendingResult: null, hadCommands: false };
+      }
+
+      let lastResult: RemoteWorkerCommandResult | null = null;
+      for (const cmd of commands) {
+        lastResult = await this.executeLocalRemoteCommand(cmd);
+        // Jika ada >1 command sekaligus, laporkan command sebelumnya sebelum menjalankan berikutnya
+        if (commands.length > 1 && cmd !== commands[commands.length - 1]) {
+          await fetch(`${baseUrl}/api/v1/vault-hub/receive/worker-poll`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${secret}`,
+            },
+            body: JSON.stringify({
+              nodeId: snapshot.nodeId,
+              vpsLabel: snapshot.vpsLabel,
+              allowRemoteControl: snapshot.allowRemoteControl,
+              holdMs: 0,
+              commandResult: lastResult,
+            }),
+          }).catch(() => {});
+        }
+      }
+      return { nextPendingResult: lastResult, hadCommands: true };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private static ensureWorkerControlLoop(): void {
+    if (this.workerLoopRunning) return;
+    this.workerLoopRunning = true;
+
+    void (async () => {
+      let pendingResult: RemoteWorkerCommandResult | null = null;
+      try {
+        while (this.schedulerActive && this.isWorkerAgentEnabled()) {
+          try {
+            const cycle = await this.runSingleWorkerPollCycle(pendingResult);
+            pendingResult = cycle.nextPendingResult;
+            if (!cycle.hadCommands && !pendingResult) {
+              await new Promise((r) => setTimeout(r, 250));
+            }
+          } catch {
+            pendingResult = null;
+            await new Promise((r) => setTimeout(r, 3000));
+          }
+        }
+      } finally {
+        this.workerLoopRunning = false;
+      }
+    })();
+  }
+
   public static startScheduler(): void {
-    if (this.schedulerTimer) return;
-    this.schedulerTimer = setInterval(() => {
-      if (!this.isAutoPushEnabled()) return;
-      void this.pushPendingToHub().catch(() => {});
-    }, 15_000);
-    this.schedulerTimer.unref?.();
+    this.schedulerActive = true;
+    if (!this.schedulerTimer) {
+      this.schedulerTimer = setInterval(() => {
+        if (this.isAutoPushEnabled()) {
+          void this.pushPendingToHub().catch(() => {});
+        }
+        if (this.isWorkerAgentEnabled()) {
+          this.ensureWorkerControlLoop();
+        }
+      }, 15_000);
+      this.schedulerTimer.unref?.();
+    }
+    if (this.isWorkerAgentEnabled()) {
+      this.ensureWorkerControlLoop();
+    }
   }
 
   public static stopScheduler(): void {
+    this.schedulerActive = false;
     if (this.schedulerTimer) {
       clearInterval(this.schedulerTimer);
       this.schedulerTimer = null;

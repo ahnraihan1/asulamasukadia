@@ -35,6 +35,7 @@ import {
   GeneratedCandidate,
   PaginatedMeta,
   ProxyDistributionMode,
+  RemoteWorkerNode,
 } from '../api.js';
 import {
   BirthGender,
@@ -132,6 +133,10 @@ interface GeneratorWorkspaceProps {
   onToggleAutoDepositDiscord: (enabled: boolean) => void;
   onUpdateDiscordInterval: (minutes: number) => void;
   onDepositDiscordNow: () => void;
+  targetVpsNodeId: string;
+  onSelectTargetVps: (nodeId: string) => void;
+  remoteVpsNodes: RemoteWorkerNode[];
+  onRemoveRemoteVpsNode?: (nodeId: string) => void;
 }
 
 /**
@@ -224,7 +229,16 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     onToggleAutoDepositDiscord,
     onUpdateDiscordInterval,
     onDepositDiscordNow,
+    targetVpsNodeId,
+    onSelectTargetVps,
+    remoteVpsNodes,
+    onRemoveRemoteVpsNode,
   } = props;
+
+  const activeRemoteNode =
+    targetVpsNodeId !== 'LOCAL'
+      ? remoteVpsNodes.find((n) => n.nodeId === targetVpsNodeId) ?? null
+      : null;
 
   const [browserSectionOpen, setBrowserSectionOpen] = useState(true);
   const [proxySectionOpen, setProxySectionOpen] = useState(true);
@@ -250,6 +264,81 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
 
   return (
     <div className="space-y-6">
+      {/* Multi-VPS Target Switcher Bar */}
+      {remoteVpsNodes.length > 0 && (
+        <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/65 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[11px] font-bold text-zinc-400 uppercase tracking-wider">
+              Target Kontrol VPS:
+            </span>
+            <button
+              type="button"
+              onClick={() => onSelectTargetVps('LOCAL')}
+              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs font-bold transition cursor-pointer ${
+                targetVpsNodeId === 'LOCAL'
+                  ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-200'
+                  : 'border-zinc-700 bg-zinc-950/70 text-zinc-300 hover:bg-zinc-800'
+              }`}
+            >
+              <span className="h-2 w-2 rounded-full bg-emerald-400" />
+              <span>VPS #1 (Lokal / Pusat)</span>
+            </button>
+
+            {remoteVpsNodes.map((node) => {
+              const selected = targetVpsNodeId === node.nodeId;
+              const isRunningRemote = Boolean(node.batchState?.running);
+              return (
+                <div key={node.nodeId} className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onSelectTargetVps(node.nodeId)}
+                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 font-mono text-xs font-bold transition cursor-pointer ${
+                      selected
+                        ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200'
+                        : 'border-zinc-700 bg-zinc-950/70 text-zinc-300 hover:bg-zinc-800'
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        node.online
+                          ? isRunningRemote
+                            ? 'bg-emerald-400 animate-pulse'
+                            : 'bg-cyan-400'
+                          : 'bg-rose-400'
+                      }`}
+                    />
+                    <span>{node.vpsLabel}</span>
+                    <span className="text-[10px] opacity-80">
+                      {node.online
+                        ? isRunningRemote
+                          ? `(${node.batchState?.activeWorkerCount ?? 0}W · ${node.batchState?.completedCount ?? 0}/${node.batchState?.totalTarget ?? 0})`
+                          : 'ONLINE'
+                        : 'OFFLINE'}
+                    </span>
+                  </button>
+                  {!node.online && onRemoveRemoteVpsNode && (
+                    <button
+                      type="button"
+                      title={`Hapus node ${node.vpsLabel}`}
+                      onClick={() => onRemoveRemoteVpsNode(node.nodeId)}
+                      className="rounded-lg border border-zinc-800 bg-zinc-950/70 px-1.5 py-1 text-[10px] font-mono text-zinc-500 hover:text-rose-300 cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {activeRemoteNode && (
+            <div className="font-mono text-[11px] text-cyan-300">
+              Mode Remote: mengontrol <strong>{activeRemoteNode.vpsLabel}</strong> (hasil akun otomatis terkumpul ke VPS #1)
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 2-Column Workspace */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* LEFT COLUMN: Compact Grouped Generator & Proxy Setup */}

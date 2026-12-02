@@ -3928,5 +3928,185 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         hubMockServer.close();
       }
     });
+
+    it('supports reverse long-poll remote worker control across VPS nodes with instant wakeup and proxy/batch actions', async () => {
+      const app = createApp();
+      const agent = request.agent(app);
+      const loginRes = await agent
+        .post('/api/v1/auth/login')
+        .send({ username: 'admin', password: 'Admin@RobloxEngine2026!' });
+      expect(loginRes.status).toBe(200);
+      const csrfToken = loginRes.body.data.csrfToken as string;
+
+      const statusRes = await agent.get('/api/v1/vault-hub/status');
+      expect(statusRes.status).toBe(200);
+      const hubSecret = statusRes.body.data.receiveSecret as string;
+      const localNodeId = statusRes.body.data.nodeId as string;
+      expect(localNodeId).toMatch(/^vps_/);
+
+      // 1) Unauthorized worker-poll is rejected
+      const badPoll = await request(app)
+        .post('/api/v1/vault-hub/receive/worker-poll')
+        .set('Authorization', 'Bearer invalid-key')
+        .send({ nodeId: localNodeId });
+      expect(badPoll.status).toBe(401);
+
+      const hubServer = http.createServer(app);
+      await new Promise<void>((resolve) => hubServer.listen(0, '127.0.0.1', resolve));
+      const port = (hubServer.address() as any).port as number;
+      const hubUrl = `http://127.0.0.1:${port}`;
+
+      try {
+        // Configure worker agent config pointing to Hub HTTP endpoint
+        const cfgRes = await agent
+          .post('/api/v1/vault-hub/config')
+          .set('x-csrf-token', csrfToken)
+          .send({
+            enabled: true,
+            allowRemoteControl: true,
+            hubUrl,
+            hubSecret,
+            vpsLabel: 'VPS-2',
+            deleteLocalAfterPush: false,
+          });
+        expect(cfgRes.status).toBe(200);
+        expect(cfgRes.body.data.allowRemoteControl).toBe(true);
+
+        // 2) Initial poll registers VPS-2 on the Hub node directory
+        const initPoll = await request(app)
+          .post('/api/v1/vault-hub/receive/worker-poll')
+          .set('Authorization', `Bearer ${hubSecret}`)
+          .send({
+            nodeId: localNodeId,
+            vpsLabel: 'VPS-2',
+            allowRemoteControl: true,
+            hostname: 'vps-2-host',
+            platform: 'win32',
+            holdMs: 0,
+          });
+        expect(initPoll.status).toBe(200);
+        expect(initPoll.body.data.commands).toEqual([]);
+
+        const nodesRes = await agent.get(
+          `/api/v1/vault-hub/nodes?watchNodeId=${encodeURIComponent(localNodeId)}`
+        );
+        expect(nodesRes.status).toBe(200);
+        expect(nodesRes.body.data.nodes).toHaveLength(1);
+        expect(nodesRes.body.data.nodes[0]).toMatchObject({
+          nodeId: localNodeId,
+          vpsLabel: 'VPS-2',
+          online: true,
+          watched: true,
+          allowRemoteControl: true,
+        });
+
+        // 3) Instant long-poll wakeup & SAVE_PROXY execution over real HTTP
+        const t0 = Date.now();
+        const pollPromise = VaultHubSyncService.runSingleWorkerPollCycle(null);
+        await new Promise((r) => setTimeout(r, 40));
+
+        const cmdPromise = agent
+          .post(`/api/v1/vault-hub/nodes/${encodeURIComponent(localNodeId)}/command`)
+          .set('x-csrf-token', csrfToken)
+          .send({
+            action: 'SAVE_PROXY',
+            payload: {
+              useProxy: true,
+              proxyText: 'http://proxyu:proxyp@45.55.66.77:8080',
+            },
+          })
+          .then((r) => r);
+
+        const cycle1 = await pollPromise;
+        expect(cycle1.hadCommands).toBe(true);
+        expect(cycle1.nextPendingResult?.ok).toBe(true);
+
+        const cycle2 = await VaultHubSyncService.runSingleWorkerPollCycle(cycle1.nextPendingResult);
+        expect(cycle2.hadCommands).toBe(false);
+
+        const cmdRes = await cmdPromise;
+        const elapsedMs = Date.now() - t0;
+        expect(elapsedMs).toBeLessThan(2500);
+        expect(cmdRes.status).toBe(200);
+        expect(cmdRes.body.data.ok).toBe(true);
+        expect(cmdRes.body.data.node?.proxyConfig).toEqual({
+          configured: true,
+          useProxy: true,
+          proxyText: 'http://proxyu:proxyp@45.55.66.77:8080',
+        });
+        expect(BrowserAssistService.getProxyConfig()).toEqual({
+          configured: true,
+          useProxy: true,
+          proxyText: 'http://proxyu:proxyp@45.55.66.77:8080',
+        });
+
+        // 4) RESET_PROFILES & BATCH_PAUSE remote execution round-trip
+        const pollPromise2 = VaultHubSyncService.runSingleWorkerPollCycle(null);
+        await new Promise((r) => setTimeout(r, 40));
+        const pausePromise = agent
+          .post(`/api/v1/vault-hub/nodes/${encodeURIComponent(localNodeId)}/command`)
+          .set('x-csrf-token', csrfToken)
+          .send({ action: 'BATCH_PAUSE', payload: {} })
+          .then((r) => r);
+
+        const pauseCycle = await pollPromise2;
+        expect(pauseCycle.hadCommands).toBe(true);
+        await VaultHubSyncService.runSingleWorkerPollCycle(pauseCycle.nextPendingResult);
+
+        const pauseRes = await pausePromise;
+        expect(pauseRes.status).toBe(200);
+        expect(pauseRes.body.data.ok).toBe(true);
+        expect(pauseRes.body.data.data).toMatchObject({ running: false, paused: false });
+
+        // 5) Disabling allowRemoteControl blocks command execution both at local executor & Hub dispatch
+        await VaultHubSyncService.updateConfig({
+          allowRemoteControl: false,
+          performedById: null,
+        });
+        const rejectedLocal = await VaultHubSyncService.executeLocalRemoteCommand({
+          commandId: 'cmd-blocked',
+          action: 'BATCH_STOP',
+          payload: {},
+          createdAt: Date.now(),
+        });
+        expect(rejectedLocal.ok).toBe(false);
+
+        await request(app)
+          .post('/api/v1/vault-hub/receive/worker-poll')
+          .set('Authorization', `Bearer ${hubSecret}`)
+          .send({
+            nodeId: localNodeId,
+            vpsLabel: 'VPS-2',
+            allowRemoteControl: false,
+            holdMs: 0,
+          });
+        const blockedCmdRes = await agent
+          .post(`/api/v1/vault-hub/nodes/${encodeURIComponent(localNodeId)}/command`)
+          .set('x-csrf-token', csrfToken)
+          .send({ action: 'BATCH_STOP', payload: {} });
+        expect(blockedCmdRes.status).toBe(500);
+
+        // 6) Deleting remote node cleans it from directory
+        const delRes = await agent
+          .delete(`/api/v1/vault-hub/nodes/${encodeURIComponent(localNodeId)}`)
+          .set('x-csrf-token', csrfToken);
+        expect(delRes.status).toBe(200);
+        expect(delRes.body.data.removed).toBe(true);
+
+        const afterDel = await agent.get('/api/v1/vault-hub/nodes');
+        expect(afterDel.body.data.nodes).toHaveLength(0);
+      } finally {
+        VaultHubSyncService.stopScheduler();
+        VaultHubSyncService.removeRemoteNode(localNodeId);
+        VaultHubSyncService.updateConfig({
+          enabled: false,
+          allowRemoteControl: true,
+          hubUrl: '',
+          clearHubSecret: true,
+          performedById: null,
+        });
+        await new Promise<void>((resolve) => hubServer.close(() => resolve()));
+      }
+    });
   });
 });

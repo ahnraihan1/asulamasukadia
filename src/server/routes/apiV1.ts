@@ -1972,11 +1972,27 @@ apiV1Router.post(
 // ============================================================================
 const vaultHubConfigSchema = z.object({
   enabled: z.boolean().optional(),
+  allowRemoteControl: z.boolean().optional(),
   hubUrl: z.string().max(500).optional(),
   hubSecret: z.string().max(300).optional(),
   clearHubSecret: z.boolean().optional(),
   vpsLabel: z.string().max(48).optional(),
   deleteLocalAfterPush: z.boolean().optional(),
+});
+
+const vaultHubCommandSchema = z.object({
+  action: z.enum([
+    'BATCH_START',
+    'BATCH_PAUSE',
+    'BATCH_RESUME',
+    'BATCH_STOP',
+    'SAVE_PROXY',
+    'HPROXY_IMPORT',
+    'SYNC_MASTER_PROFILE',
+    'RESET_PROFILES',
+    'GET_STATE',
+  ]),
+  payload: z.record(z.unknown()).optional(),
 });
 
 const vaultHubTestSchema = z.object({
@@ -2110,6 +2126,81 @@ apiV1Router.post(
     res.json({
       success: true,
       data: result,
+    });
+  })
+);
+
+apiV1Router.post(
+  '/vault-hub/receive/worker-poll',
+  asyncHandler(async (req, res) => {
+    if (!VaultHubSyncService.isAuthorizedBearer(req.headers.authorization)) {
+      throw new ApiError(401, 'UNAUTHORIZED_VAULT_HUB', 'Sync Secret Key tidak valid');
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const result = await VaultHubSyncService.handleWorkerPoll({
+      nodeId: typeof body.nodeId === 'string' ? body.nodeId : '',
+      vpsLabel: typeof body.vpsLabel === 'string' ? body.vpsLabel : undefined,
+      allowRemoteControl:
+        typeof body.allowRemoteControl === 'boolean' ? body.allowRemoteControl : undefined,
+      hostname: typeof body.hostname === 'string' ? body.hostname : undefined,
+      platform: typeof body.platform === 'string' ? body.platform : undefined,
+      batchState: (body.batchState as any) ?? undefined,
+      firefoxProfileInfo: (body.firefoxProfileInfo as any) ?? undefined,
+      proxyConfig: (body.proxyConfig as any) ?? undefined,
+      discordAutoDepositEnabled:
+        typeof body.discordAutoDepositEnabled === 'boolean'
+          ? body.discordAutoDepositEnabled
+          : undefined,
+      holdMs: typeof body.holdMs === 'number' ? body.holdMs : undefined,
+      commandResult: (body.commandResult as any) ?? undefined,
+    });
+    res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
+apiV1Router.get(
+  '/vault-hub/nodes',
+  requireAuth,
+  asyncHandler((req, res) => {
+    const watchNodeId = typeof req.query.watchNodeId === 'string' ? req.query.watchNodeId : undefined;
+    const nodes = VaultHubSyncService.listRemoteNodes(watchNodeId);
+    res.json({
+      success: true,
+      data: { nodes },
+    });
+  })
+);
+
+apiV1Router.post(
+  '/vault-hub/nodes/:nodeId/command',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler(async (req, res) => {
+    const parsed = vaultHubCommandSchema.parse(req.body ?? {});
+    const result = await VaultHubSyncService.dispatchRemoteCommand({
+      nodeId: String(req.params.nodeId),
+      action: parsed.action,
+      payload: parsed.payload ?? {},
+    });
+    res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
+apiV1Router.delete(
+  '/vault-hub/nodes/:nodeId',
+  requireAuth,
+  requireRole('ADMIN'),
+  asyncHandler((req, res) => {
+    const removed = VaultHubSyncService.removeRemoteNode(String(req.params.nodeId));
+    res.json({
+      success: true,
+      data: { removed },
     });
   })
 );
