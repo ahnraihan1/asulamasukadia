@@ -84,6 +84,17 @@ export class DiscordStockService {
   private static isRunningSweep = false;
   private static lastLocalReconcileStamp = new Map<string, string>();
   private static lastRemoteReconcileAtMs = 0;
+  private static syncInFlight = new Map<
+    string,
+    Promise<{
+      syncedRows: number;
+      botAddedCount: number;
+      botDuplicates: number;
+      botDbFound: boolean;
+      syncMode: DiscordStockStatusDTO['syncMode'];
+      syncError: string | null;
+    }>
+  >();
 
   public static resolveBotDbPath(customPath?: string): string {
     if (customPath && customPath.trim()) {
@@ -782,10 +793,11 @@ export class DiscordStockService {
     db.transaction(() => {
       const rows = db.raw
         .prepare(
-          `SELECT id, roblox_username, roblox_user_id, credential_id
-           FROM accounts
-           WHERE deleted_at IS NULL AND registration_status = 'REGISTERED'
-           ORDER BY created_at ASC, rowid ASC
+          `SELECT a.id, a.roblox_username, a.roblox_user_id, a.credential_id, c.cookie_sha256
+           FROM accounts a
+           LEFT JOIN credential_metadata c ON a.credential_id = c.id AND c.deleted_at IS NULL
+           WHERE a.deleted_at IS NULL AND a.registration_status = 'REGISTERED'
+           ORDER BY a.created_at ASC, a.rowid ASC
            LIMIT ?`
         )
         .all(limit) as Array<{
@@ -793,9 +805,24 @@ export class DiscordStockService {
         roblox_username: string;
         roblox_user_id: string | null;
         credential_id: string | null;
+        cookie_sha256: string | null;
       }>;
 
       if (rows.length === 0) return;
+
+      const existingStockRows = db.raw
+        .prepare(
+          `SELECT LOWER(d.roblox_username) AS uname_lower, c.cookie_sha256
+           FROM discord_account_stock d
+           LEFT JOIN credential_metadata c ON d.credential_id = c.id AND c.deleted_at IS NULL
+           WHERE d.deleted_at IS NULL`
+        )
+        .all() as Array<{ uname_lower: string; cookie_sha256: string | null }>;
+
+      const seenUsernames = new Set(existingStockRows.map((r) => r.uname_lower));
+      const seenCookies = new Set(
+        existingStockRows.map((r) => r.cookie_sha256).filter((h): h is string => Boolean(h))
+      );
 
       const insertStock = db.raw.prepare(`
         INSERT INTO discord_account_stock (
@@ -810,6 +837,15 @@ export class DiscordStockService {
       );
 
       for (const row of rows) {
+        const unameLower = row.roblox_username.trim().toLowerCase();
+        const isDupUser = seenUsernames.has(unameLower);
+        const isDupCookie = Boolean(row.cookie_sha256 && seenCookies.has(row.cookie_sha256));
+
+        softDeleteAccount.run(now, now, row.id);
+        if (isDupUser || isDupCookie) {
+          continue;
+        }
+
         const stockId = crypto.randomUUID();
         insertStock.run(
           stockId,
@@ -821,7 +857,8 @@ export class DiscordStockService {
           params?.performedById ?? null,
           now
         );
-        softDeleteAccount.run(now, now, row.id);
+        seenUsernames.add(unameLower);
+        if (row.cookie_sha256) seenCookies.add(row.cookie_sha256);
         movedCount++;
       }
 
@@ -867,6 +904,28 @@ export class DiscordStockService {
    * - Otherwise: writes directly to local `discord-store-bot/data/store.sqlite`.
    */
   public static async retrySyncPendingToBot(customBotDbPath?: string): Promise<{
+    syncedRows: number;
+    botAddedCount: number;
+    botDuplicates: number;
+    botDbFound: boolean;
+    syncMode: DiscordStockStatusDTO['syncMode'];
+    syncError: string | null;
+  }> {
+    const lockKey = customBotDbPath ? path.resolve(customBotDbPath) : '__default__';
+    const existingSync = this.syncInFlight.get(lockKey);
+    if (existingSync) {
+      return existingSync;
+    }
+    const promise = this.runRetrySyncPendingToBot(customBotDbPath).finally(() => {
+      if (this.syncInFlight.get(lockKey) === promise) {
+        this.syncInFlight.delete(lockKey);
+      }
+    });
+    this.syncInFlight.set(lockKey, promise);
+    return promise;
+  }
+
+  private static async runRetrySyncPendingToBot(customBotDbPath?: string): Promise<{
     syncedRows: number;
     botAddedCount: number;
     botDuplicates: number;
@@ -1211,9 +1270,10 @@ export class DiscordStockService {
       )
       .all(...values) as Array<{ roblox_username: string; credential_id: string | null }>;
 
-    const lines = rows.map((r) =>
+    const rawLines = rows.map((r) =>
       CredentialVault.formatAccountCredentialLine(r.roblox_username, r.credential_id)
     );
+    const lines = CredentialVault.deduplicateFormattedLines(rawLines);
     return {
       count: lines.length,
       lines,
@@ -1300,12 +1360,17 @@ export class DiscordStockService {
         return;
       }
 
-      lines = rows.map((r) =>
+      const rawLines = rows.map((r) =>
         CredentialVault.formatAccountCredentialLine(r.roblox_username, r.credential_id)
       );
-      syncedPayloadsToRemove = rows
-        .map((r, idx) => (r.discord_bot_synced === 1 ? (lines[idx] || '').trim() : ''))
-        .filter((line) => line.length > 0);
+      lines = CredentialVault.deduplicateFormattedLines(rawLines);
+      syncedPayloadsToRemove = Array.from(
+        new Set(
+          rows
+            .map((r, idx) => (r.discord_bot_synced === 1 ? (rawLines[idx] || '').trim() : ''))
+            .filter((line) => line.length > 0)
+        )
+      );
       takenIds = rows.map((r) => r.id);
 
       for (let i = 0; i < takenIds.length; i += 500) {

@@ -123,9 +123,28 @@ export class BulkToolsService {
         const existingActive = new Set(
           (
             db.raw
-              .prepare('SELECT LOWER(roblox_username) AS u FROM accounts WHERE deleted_at IS NULL')
+              .prepare(
+                `SELECT LOWER(roblox_username) AS u FROM accounts WHERE deleted_at IS NULL
+                 UNION
+                 SELECT LOWER(roblox_username) AS u FROM discord_account_stock WHERE deleted_at IS NULL`
+              )
               .all() as Array<{ u: string }>
           ).map((r) => r.u)
+        );
+        const existingCookies = new Set(
+          (
+            db.raw
+              .prepare(
+                `SELECT c.cookie_sha256 AS h
+                 FROM credential_metadata c
+                 WHERE c.deleted_at IS NULL AND c.cookie_sha256 IS NOT NULL
+                   AND (
+                     c.id IN (SELECT credential_id FROM accounts WHERE deleted_at IS NULL AND credential_id IS NOT NULL)
+                     OR c.id IN (SELECT credential_id FROM discord_account_stock WHERE deleted_at IS NULL AND credential_id IS NOT NULL)
+                   )`
+              )
+              .all() as Array<{ h: string }>
+          ).map((r) => r.h)
         );
 
         const findSoftDeleted = db.raw.prepare(
@@ -157,7 +176,11 @@ export class BulkToolsService {
 
         for (const item of parsedUnique) {
           const lower = item.username.toLowerCase();
-          if (existingActive.has(lower)) {
+          const cookieHash =
+            item.cookie && item.cookie.trim().length > 20
+              ? CredentialVault.computeCookieHash(item.cookie)
+              : null;
+          if (existingActive.has(lower) || (cookieHash && existingCookies.has(cookieHash))) {
             duplicateCount++;
             continue;
           }
@@ -188,6 +211,7 @@ export class BulkToolsService {
             );
           }
           existingActive.add(lower);
+          if (cookieHash) existingCookies.add(cookieHash);
           importedCount++;
         }
 
@@ -230,6 +254,18 @@ export class BulkToolsService {
             .all() as Array<{ u: string }>
         ).map((r) => r.u)
       );
+      const existingStockCookies = new Set(
+        (
+          db.raw
+            .prepare(
+              `SELECT c.cookie_sha256 AS h
+               FROM discord_account_stock d
+               JOIN credential_metadata c ON d.credential_id = c.id
+               WHERE d.deleted_at IS NULL AND c.deleted_at IS NULL AND c.cookie_sha256 IS NOT NULL`
+            )
+            .all() as Array<{ h: string }>
+        ).map((r) => r.h)
+      );
 
       const insertStock = db.raw.prepare(`
         INSERT INTO discord_account_stock (
@@ -241,7 +277,11 @@ export class BulkToolsService {
 
       for (const item of parsedUnique) {
         const lower = item.username.toLowerCase();
-        if (existingActive.has(lower)) {
+        const cookieHash =
+          item.cookie && item.cookie.trim().length > 20
+            ? CredentialVault.computeCookieHash(item.cookie)
+            : null;
+        if (existingActive.has(lower) || (cookieHash && existingStockCookies.has(cookieHash))) {
           duplicateCount++;
           continue;
         }
@@ -264,6 +304,7 @@ export class BulkToolsService {
           now
         );
         existingActive.add(lower);
+        if (cookieHash) existingStockCookies.add(cookieHash);
         importedCount++;
       }
 

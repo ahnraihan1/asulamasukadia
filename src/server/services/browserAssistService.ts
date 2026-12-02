@@ -261,6 +261,10 @@ export class BrowserAssistService {
   private static homeSignalWaiters = new Map<number, Set<() => void>>();
   private static launchActiveCount = 0;
   private static launchWaitQueue: Array<() => void> = [];
+  private static recentlyCapturedCookieHashes = new Set<string>();
+  private static writtenExportLineHashes = new Set<string>();
+  private static writtenExportCookieHashes = new Set<string>();
+  private static exportFileQueue: Promise<void> = Promise.resolve();
   private static activeAutofillTargets = new Map<
     number,
     RobloxSignupFormPayload & { workerId: number; candidateId: string }
@@ -269,6 +273,24 @@ export class BrowserAssistService {
     number,
     { candidateId: string; username: string }
   >();
+
+  private static claimFreshCapturedCookie(cookie: string): boolean {
+    const clean = cookie.trim();
+    if (!clean) return false;
+    const hash = CredentialVault.computeCookieHash(clean);
+    if (this.recentlyCapturedCookieHashes.has(hash)) {
+      return false;
+    }
+    if (CredentialVault.findActiveByCookieHash(clean)) {
+      this.recentlyCapturedCookieHashes.add(hash);
+      return false;
+    }
+    if (this.recentlyCapturedCookieHashes.size >= 10000) {
+      this.recentlyCapturedCookieHashes.clear();
+    }
+    this.recentlyCapturedCookieHashes.add(hash);
+    return true;
+  }
 
   private static async withBrowserLaunchGate<T>(fn: () => Promise<T>): Promise<T> {
     const maxConcurrent = Math.min(8, Math.max(3, Math.ceil(os.cpus().length / 4)));
@@ -2584,7 +2606,7 @@ export class BrowserAssistService {
         const cookies = await context.cookies('https://www.roblox.com').catch(() => []);
         const authCookie = cookies.find((c) => c.name === '.ROBLOSECURITY' && c.value.length > 20);
 
-        if (authCookie) {
+        if (authCookie && this.claimFreshCapturedCookie(authCookie.value)) {
           roblosecurityCookie = authCookie.value;
 
           // Tunggu sebentar sampai redirect ke roblox.com/home selesai sebelum menutup browser
@@ -2639,14 +2661,6 @@ export class BrowserAssistService {
       const finalUsername = detectedUsername || candidate.candidate_username;
       const finalUserId = detectedUserId || this.generateFallbackRobloxUserId();
       const formattedLine = `${finalUsername}:${password}:${roblosecurityCookie}`;
-
-      if (candidate.credential_id) {
-        CredentialVault.updateCredentialWithCookie(
-          candidate.credential_id,
-          password,
-          roblosecurityCookie
-        );
-      }
 
       const confirmed = RegistrationService.confirmRegistration(candidate.id, {
         robloxUserId: finalUserId,
@@ -2818,14 +2832,19 @@ export class BrowserAssistService {
       });
       profileDirToUse = prep.profileDir;
       if (prep.usedMasterProfile && prep.fastResetApplied) {
-        // Master Profile sudah steril dari Roblox/Arkose/PX; cukup pastikan bebas cache 301 & tanam cookie workerId
+        // Master Profile seharusnya steril; tetap verifikasi tidak ada sisa .ROBLOSECURITY sebelum launch
         await purgePoisonedRoblox301CacheAsync(profileDirToUse);
+        let residualCookie = readRoblosecurityFromProfile(profileDirToUse);
+        if (residualCookie) {
+          clearRobloxAuthCookiesInSqlite(profileDirToUse);
+          residualCookie = readRoblosecurityFromProfile(profileDirToUse);
+        }
         setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
-        initBaselineCookie = null;
+        initBaselineCookie = residualCookie;
       } else {
         await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
         setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
-        initBaselineCookie = null;
+        initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
       }
       await new Promise<void>((r) => setImmediate(r));
     } else {
@@ -2953,12 +2972,13 @@ export class BrowserAssistService {
         const readRes = await readRoblosecurityIfChangedAsync(
           profileDirToUse,
           lastCookieSignature,
-          forceCheck
+          forceCheck,
+          sessionStartMs
         );
         lastCookieSignature = readRes.fingerprint;
         const current = readRes.changed ? readRes.cookie : null;
 
-        if (current && current !== baselineCookie) {
+        if (current && current !== baselineCookie && this.claimFreshCapturedCookie(current)) {
           cookie = current;
           // Langsung hapus target autofill worker ini agar tab/worker lain tidak pernah membaca target yang sudah selesai
           this.activeAutofillTargets.delete(workerId);
@@ -2985,8 +3005,12 @@ export class BrowserAssistService {
             unlockedConsecutiveCount++;
             if (unlockedConsecutiveCount >= 2) {
               await new Promise((r) => setTimeout(r, 350));
-              const lastChance = readRoblosecurityFromProfile(profileDirToUse);
-              if (lastChance && lastChance !== baselineCookie) {
+              const lastChance = readRoblosecurityFromProfile(profileDirToUse, sessionStartMs);
+              if (
+                lastChance &&
+                lastChance !== baselineCookie &&
+                this.claimFreshCapturedCookie(lastChance)
+              ) {
                 cookie = lastChance;
                 this.activeAutofillTargets.delete(workerId);
                 break;
@@ -3027,10 +3051,6 @@ export class BrowserAssistService {
       const finalUsername = authInfo.name || mutatedUsername || candidate.candidate_username;
       const finalUserId = authInfo.id || this.generateFallbackRobloxUserId();
       const formattedLine = `${finalUsername}:${password}:${cookie}`;
-
-      if (candidate.credential_id) {
-        CredentialVault.updateCredentialWithCookie(candidate.credential_id, password, cookie);
-      }
 
       const confirmed = RegistrationService.confirmRegistration(candidate.id, {
         robloxUserId: finalUserId,
@@ -3245,7 +3265,7 @@ export class BrowserAssistService {
           (c) => c.name === '.ROBLOSECURITY' && c.value && c.value.length > 20
         );
 
-        if (authCookie) {
+        if (authCookie && this.claimFreshCapturedCookie(authCookie.value)) {
           roblosecurityCookie = authCookie.value;
 
           // Pastikan redirect ke roblox.com/home selesai sebelum menutup browser
@@ -3301,14 +3321,6 @@ export class BrowserAssistService {
       const finalUserId = detectedUserId || this.generateFallbackRobloxUserId();
       const formattedLine = `${finalUsername}:${password}:${roblosecurityCookie}`;
 
-      if (candidate.credential_id) {
-        CredentialVault.updateCredentialWithCookie(
-          candidate.credential_id,
-          password,
-          roblosecurityCookie
-        );
-      }
-
       const confirmed = RegistrationService.confirmRegistration(candidate.id, {
         robloxUserId: finalUserId,
         robloxUsername: finalUsername,
@@ -3353,17 +3365,44 @@ export class BrowserAssistService {
   }
 
   public static appendExportFile(formattedLine: string): void {
-    try {
-      const dir = path.resolve(process.cwd(), 'data');
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const cleanLine = String(formattedLine || '').trim();
+    if (!cleanLine) return;
+
+    const lineHash = CredentialVault.computeCookieHash(cleanLine);
+    if (this.writtenExportLineHashes.has(lineHash)) return;
+
+    const idx1 = cleanLine.indexOf(':');
+    let cookieHash: string | null = null;
+    if (idx1 !== -1) {
+      const rest = cleanLine.slice(idx1 + 1);
+      const idx2 = rest.indexOf(':');
+      if (idx2 !== -1) {
+        const cookiePart = rest.slice(idx2 + 1).trim();
+        if (cookiePart.length > 20) {
+          cookieHash = CredentialVault.computeCookieHash(cookiePart);
+          if (this.writtenExportCookieHashes.has(cookieHash)) return;
+        }
       }
-      const filePath = path.join(dir, 'registered_accounts.txt');
-      void fs.promises
-        .appendFile(filePath, `${formattedLine}\n`, { encoding: 'utf8', mode: 0o600 })
-        .catch(() => {});
-    } catch {
-      // ignore fs errors in test environments
     }
+
+    if (this.writtenExportLineHashes.size >= 50000) {
+      this.writtenExportLineHashes.clear();
+      this.writtenExportCookieHashes.clear();
+    }
+    this.writtenExportLineHashes.add(lineHash);
+    if (cookieHash) {
+      this.writtenExportCookieHashes.add(cookieHash);
+    }
+
+    this.exportFileQueue = this.exportFileQueue
+      .then(async () => {
+        const dir = path.resolve(process.cwd(), 'data');
+        await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+        const filePath = path.join(dir, 'registered_accounts.txt');
+        await fs.promises.appendFile(filePath, `${cleanLine}\n`, { encoding: 'utf8', mode: 0o600 });
+      })
+      .catch(() => {
+        // ignore fs errors in test environments
+      });
   }
 }

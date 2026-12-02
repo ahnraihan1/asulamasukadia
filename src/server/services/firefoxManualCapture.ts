@@ -857,23 +857,55 @@ export async function hasRecentRobloxHomeVisitAsync(
   );
 }
 
+function queryLatestRoblosecurityFromDb(
+  dbCopy: DatabaseSync,
+  minCreationMs?: number
+): string | null {
+  let hasCreationTime = false;
+  if (minCreationMs !== undefined && Number.isFinite(minCreationMs) && minCreationMs > 0) {
+    try {
+      const cols = dbCopy.prepare('PRAGMA table_info(moz_cookies)').all() as Array<{ name: string }>;
+      hasCreationTime = cols.some((c) => c.name === 'creationTime');
+    } catch {
+      hasCreationTime = false;
+    }
+  }
+
+  if (hasCreationTime && minCreationMs !== undefined) {
+    const minCreationMicros = Math.max(0, (minCreationMs - 15_000) * 1000);
+    const row = dbCopy
+      .prepare(
+        `SELECT value FROM moz_cookies
+         WHERE name = '.ROBLOSECURITY'
+           AND host LIKE '%roblox.com'
+           AND (creationTime IS NULL OR creationTime = 0 OR creationTime >= ?)
+         ORDER BY lastAccessed DESC LIMIT 1`
+      )
+      .get(minCreationMicros) as { value?: string } | undefined;
+    return row?.value && row.value.length > 20 ? row.value : null;
+  }
+
+  const row = dbCopy
+    .prepare(
+      `SELECT value FROM moz_cookies
+       WHERE name = '.ROBLOSECURITY' AND host LIKE '%roblox.com'
+       ORDER BY lastAccessed DESC LIMIT 1`
+    )
+    .get() as { value?: string } | undefined;
+  return row?.value && row.value.length > 20 ? row.value : null;
+}
+
 /**
  * Membaca (read-only, lewat salinan sementara) nilai cookie .ROBLOSECURITY dari
  * file cookies.sqlite milik profil Firefox pengguna sendiri.
  */
-export function readRoblosecurityFromProfile(profileDir: string): string | null {
+export function readRoblosecurityFromProfile(
+  profileDir: string,
+  minCreationMs?: number
+): string | null {
   return openSqliteCopyReadonly(
     path.join(profileDir, 'cookies.sqlite'),
-    (dbCopy) => {
-      const row = dbCopy
-        .prepare(
-          `SELECT value FROM moz_cookies
-           WHERE name = '.ROBLOSECURITY' AND host LIKE '%roblox.com'
-           ORDER BY lastAccessed DESC LIMIT 1`
-        )
-        .get() as { value?: string } | undefined;
-      return row?.value && row.value.length > 20 ? row.value : null;
-    },
+    (dbCopy) => queryLatestRoblosecurityFromDb(dbCopy, minCreationMs),
     null
   );
 }
@@ -885,7 +917,8 @@ export function readRoblosecurityFromProfile(profileDir: string): string | null 
 export async function readRoblosecurityIfChangedAsync(
   profileDir: string,
   prevFingerprint: string | null,
-  forceCheck = false
+  forceCheck = false,
+  minCreationMs?: number
 ): Promise<{ changed: boolean; fingerprint: string; cookie: string | null }> {
   const cookiesPath = path.join(profileDir, 'cookies.sqlite');
   const fingerprint = await getSqliteFileSignatureAsync(cookiesPath);
@@ -900,16 +933,7 @@ export async function readRoblosecurityIfChangedAsync(
 
   const cookie = await openSqliteCopyReadonlyAsync(
     cookiesPath,
-    (dbCopy) => {
-      const row = dbCopy
-        .prepare(
-          `SELECT value FROM moz_cookies
-           WHERE name = '.ROBLOSECURITY' AND host LIKE '%roblox.com'
-           ORDER BY lastAccessed DESC LIMIT 1`
-        )
-        .get() as { value?: string } | undefined;
-      return row?.value && row.value.length > 20 ? row.value : null;
-    },
+    (dbCopy) => queryLatestRoblosecurityFromDb(dbCopy, minCreationMs),
     null
   );
 

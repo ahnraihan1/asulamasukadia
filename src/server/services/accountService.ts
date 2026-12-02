@@ -475,9 +475,10 @@ export class AccountService {
       rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
     }
 
-    const lines = rows.map((r) =>
+    const rawLines = rows.map((r) =>
       CredentialVault.formatAccountCredentialLine(r.roblox_username, r.credential_id)
     );
+    const lines = CredentialVault.deduplicateFormattedLines(rawLines);
     return {
       count: lines.length,
       lines,
@@ -733,9 +734,10 @@ export class AccountService {
         return;
       }
 
-      lines = rows.map((r) =>
+      const rawLines = rows.map((r) =>
         CredentialVault.formatAccountCredentialLine(r.roblox_username, r.credential_id)
       );
+      lines = CredentialVault.deduplicateFormattedLines(rawLines);
       takenIds = rows.map((r) => r.id);
 
       for (const chunk of this.chunkIds(takenIds)) {

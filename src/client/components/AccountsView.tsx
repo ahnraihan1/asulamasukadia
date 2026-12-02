@@ -90,6 +90,7 @@ interface AccountsViewProps {
   onBulkDeleteSelected: () => void;
   onDeleteAllAccounts: () => void;
   onTakeAndDeleteAccounts: (quantity: number, order: 'oldest' | 'newest') => void;
+  takingAccounts?: boolean;
 }
 
 /**
@@ -128,6 +129,7 @@ export function AccountsView({
   onBulkDeleteSelected,
   onDeleteAllAccounts,
   onTakeAndDeleteAccounts,
+  takingAccounts = false,
 }: AccountsViewProps) {
   const shiftPressedRef = useRef(false);
   const [bulkCategory, setBulkCategory] = useState('STANDARD');
@@ -297,22 +299,23 @@ export function AccountsView({
             {!confirmingTake ? (
               <button
                 type="button"
-                disabled={accountsMeta.total === 0}
+                disabled={accountsMeta.total === 0 || takingAccounts}
                 onClick={() => setConfirmingTake(true)}
                 className="aax-btn-gold inline-flex items-center gap-1.5 px-3.5 py-1.5 font-mono text-xs font-black disabled:opacity-40 cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>AMBIL &amp; HAPUS ({effectiveTakeCount} AKUN)</span>
+                <span>{takingAccounts ? 'MENGAMBIL...' : `AMBIL & HAPUS (${effectiveTakeCount} AKUN)`}</span>
               </button>
             ) : (
               <div className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[var(--border-ink)] bg-rose-950/60 p-1">
                 <button
                   type="button"
+                  disabled={takingAccounts}
                   onClick={() => {
                     setConfirmingTake(false);
                     onTakeAndDeleteAccounts(takeQuantity, takeOrder);
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#ffc533] px-3 py-1 font-mono text-xs font-black text-[#0a1f3d] hover:bg-[#ffd04f] cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#ffc533] px-3 py-1 font-mono text-xs font-black text-[#0a1f3d] hover:bg-[#ffd04f] cursor-pointer disabled:opacity-50"
                 >
                   YAKIN AMBIL &amp; HAPUS {effectiveTakeCount} AKUN?
                 </button>

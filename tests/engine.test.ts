@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import crypto from 'node:crypto';
 import request from 'supertest';
-import { db } from '../src/server/db/index.js';
+import { db, DatabaseManager } from '../src/server/db/index.js';
 import { CredentialVault } from '../src/server/vault/credentialVault.js';
 import { redactSecrets } from '../src/server/config/env.js';
 import { GeneratorService } from '../src/server/services/generatorService.js';
@@ -12,6 +12,7 @@ import { BrowserAssistService } from '../src/server/services/browserAssistServic
 import { DiscordStockService } from '../src/server/services/discordStockService.js';
 import { AccountHistoryService } from '../src/server/services/accountHistoryService.js';
 import {
+  BulkToolsService,
   extractBulkDeleteUsername,
   parseBulkAccountLine,
 } from '../src/server/services/bulkToolsService.js';
@@ -3538,5 +3539,188 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         (globalThis as any).HTMLSelectElement = origHtmlSelect;
       }
     }, 20000);
+
+    it('prevents duplicate .ROBLOSECURITY cookie capture, enforces uniqueness across Vault/DiscordStock/BulkImport, deduplicates exports, and cleans legacy stock duplicates', async () => {
+      // 1) Stale .ROBLOSECURITY cookie from previous session (old creationTime) is rejected when minCreationMs is passed
+      const tmpProf = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-cookie-dedup-'));
+      const tmpBotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-bot-dedup-'));
+      const tmpLegacyDbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-legacy-dup-'));
+      try {
+        const cookiesPath = path.join(tmpProf, 'cookies.sqlite');
+        const cdb = new DatabaseSync(cookiesPath);
+        cdb.exec(
+          `CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, name TEXT, value TEXT, host TEXT, lastAccessed INTEGER, creationTime INTEGER);`
+        );
+        const oldSessionMs = Date.now() - 120_000;
+        const staleCookie = '_|WARNING:-DO-NOT-SHARE-THIS.--stale-cookie-from-prev-run-99999999';
+        cdb
+          .prepare(
+            `INSERT INTO moz_cookies (name, value, host, lastAccessed, creationTime) VALUES (?, ?, ?, ?, ?)`
+          )
+          .run('.ROBLOSECURITY', staleCookie, '.roblox.com', oldSessionMs * 1000, oldSessionMs * 1000);
+        cdb.close();
+
+        const sessionStartMs = Date.now();
+        // Without minCreationMs, baseline sees stale cookie
+        const baselineRead = await readRoblosecurityIfChangedAsync(tmpProf, null, true);
+        expect(baselineRead.cookie).toBe(staleCookie);
+        // With minCreationMs, stale cookie is ignored cleanly
+        const filteredRead = await readRoblosecurityIfChangedAsync(
+          tmpProf,
+          null,
+          true,
+          sessionStartMs
+        );
+        expect(filteredRead.cookie).toBeNull();
+
+        // Fresh cookie created in current session is accepted
+        const freshCookie = '_|WARNING:-DO-NOT-SHARE-THIS.--fresh-cookie-current-run-11111111';
+        const cdb2 = new DatabaseSync(cookiesPath);
+        cdb2
+          .prepare(
+            `INSERT INTO moz_cookies (name, value, host, lastAccessed, creationTime) VALUES (?, ?, ?, ?, ?)`
+          )
+          .run('.ROBLOSECURITY', freshCookie, '.roblox.com', Date.now() * 1000, Date.now() * 1000);
+        cdb2.close();
+
+        const freshRead = await readRoblosecurityIfChangedAsync(
+          tmpProf,
+          null,
+          true,
+          sessionStartMs
+        );
+        expect(freshRead.cookie).toBe(freshCookie);
+
+        // 2) RegistrationService blocks duplicate .ROBLOSECURITY cookie across two candidates
+        const gen = GeneratorService.generateBatch({
+          quantity: 2,
+          prefix: 'DedupUser',
+          length: 14,
+          passwordLength: 14,
+        });
+        const [cand1, cand2] = gen.candidates;
+
+        const conf1 = RegistrationService.confirmRegistration(cand1.id, {
+          robloxUserId: '8800112201',
+          robloxUsername: cand1.candidateUsername,
+          cookie: freshCookie,
+          category: 'STANDARD',
+        });
+        expect(conf1.account.robloxUsername).toBe(cand1.candidateUsername);
+
+        expect(() =>
+          RegistrationService.confirmRegistration(cand2.id, {
+            robloxUserId: '8800112202',
+            robloxUsername: cand2.candidateUsername,
+            cookie: freshCookie,
+          })
+        ).toThrow(/duplikat diblokir/i);
+
+        // 3) DiscordStockService blocks duplicate cookie/username deposit & deduplicates export/take
+        const cand3Gen = GeneratorService.generateBatch({
+          quantity: 1,
+          prefix: 'DedupThree',
+          length: 14,
+          passwordLength: 14,
+        }).candidates[0];
+        const secondCookie = '_|WARNING:-DO-NOT-SHARE-THIS.--fresh-cookie-second-22222222';
+        RegistrationService.confirmRegistration(cand3Gen.id, {
+          robloxUserId: '8800112203',
+          robloxUsername: cand3Gen.candidateUsername,
+          cookie: secondCookie,
+          category: 'STANDARD',
+        });
+
+        const botDbPath = path.join(tmpBotDir, 'store.sqlite');
+        const botDb = new DatabaseSync(botDbPath);
+        botDb.exec(`
+          CREATE TABLE stock_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_code TEXT NOT NULL,
+            payload TEXT NOT NULL UNIQUE,
+            status TEXT NOT NULL DEFAULT 'AVAILABLE',
+            reserved_by_order_id TEXT,
+            sold_to_user_id TEXT,
+            sold_at TEXT,
+            created_at TEXT NOT NULL
+          );
+        `);
+        botDb.close();
+
+        const dep1 = await DiscordStockService.depositAccountsToDiscordStock({
+          customBotDbPath: botDbPath,
+        });
+        expect(dep1.movedCount).toBe(2);
+
+        // 4) BulkToolsService rejects importing account whose username OR cookie already lives in discord_account_stock
+        const crossImp = await BulkToolsService.bulkImportAccounts({
+          target: 'ACCOUNTS_VAULT',
+          lines: [
+            `${cand1.candidateUsername}:SomePass1!:${freshCookie}`,
+            `BrandNewName99:SomePass2!:${secondCookie}`,
+            'TotallyUniqueAcc1:UniquePass!1:_|WARNING:-DO-NOT-SHARE-THIS.--unique-cookie-33333333',
+          ],
+          customBotDbPath: botDbPath,
+        });
+        expect(crossImp.importedCount).toBe(1);
+        expect(crossImp.duplicateCount).toBe(2);
+
+        // 5) CredentialVault.deduplicateFormattedLines strips duplicate usernames & duplicate cookies
+        const dedupedLines = CredentialVault.deduplicateFormattedLines([
+          `userA:passA:${freshCookie}`,
+          `USERA:passA2:${secondCookie}`,
+          `userB:passB:${freshCookie}`,
+          `userC:passC:${secondCookie}`,
+        ]);
+        expect(dedupedLines).toEqual([
+          `userA:passA:${freshCookie}`,
+          `userC:passC:${secondCookie}`,
+        ]);
+
+        // 6) DatabaseManager startup automatically cleans legacy duplicate rows in discord_account_stock & enforces partial UNIQUE index
+        const legacyDbFile = path.join(tmpLegacyDbDir, 'legacy.db');
+        const rawLegacy = new DatabaseSync(legacyDbFile);
+        rawLegacy.exec(`
+          CREATE TABLE discord_account_stock (
+            id TEXT PRIMARY KEY,
+            source_account_id TEXT,
+            roblox_username TEXT NOT NULL,
+            roblox_user_id TEXT,
+            credential_id TEXT,
+            source_mode TEXT NOT NULL DEFAULT 'AUTO_20M',
+            discord_bot_synced INTEGER NOT NULL DEFAULT 0,
+            discord_bot_synced_at TEXT,
+            deposited_by_id TEXT,
+            deposited_at TEXT NOT NULL,
+            deleted_at TEXT
+          );
+          INSERT INTO discord_account_stock VALUES ('d1', NULL, 'SameStockUser', '1', NULL, 'MANUAL', 0, NULL, NULL, '2026-12-01T00:00:00Z', NULL);
+          INSERT INTO discord_account_stock VALUES ('d2', NULL, 'samestockuser', '1', NULL, 'MANUAL', 1, '2026-12-01T01:00:00Z', NULL, '2026-12-01T01:00:00Z', NULL);
+        `);
+        rawLegacy.close();
+
+        const migratedMgr = new DatabaseManager(legacyDbFile);
+        try {
+          const activeRows = migratedMgr.raw
+            .prepare('SELECT id FROM discord_account_stock WHERE deleted_at IS NULL')
+            .all() as Array<{ id: string }>;
+          expect(activeRows).toEqual([{ id: 'd2' }]);
+
+          expect(() =>
+            migratedMgr.raw
+              .prepare(
+                `INSERT INTO discord_account_stock VALUES ('d3', NULL, 'SAMESTOCKUSER', '1', NULL, 'MANUAL', 0, NULL, NULL, '2026-12-02T00:00:00Z', NULL)`
+              )
+              .run()
+          ).toThrow();
+        } finally {
+          migratedMgr.raw.close();
+        }
+      } finally {
+        fs.rmSync(tmpProf, { recursive: true, force: true });
+        fs.rmSync(tmpBotDir, { recursive: true, force: true });
+        fs.rmSync(tmpLegacyDbDir, { recursive: true, force: true });
+      }
+    });
   });
 });

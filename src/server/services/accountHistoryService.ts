@@ -479,7 +479,8 @@ export class AccountHistoryService {
       formatted_credential_enc: string | null;
     }>;
 
-    const lines = rows.map((r) => this.formatRecordCredential(r));
+    const rawLines = rows.map((r) => this.formatRecordCredential(r));
+    const lines = CredentialVault.deduplicateFormattedLines(rawLines);
     return {
       count: lines.length,
       lines,

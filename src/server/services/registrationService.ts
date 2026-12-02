@@ -145,35 +145,43 @@ export class RegistrationService {
       throw new Error('Roblox User ID must be a valid numeric identifier');
     }
 
-    // Check uniqueness in accounts
-    const existingAccount = db.raw
-      .prepare(
-        `SELECT id FROM accounts
-         WHERE LOWER(roblox_username) = LOWER(?) OR roblox_user_id = ?`
-      )
-      .get(finalUsername, robloxUserId) as { id: string } | undefined;
-
-    if (existingAccount) {
-      throw new Error('An account with this Roblox username or Roblox User ID already exists');
-    }
-
     const accountId = crypto.randomUUID();
     const eventId = crypto.randomUUID();
     const now = new Date().toISOString();
     const category = (params.category?.trim() || 'STANDARD').toUpperCase();
     const verificationStatus = params.verificationStatus ?? 'VERIFIED';
     const tagsJson = JSON.stringify(params.tags ?? ['supervised-registration']);
-
-    if (params.cookie && params.cookie.trim().length > 0 && candidate.credential_id) {
-      const currentSecret = CredentialVault.retrieveSecretPayload(candidate.credential_id);
-      CredentialVault.updateCredentialWithCookie(
-        candidate.credential_id,
-        currentSecret.password,
-        params.cookie.trim()
-      );
-    }
+    const cleanCookie = params.cookie && params.cookie.trim().length > 0 ? params.cookie.trim() : null;
 
     db.transaction(() => {
+      // Check uniqueness in accounts inside atomic transaction
+      const existingAccount = db.raw
+        .prepare(
+          `SELECT id FROM accounts
+           WHERE LOWER(roblox_username) = LOWER(?) OR roblox_user_id = ?`
+        )
+        .get(finalUsername, robloxUserId) as { id: string } | undefined;
+
+      if (existingAccount) {
+        throw new Error('An account with this Roblox username or Roblox User ID already exists');
+      }
+
+      if (cleanCookie) {
+        const dupCookie = CredentialVault.findActiveByCookieHash(cleanCookie);
+        if (dupCookie) {
+          throw new Error(
+            `Cookie .ROBLOSECURITY sudah terdaftar pada akun ${dupCookie.robloxUsername} (${dupCookie.source}) — duplikat diblokir`
+          );
+        }
+        if (candidate.credential_id) {
+          const currentSecret = CredentialVault.retrieveSecretPayload(candidate.credential_id);
+          CredentialVault.updateCredentialWithCookie(
+            candidate.credential_id,
+            currentSecret.password,
+            cleanCookie
+          );
+        }
+      }
       db.raw
         .prepare(
           `INSERT INTO accounts (

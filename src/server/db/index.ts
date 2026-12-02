@@ -25,6 +25,7 @@ export interface CredentialMetadataRecord {
   ciphertext_hex: string;
   secret_type: 'PASSWORD' | 'AUTHORIZED_TOKEN' | 'PASSWORD_AND_COOKIE';
   fingerprint_sha256: string;
+  cookie_sha256?: string | null;
   rotated_at: string | null;
   created_at: string;
   updated_at: string;
@@ -203,6 +204,7 @@ class DatabaseManager {
         ciphertext_hex TEXT NOT NULL,
         secret_type TEXT NOT NULL DEFAULT 'PASSWORD',
         fingerprint_sha256 TEXT NOT NULL,
+        cookie_sha256 TEXT,
         rotated_at TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
@@ -370,6 +372,47 @@ class DatabaseManager {
       CREATE INDEX IF NOT EXISTS idx_logs_action_entity ON activity_logs(action, entity_type);
       CREATE INDEX IF NOT EXISTS idx_logs_created ON activity_logs(created_at);
     `);
+
+    const credCols = this.db
+      .prepare('PRAGMA table_info(credential_metadata)')
+      .all() as Array<{ name: string }>;
+    if (!credCols.some((c) => c.name === 'cookie_sha256')) {
+      this.db.exec('ALTER TABLE credential_metadata ADD COLUMN cookie_sha256 TEXT');
+    }
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_cred_cookie_sha256 ON credential_metadata(cookie_sha256)'
+    );
+
+    // Bersihkan duplikat aktif di discord_account_stock sebelum memasang partial unique index
+    const activeStock = this.db
+      .prepare(
+        `SELECT id, LOWER(roblox_username) AS uname_lower
+         FROM discord_account_stock
+         WHERE deleted_at IS NULL
+         ORDER BY discord_bot_synced DESC, deposited_at ASC, rowid ASC`
+      )
+      .all() as Array<{ id: string; uname_lower: string }>;
+    const seenStockNames = new Set<string>();
+    const dupStockIds: string[] = [];
+    for (const row of activeStock) {
+      if (seenStockNames.has(row.uname_lower)) {
+        dupStockIds.push(row.id);
+      } else {
+        seenStockNames.add(row.uname_lower);
+      }
+    }
+    if (dupStockIds.length > 0) {
+      const dedupAt = new Date().toISOString();
+      const markDup = this.db.prepare(
+        'UPDATE discord_account_stock SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL'
+      );
+      for (const id of dupStockIds) {
+        markDup.run(dedupAt, id);
+      }
+    }
+    this.db.exec(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_discord_stock_active_username ON discord_account_stock(LOWER(roblox_username)) WHERE deleted_at IS NULL'
+    );
   }
 
   public get raw(): DatabaseSync {

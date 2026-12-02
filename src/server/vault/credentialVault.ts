@@ -79,26 +79,106 @@ export class CredentialVault {
     return decrypted.toString('utf8');
   }
 
+  public static computeCookieHash(cookie: string): string {
+    return crypto.createHash('sha256').update(cookie.trim(), 'utf8').digest('hex');
+  }
+
+  public static findActiveByCookieHash(cookie: string): {
+    source: 'ACCOUNTS_VAULT' | 'DISCORD_STOCK';
+    robloxUsername: string;
+  } | null {
+    const clean = cookie.trim();
+    if (!clean) return null;
+    const hash = this.computeCookieHash(clean);
+
+    const accRow = db.raw
+      .prepare(
+        `SELECT a.roblox_username
+         FROM accounts a
+         JOIN credential_metadata c ON a.credential_id = c.id
+         WHERE a.deleted_at IS NULL
+           AND c.deleted_at IS NULL
+           AND c.cookie_sha256 = ?
+         LIMIT 1`
+      )
+      .get(hash) as { roblox_username: string } | undefined;
+    if (accRow) {
+      return { source: 'ACCOUNTS_VAULT', robloxUsername: accRow.roblox_username };
+    }
+
+    const stockRow = db.raw
+      .prepare(
+        `SELECT d.roblox_username
+         FROM discord_account_stock d
+         JOIN credential_metadata c ON d.credential_id = c.id
+         WHERE d.deleted_at IS NULL
+           AND c.deleted_at IS NULL
+           AND c.cookie_sha256 = ?
+         LIMIT 1`
+      )
+      .get(hash) as { roblox_username: string } | undefined;
+    if (stockRow) {
+      return { source: 'DISCORD_STOCK', robloxUsername: stockRow.roblox_username };
+    }
+
+    return null;
+  }
+
+  public static deduplicateFormattedLines(lines: string[]): string[] {
+    const seenUsers = new Set<string>();
+    const seenCookieHashes = new Set<string>();
+    const unique: string[] = [];
+
+    for (const raw of lines) {
+      const line = String(raw || '').trim();
+      if (!line) continue;
+      const idx1 = line.indexOf(':');
+      const username = (idx1 === -1 ? line : line.slice(0, idx1)).trim().toLowerCase();
+      if (username) {
+        if (seenUsers.has(username)) continue;
+      }
+      let cookieHash: string | null = null;
+      if (idx1 !== -1) {
+        const rest = line.slice(idx1 + 1);
+        const idx2 = rest.indexOf(':');
+        if (idx2 !== -1) {
+          const cookie = rest.slice(idx2 + 1).trim();
+          if (cookie.length > 20) {
+            cookieHash = this.computeCookieHash(cookie);
+            if (seenCookieHashes.has(cookieHash)) continue;
+          }
+        }
+      }
+      if (username) seenUsers.add(username);
+      if (cookieHash) seenCookieHashes.add(cookieHash);
+      unique.push(line);
+    }
+
+    return unique;
+  }
+
   public static storeCredential(
     plaintext: string,
     secretType: 'PASSWORD' | 'AUTHORIZED_TOKEN' | 'PASSWORD_AND_COOKIE' = 'PASSWORD',
     cookie?: string | null
   ): PublicCredentialMetadata {
+    const cleanCookie = cookie && cookie.trim().length > 0 ? cookie.trim() : null;
     const serialized =
-      cookie !== undefined && cookie !== null
-        ? JSON.stringify({ password: plaintext, cookie })
+      cleanCookie !== null
+        ? JSON.stringify({ password: plaintext, cookie: cleanCookie })
         : plaintext;
 
-    const effectiveType = cookie ? 'PASSWORD_AND_COOKIE' : secretType;
+    const effectiveType = cleanCookie ? 'PASSWORD_AND_COOKIE' : secretType;
     const envelope = this.encryptSecret(serialized);
+    const cookieSha256 = cleanCookie ? this.computeCookieHash(cleanCookie) : null;
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
 
     const stmt = db.raw.prepare(`
       INSERT INTO credential_metadata (
         id, key_version, algorithm, iv_hex, auth_tag_hex, ciphertext_hex,
-        secret_type, fingerprint_sha256, rotated_at, created_at, updated_at, deleted_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)
+        secret_type, fingerprint_sha256, cookie_sha256, rotated_at, created_at, updated_at, deleted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)
     `);
 
     stmt.run(
@@ -110,6 +190,7 @@ export class CredentialVault {
       envelope.ciphertextHex,
       effectiveType,
       envelope.fingerprintSha256,
+      cookieSha256,
       now,
       now
     );
@@ -131,15 +212,17 @@ export class CredentialVault {
     password: string,
     cookie: string
   ): PublicCredentialMetadata {
-    const serialized = JSON.stringify({ password, cookie });
+    const cleanCookie = cookie.trim();
+    const serialized = JSON.stringify({ password, cookie: cleanCookie });
     const envelope = this.encryptSecret(serialized);
+    const cookieSha256 = cleanCookie.length > 0 ? this.computeCookieHash(cleanCookie) : null;
     const now = new Date().toISOString();
 
     db.raw
       .prepare(
         `UPDATE credential_metadata
          SET iv_hex = ?, auth_tag_hex = ?, ciphertext_hex = ?,
-             secret_type = 'PASSWORD_AND_COOKIE', fingerprint_sha256 = ?,
+             secret_type = 'PASSWORD_AND_COOKIE', fingerprint_sha256 = ?, cookie_sha256 = ?,
              rotated_at = ?, updated_at = ?
          WHERE id = ?`
       )
@@ -148,6 +231,7 @@ export class CredentialVault {
         envelope.authTagHex,
         envelope.ciphertextHex,
         envelope.fingerprintSha256,
+        cookieSha256,
         now,
         now,
         credentialId

@@ -165,6 +165,7 @@ export function App() {
   const [showVaultPassword, setShowVaultPassword] = useState(false);
   const [assistedSession, setAssistedSession] = useState<AssistedSessionStatus | null>(null);
   const [exportModalText, setExportModalText] = useState<string | null>(null);
+  const [takingAccounts, setTakingAccounts] = useState(false);
 
   // Accounts state
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
@@ -1983,6 +1984,8 @@ export function App() {
     quantity: number,
     order: 'oldest' | 'newest'
   ) => {
+    if (takingAccounts) return;
+    setTakingAccounts(true);
     try {
       const res = await api.request<{
         takenCount: number;
@@ -2025,6 +2028,8 @@ export function App() {
       );
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Gagal mengambil & menghapus akun');
+    } finally {
+      setTakingAccounts(false);
     }
   };
 
@@ -2234,6 +2239,7 @@ export function App() {
           onBulkDeleteSelected={() => void handleBulkDeleteSelected()}
           onDeleteAllAccounts={() => void handleDeleteAllAccounts()}
           onTakeAndDeleteAccounts={(qty, ord) => void handleTakeAndDeleteAccounts(qty, ord)}
+          takingAccounts={takingAccounts}
         />
       )}
 
