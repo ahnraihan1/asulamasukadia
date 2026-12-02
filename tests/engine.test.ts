@@ -2510,5 +2510,107 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       }
       expect(allocatedUsernames.size).toBe(30);
     });
+
+    it('takes and deletes Discord stock in FIFO/LIFO order, formats credentials, and removes AVAILABLE local bot stock without touching SOLD items', async () => {
+      const tmpBotDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-bot-take-'));
+      const tmpBotDbPath = path.join(tmpBotDir, 'store.sqlite');
+      try {
+        const botDb = new DatabaseSync(tmpBotDbPath);
+        botDb.exec(`
+          CREATE TABLE stock_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_code TEXT NOT NULL,
+            payload TEXT NOT NULL UNIQUE,
+            status TEXT NOT NULL DEFAULT 'AVAILABLE',
+            created_at TEXT NOT NULL
+          );
+        `);
+        botDb.close();
+
+        // Create 4 accounts in Vault and deposit to Discord Stock
+        const names = ['dcTakeAlpha1', 'dcTakeBeta2', 'dcTakeGamma3', 'dcTakeDelta4'];
+        for (const uname of names) {
+          AccountService.createAccount({
+            robloxUsername: uname,
+            password: `Pass_${uname}!9`,
+            registrationStatus: 'REGISTERED',
+            verificationStatus: 'VERIFIED',
+          });
+        }
+
+        const dep = await DiscordStockService.depositAccountsToDiscordStock({
+          mode: 'MANUAL',
+          customBotDbPath: tmpBotDbPath,
+        });
+        expect(dep.movedCount).toBe(4);
+        expect(dep.botAddedCount).toBe(4);
+
+        const listed = DiscordStockService.listDiscordStock({ page: 1, limit: 10 });
+        expect(listed.total).toBe(4);
+
+        // Single-row formatted credential lookup
+        const firstRow = listed.items[0];
+        const formattedSingle = DiscordStockService.getFormattedCredentialById(firstRow.id);
+        expect(formattedSingle).not.toBeNull();
+        expect(formattedSingle!.formatted).toContain(`${firstRow.robloxUsername}:Pass_${firstRow.robloxUsername}!9`);
+
+        // Mark dcTakeAlpha1 as SOLD in local bot DB so take MUST NOT delete SOLD history
+        const botDbMark = new DatabaseSync(tmpBotDbPath);
+        botDbMark
+          .prepare("UPDATE stock_items SET status = 'SOLD' WHERE payload LIKE 'dcTakeAlpha1:%'")
+          .run();
+        botDbMark.close();
+
+        // Take 2 oldest (FIFO): dcTakeAlpha1 (SOLD in bot) & dcTakeBeta2 (AVAILABLE in bot)
+        const takeOldest = DiscordStockService.takeAndDeleteDiscordStock({
+          quantity: 2,
+          order: 'oldest',
+          customBotDbPath: tmpBotDbPath,
+        });
+        expect(takeOldest.takenCount).toBe(2);
+        expect(takeOldest.remainingCount).toBe(2);
+        expect(takeOldest.botRemovedCount).toBe(1);
+        expect(takeOldest.lines[0]).toMatch(/^dcTakeAlpha1:Pass_dcTakeAlpha1!9/);
+        expect(takeOldest.lines[1]).toMatch(/^dcTakeBeta2:Pass_dcTakeBeta2!9/);
+
+        // Verify SOLD row still exists in local bot DB, while AVAILABLE dcTakeBeta2 was removed
+        const botDbVerify = new DatabaseSync(tmpBotDbPath);
+        const botRows = botDbVerify
+          .prepare('SELECT payload, status FROM stock_items ORDER BY id ASC')
+          .all() as Array<{ payload: string; status: string }>;
+        botDbVerify.close();
+        expect(botRows.some((r) => r.payload.startsWith('dcTakeAlpha1:') && r.status === 'SOLD')).toBe(true);
+        expect(botRows.some((r) => r.payload.startsWith('dcTakeBeta2:'))).toBe(false);
+        expect(botRows.filter((r) => r.status === 'AVAILABLE').length).toBe(2);
+
+        // Take 1 newest (LIFO) via REST API /api/v1/discord-stock/take => dcTakeDelta4
+        const app = createApp();
+        const agent = request.agent(app);
+        const loginRes = await agent
+          .post('/api/v1/auth/login')
+          .send({ username: 'admin', password: 'Admin@RobloxEngine2026!' });
+        expect(loginRes.status).toBe(200);
+        const csrfToken = loginRes.body.data.csrfToken;
+
+        const apiTake = await agent
+          .post('/api/v1/discord-stock/take')
+          .set('x-csrf-token', csrfToken)
+          .send({ quantity: 1, order: 'newest' });
+        expect(apiTake.status).toBe(200);
+        expect(apiTake.body.data.takenCount).toBe(1);
+        expect(apiTake.body.data.remainingCount).toBe(1);
+        expect(apiTake.body.data.lines[0]).toMatch(/^dcTakeDelta4:Pass_dcTakeDelta4!9/);
+
+        // Remaining 1 item (dcTakeGamma3) can still be fetched via formatted-credential endpoint
+        const remList = DiscordStockService.listDiscordStock({ page: 1, limit: 10 });
+        expect(remList.total).toBe(1);
+        expect(remList.items[0].robloxUsername).toBe('dcTakeGamma3');
+        const credRes = await agent.get(`/api/v1/discord-stock/${remList.items[0].id}/formatted-credential`);
+        expect(credRes.status).toBe(200);
+        expect(credRes.body.data.formatted).toMatch(/^dcTakeGamma3:Pass_dcTakeGamma3!9/);
+      } finally {
+        fs.rmSync(tmpBotDir, { recursive: true, force: true });
+      }
+    });
   });
 });

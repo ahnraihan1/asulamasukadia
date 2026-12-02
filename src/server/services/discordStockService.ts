@@ -752,7 +752,36 @@ export class DiscordStockService {
     };
   }
 
-  public static exportDiscordStockFormatted(params?: { search?: string }): {
+  public static getFormattedCredentialById(id: string): {
+    id: string;
+    robloxUsername: string;
+    formatted: string;
+  } | null {
+    const row = db.raw
+      .prepare(
+        `SELECT id, roblox_username, credential_id
+         FROM discord_account_stock
+         WHERE id = ? AND deleted_at IS NULL`
+      )
+      .get(id) as
+      | { id: string; roblox_username: string; credential_id: string | null }
+      | undefined;
+
+    if (!row) return null;
+    return {
+      id: row.id,
+      robloxUsername: row.roblox_username,
+      formatted: CredentialVault.formatAccountCredentialLine(
+        row.roblox_username,
+        row.credential_id
+      ),
+    };
+  }
+
+  public static exportDiscordStockFormatted(params?: {
+    search?: string;
+    syncFilter?: 'ALL' | 'SYNCED' | 'PENDING';
+  }): {
     count: number;
     lines: string[];
     text: string;
@@ -761,8 +790,14 @@ export class DiscordStockService {
     const values: string[] = [];
 
     if (params?.search && params.search.trim()) {
-      conditions.push('LOWER(roblox_username) LIKE ?');
-      values.push(`%${params.search.trim().toLowerCase()}%`);
+      conditions.push("(LOWER(roblox_username) LIKE ? OR LOWER(COALESCE(roblox_user_id, '')) LIKE ?)");
+      const pat = `%${params.search.trim().toLowerCase()}%`;
+      values.push(pat, pat);
+    }
+    if (params?.syncFilter === 'SYNCED') {
+      conditions.push('discord_bot_synced = 1');
+    } else if (params?.syncFilter === 'PENDING') {
+      conditions.push('discord_bot_synced = 0');
     }
 
     const rows = db.raw
@@ -781,6 +816,178 @@ export class DiscordStockService {
       count: lines.length,
       lines,
       text: lines.join('\n'),
+    };
+  }
+
+  /**
+   * Atomically takes up to `quantity` accounts from `discord_account_stock` matching optional filters,
+   * formats their `username:password:cookie` credentials, soft-deletes them from the table
+   * (and removes matching AVAILABLE items from local Discord bot SQLite if present) so they
+   * cannot be dispensed twice.
+   */
+  public static takeAndDeleteDiscordStock(params: {
+    quantity: number;
+    order?: 'oldest' | 'newest';
+    search?: string;
+    syncFilter?: 'ALL' | 'SYNCED' | 'PENDING';
+    performedById?: string | null;
+    customBotDbPath?: string;
+  }): {
+    takenCount: number;
+    remainingCount: number;
+    botRemovedCount: number;
+    takenIds: string[];
+    lines: string[];
+    text: string;
+    status: DiscordStockStatusDTO;
+  } {
+    const quantity = Math.max(1, Math.min(5000, Math.floor(Number(params.quantity) || 1)));
+    const sortDir = params.order === 'newest' ? 'DESC' : 'ASC';
+    const now = new Date().toISOString();
+
+    const conditions: string[] = ['deleted_at IS NULL'];
+    const values: Array<string | number> = [];
+
+    if (params.search && params.search.trim()) {
+      conditions.push("(LOWER(roblox_username) LIKE ? OR LOWER(COALESCE(roblox_user_id, '')) LIKE ?)");
+      const pat = `%${params.search.trim().toLowerCase()}%`;
+      values.push(pat, pat);
+    }
+    if (params.syncFilter === 'SYNCED') {
+      conditions.push('discord_bot_synced = 1');
+    } else if (params.syncFilter === 'PENDING') {
+      conditions.push('discord_bot_synced = 0');
+    }
+
+    const whereClause = `WHERE ${conditions.join(' AND ')}`;
+
+    let takenIds: string[] = [];
+    let lines: string[] = [];
+    let syncedPayloadsToRemove: string[] = [];
+    let remainingCount = 0;
+
+    db.transaction(() => {
+      const rows = db.raw
+        .prepare(
+          `SELECT id, roblox_username, credential_id, discord_bot_synced
+           FROM discord_account_stock
+           ${whereClause}
+           ORDER BY deposited_at ${sortDir}, rowid ${sortDir}
+           LIMIT ?`
+        )
+        .all(...values, quantity) as Array<{
+        id: string;
+        roblox_username: string;
+        credential_id: string | null;
+        discord_bot_synced: number;
+      }>;
+
+      if (rows.length === 0) {
+        const remRow = db.raw
+          .prepare('SELECT COUNT(*) AS total FROM discord_account_stock WHERE deleted_at IS NULL')
+          .get() as { total: number };
+        remainingCount = Number(remRow?.total ?? 0);
+        return;
+      }
+
+      lines = rows.map((r) =>
+        CredentialVault.formatAccountCredentialLine(r.roblox_username, r.credential_id)
+      );
+      syncedPayloadsToRemove = rows
+        .map((r, idx) => (r.discord_bot_synced === 1 ? (lines[idx] || '').trim() : ''))
+        .filter((line) => line.length > 0);
+      takenIds = rows.map((r) => r.id);
+
+      const credIds = Array.from(
+        new Set(rows.map((r) => r.credential_id).filter((cid): cid is string => Boolean(cid)))
+      );
+
+      for (let i = 0; i < takenIds.length; i += 500) {
+        const chunk = takenIds.slice(i, i + 500);
+        const placeholders = chunk.map(() => '?').join(',');
+        db.raw
+          .prepare(
+            `UPDATE discord_account_stock
+             SET deleted_at = ?
+             WHERE deleted_at IS NULL AND id IN (${placeholders})`
+          )
+          .run(now, ...chunk);
+      }
+
+      for (let i = 0; i < credIds.length; i += 500) {
+        const chunk = credIds.slice(i, i + 500);
+        const placeholders = chunk.map(() => '?').join(',');
+        db.raw
+          .prepare(
+            `UPDATE credential_metadata
+             SET deleted_at = ?, updated_at = ?
+             WHERE deleted_at IS NULL
+               AND id IN (${placeholders})
+               AND id NOT IN (SELECT credential_id FROM accounts WHERE deleted_at IS NULL AND credential_id IS NOT NULL)
+               AND id NOT IN (SELECT credential_id FROM discord_account_stock WHERE deleted_at IS NULL AND credential_id IS NOT NULL)`
+          )
+          .run(now, now, ...chunk);
+      }
+
+      const remRow = db.raw
+        .prepare('SELECT COUNT(*) AS total FROM discord_account_stock WHERE deleted_at IS NULL')
+        .get() as { total: number };
+      remainingCount = Number(remRow?.total ?? 0);
+
+      db.logActivity({
+        userId: params.performedById ?? null,
+        action: 'TAKE_AND_DELETE_DISCORD_STOCK',
+        entityType: 'DISCORD_STOCK',
+        details: {
+          requestedQuantity: quantity,
+          takenCount: takenIds.length,
+          remainingCount,
+          order: params.order ?? 'oldest',
+          syncFilter: params.syncFilter ?? 'ALL',
+        },
+      });
+    });
+
+    // Best-effort cleanup of matching AVAILABLE payloads in local Discord Bot SQLite so taken accounts aren't double-sold
+    let botRemovedCount = 0;
+    if (syncedPayloadsToRemove.length > 0) {
+      const botDbPath = this.resolveBotDbPath(params.customBotDbPath);
+      if (fs.existsSync(botDbPath)) {
+        try {
+          const botDb = new DatabaseSync(botDbPath);
+          try {
+            botDb.exec('PRAGMA busy_timeout = 5000;');
+            const deleteAvailable = botDb.prepare(
+              "DELETE FROM stock_items WHERE payload = ? AND status = 'AVAILABLE'"
+            );
+            botDb.exec('BEGIN IMMEDIATE');
+            try {
+              for (const payload of syncedPayloadsToRemove) {
+                const res = deleteAvailable.run(payload);
+                botRemovedCount += Number(res.changes ?? 0);
+              }
+              botDb.exec('COMMIT');
+            } catch (err) {
+              botDb.exec('ROLLBACK');
+              throw err;
+            }
+          } finally {
+            botDb.close();
+          }
+        } catch {
+          // ignore local bot DB sync cleanup errors so manual take still succeeds
+        }
+      }
+    }
+
+    return {
+      takenCount: lines.length,
+      remainingCount,
+      botRemovedCount,
+      takenIds,
+      lines,
+      text: lines.join('\n'),
+      status: this.getStatus(params.customBotDbPath),
     };
   }
 

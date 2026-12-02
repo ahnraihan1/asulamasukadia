@@ -1578,6 +1578,13 @@ const discordStockDeleteSchema = z.object({
   clearAll: z.boolean().optional(),
 });
 
+const discordStockTakeSchema = z.object({
+  quantity: z.coerce.number().int().min(1).max(5000),
+  order: z.enum(['oldest', 'newest']).optional().default('oldest'),
+  search: z.string().max(200).optional(),
+  syncFilter: z.enum(['ALL', 'SYNCED', 'PENDING']).optional().default('ALL'),
+});
+
 apiV1Router.get(
   '/discord-stock/status',
   requireAuth,
@@ -1685,10 +1692,47 @@ apiV1Router.get(
   requireRole('ADMIN', 'OPERATOR'),
   asyncHandler((req, res) => {
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
-    const exported = DiscordStockService.exportDiscordStockFormatted({ search });
+    const syncFilter =
+      req.query.syncFilter === 'SYNCED' || req.query.syncFilter === 'PENDING'
+        ? req.query.syncFilter
+        : 'ALL';
+    const exported = DiscordStockService.exportDiscordStockFormatted({ search, syncFilter });
     res.json({
       success: true,
       data: exported,
+    });
+  })
+);
+
+apiV1Router.get(
+  '/discord-stock/:id/formatted-credential',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler((req, res) => {
+    const item = DiscordStockService.getFormattedCredentialById(String(req.params.id));
+    if (!item) {
+      throw new ApiError(404, 'DISCORD_STOCK_NOT_FOUND', 'Discord stock record not found');
+    }
+    res.json({
+      success: true,
+      data: item,
+    });
+  })
+);
+
+apiV1Router.post(
+  '/discord-stock/take',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler((req, res) => {
+    const parsed = discordStockTakeSchema.parse(req.body ?? {});
+    const result = DiscordStockService.takeAndDeleteDiscordStock({
+      ...parsed,
+      performedById: req.user?.id ?? null,
+    });
+    res.json({
+      success: true,
+      data: result,
     });
   })
 );

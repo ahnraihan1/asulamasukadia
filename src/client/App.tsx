@@ -533,20 +533,90 @@ export function App() {
 
   const handleExportDiscordStock = useCallback(async () => {
     try {
-      const q = discordStockSearch.trim()
-        ? `?search=${encodeURIComponent(discordStockSearch.trim())}`
-        : '';
-      const res = await api.request<{ count: number; text: string }>(`/discord-stock/export${q}`);
+      const q = new URLSearchParams();
+      if (discordStockSearch.trim()) q.set('search', discordStockSearch.trim());
+      if (discordStockSyncFilter !== 'ALL') q.set('syncFilter', discordStockSyncFilter);
+      const qs = q.toString();
+      const res = await api.request<{ count: number; text: string }>(
+        `/discord-stock/export${qs ? `?${qs}` : ''}`
+      );
       if (res.data.count === 0) {
         showToast('error', 'Tidak ada data di Stock Akun Discord untuk diekspor.');
         return;
       }
-      downloadExportFile(`discord-stock-${Date.now()}.txt`, res.data.text);
+      downloadExportFile(res.data.text, 'txt');
+      setExportModalText(res.data.text);
       showToast('success', `Berhasil export ${res.data.count} akun dari Stock Akun Discord!`);
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Gagal export Stock Akun Discord');
     }
-  }, [discordStockSearch, showToast]);
+  }, [discordStockSearch, discordStockSyncFilter, showToast]);
+
+  const handleCopyDiscordStockItem = useCallback(
+    async (id: string) => {
+      try {
+        const res = await api.request<{ formatted: string }>(
+          `/discord-stock/${id}/formatted-credential`
+        );
+        await navigator.clipboard.writeText(res.data.formatted);
+        showToast('success', 'Copied username:password:cookie ke clipboard!');
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal menyalin kredensial');
+      }
+    },
+    [showToast]
+  );
+
+  const handleTakeAndDeleteDiscordStock = useCallback(
+    async (quantity: number, order: 'oldest' | 'newest') => {
+      setDiscordStockBusy(true);
+      try {
+        const res = await api.request<{
+          takenCount: number;
+          remainingCount: number;
+          botRemovedCount: number;
+          takenIds: string[];
+          lines: string[];
+          text: string;
+          status: DiscordStockStatus;
+        }>('/discord-stock/take', {
+          method: 'POST',
+          body: JSON.stringify({
+            quantity,
+            order,
+            search: discordStockSearch.trim() || undefined,
+            syncFilter: discordStockSyncFilter,
+          }),
+        });
+
+        setDiscordStockStatus(res.data.status);
+        if (res.data.takenCount === 0 || !res.data.text) {
+          showToast('error', 'Tidak ada akun stock Discord yang cocok untuk diambil.');
+          return;
+        }
+
+        downloadExportFile(res.data.text, 'txt');
+        setExportModalText(res.data.text);
+        await loadDiscordStockList(1);
+        const botNote =
+          res.data.botRemovedCount > 0
+            ? ` (${res.data.botRemovedCount} stok lokal Bot ikut dikurangi)`
+            : '';
+        showToast(
+          'success',
+          `Berhasil mengambil & menghapus ${res.data.takenCount} akun dari Stock Discord${botNote} — file .TXT terunduh, sisa stok: ${res.data.remainingCount} akun!`
+        );
+      } catch (err) {
+        showToast(
+          'error',
+          err instanceof Error ? err.message : 'Gagal mengambil & menghapus Stock Discord'
+        );
+      } finally {
+        setDiscordStockBusy(false);
+      }
+    },
+    [discordStockSearch, discordStockSyncFilter, loadDiscordStockList, showToast]
+  );
 
   const handleDeleteDiscordStockItem = useCallback(
     async (id: string) => {
@@ -1804,8 +1874,10 @@ export function App() {
           onSyncPendingToBot={() => void handleSyncPendingDiscordBot()}
           onLoadPage={(p) => void loadDiscordStockList(p)}
           onExportAll={() => void handleExportDiscordStock()}
+          onCopyItemFormatted={(id) => void handleCopyDiscordStockItem(id)}
           onDeleteItem={(id) => void handleDeleteDiscordStockItem(id)}
           onClearAll={() => void handleClearAllDiscordStock()}
+          onTakeAndDeleteStock={(qty, ord) => void handleTakeAndDeleteDiscordStock(qty, ord)}
         />
       )}
 

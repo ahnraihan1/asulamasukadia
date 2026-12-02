@@ -13,6 +13,8 @@ import {
   KeyRound,
   Save,
   Wifi,
+  PackageMinus,
+  Copy,
 } from 'lucide-react';
 import { DiscordStockItem, DiscordStockStatus, PaginatedMeta, UserInfo } from '../api.js';
 
@@ -34,8 +36,10 @@ interface DiscordStockViewProps {
   onSyncPendingToBot: () => void;
   onLoadPage: (page: number) => void;
   onExportAll: () => void;
+  onCopyItemFormatted: (id: string) => void;
   onDeleteItem: (id: string) => void;
   onClearAll: () => void;
+  onTakeAndDeleteStock: (quantity: number, order: 'oldest' | 'newest') => void;
 }
 
 function formatRemainingCountdown(nextIso: string | null, nowMs: number): string {
@@ -64,16 +68,31 @@ export function DiscordStockView({
   onSyncPendingToBot,
   onLoadPage,
   onExportAll,
+  onCopyItemFormatted,
   onDeleteItem,
   onClearAll,
+  onTakeAndDeleteStock,
 }: DiscordStockViewProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [confirmClear, setConfirmClear] = useState(false);
+  const [takeQuantity, setTakeQuantity] = useState<number>(100);
+  const [takeOrder, setTakeOrder] = useState<'oldest' | 'newest'>('oldest');
+  const [confirmingTake, setConfirmingTake] = useState(false);
   const [intervalInput, setIntervalInput] = useState(String(status?.intervalMinutes ?? 20));
   const [remoteUrl, setRemoteUrl] = useState(status?.remoteSyncUrl ?? '');
   const [remoteSecret, setRemoteSecret] = useState('');
   const [vpsLabel, setVpsLabel] = useState(status?.vpsLabel ?? 'VPS-2');
   const [remoteOpen, setRemoteOpen] = useState(() => Boolean(status?.remoteSyncUrl));
+
+  const effectiveTakeCount = Math.max(
+    0,
+    Math.min(meta.total, Math.max(1, Math.floor(Number(takeQuantity) || 1)))
+  );
+
+  useEffect(() => {
+    setConfirmClear(false);
+    setConfirmingTake(false);
+  }, [meta.total]);
 
   useEffect(() => {
     if (status) {
@@ -347,7 +366,114 @@ export function DiscordStockView({
       </section>
 
       {/* Filter, Toolbar & Table */}
-      <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/55 p-4 sm:p-5 space-y-4">
+      <section className="rounded-2xl border border-zinc-800/90 bg-zinc-900/55 overflow-hidden">
+        {/* AMBIL & HAPUS STOK AKUN DISCORD (TAKE & AUTO-DELETE DISPENSER BAR) */}
+        {(user.role === 'ADMIN' || user.role === 'OPERATOR') && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-emerald-950/20 px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="inline-flex items-center gap-1.5 rounded-lg border-2 border-[var(--border-ink)] bg-[#ffc533] px-2.5 py-1 font-mono text-[11px] font-black text-[#0a1f3d] shadow-[2px_2px_0_var(--outline)]">
+                <PackageMinus className="h-3.5 w-3.5" />
+                AMBIL &amp; HAPUS STOK
+              </span>
+              <span className="text-[11px] font-bold text-zinc-300">
+                Ambil sejumlah akun (otomatis download <code>.TXT</code> + pop-up copy) lalu hapus dari tabel:
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1">
+                {[10, 50, 100, 250, 500].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      setTakeQuantity(preset);
+                      setConfirmingTake(false);
+                    }}
+                    className={`rounded-lg border px-2 py-1 font-mono text-[11px] font-extrabold transition cursor-pointer ${
+                      takeQuantity === preset
+                        ? 'border-[var(--border-ink)] bg-[#38bdf8] text-[#040a14]'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+                {meta.total > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTakeQuantity(meta.total);
+                      setConfirmingTake(false);
+                    }}
+                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-[11px] font-extrabold text-cyan-300 hover:bg-zinc-800 cursor-pointer"
+                  >
+                    MAX ({meta.total})
+                  </button>
+                )}
+              </div>
+
+              <div className="inline-flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={5000}
+                  aria-label="Jumlah akun stock Discord yang ingin diambil"
+                  value={takeQuantity}
+                  onChange={(e) => {
+                    setTakeQuantity(Math.max(1, Math.min(5000, Number(e.target.value) || 1)));
+                    setConfirmingTake(false);
+                  }}
+                  className="w-20 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 font-mono text-xs font-black tabular-nums text-zinc-100"
+                />
+                <select
+                  aria-label="Urutan pengambilan stock Discord"
+                  value={takeOrder}
+                  onChange={(e) => setTakeOrder(e.target.value as 'oldest' | 'newest')}
+                  className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 font-mono text-[11px] text-zinc-200"
+                >
+                  <option value="oldest">Tertua / Terlama Dulu (FIFO)</option>
+                  <option value="newest">Terbaru Dulu (LIFO)</option>
+                </select>
+              </div>
+
+              {!confirmingTake ? (
+                <button
+                  type="button"
+                  disabled={busy || meta.total === 0}
+                  onClick={() => setConfirmingTake(true)}
+                  className="aax-btn-gold inline-flex items-center gap-1.5 px-3.5 py-1.5 font-mono text-xs font-black disabled:opacity-40 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>AMBIL &amp; HAPUS ({effectiveTakeCount} AKUN)</span>
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-1.5 rounded-xl border-2 border-[var(--border-ink)] bg-rose-950/60 p-1">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setConfirmingTake(false);
+                      onTakeAndDeleteStock(takeQuantity, takeOrder);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#ffc533] px-3 py-1 font-mono text-xs font-black text-[#0a1f3d] hover:bg-[#ffd04f] cursor-pointer disabled:opacity-50"
+                  >
+                    YAKIN AMBIL &amp; HAPUS {effectiveTakeCount} AKUN?
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingTake(false)}
+                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 font-mono text-xs text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
             <div className="relative flex-1 max-w-xs">
@@ -497,16 +623,29 @@ export function DiscordStockView({
                       {new Date(item.depositedAt).toLocaleString('id-ID')}
                     </td>
                     <td className="px-3.5 py-2.5 text-right">
-                      {user.role === 'ADMIN' && (
-                        <button
-                          type="button"
-                          onClick={() => onDeleteItem(item.id)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-950/35 px-2 py-1 font-mono text-[11px] text-rose-200 hover:bg-rose-900/45 cursor-pointer"
-                          title="Hapus dari tabel Stock Akun Discord"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      )}
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {(user.role === 'ADMIN' || user.role === 'OPERATOR') && (
+                          <button
+                            type="button"
+                            onClick={() => onCopyItemFormatted(item.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 font-mono text-[11px] text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                            title="Salin username:password:cookie"
+                          >
+                            <Copy className="h-3 w-3" />
+                            COPY
+                          </button>
+                        )}
+                        {user.role === 'ADMIN' && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteItem(item.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-950/35 px-2 py-1 font-mono text-[11px] text-rose-200 hover:bg-rose-900/45 cursor-pointer"
+                            title="Hapus dari tabel Stock Akun Discord"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -541,6 +680,7 @@ export function DiscordStockView({
             </div>
           </div>
         )}
+        </div>
       </section>
     </div>
   );
