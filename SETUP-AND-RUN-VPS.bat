@@ -73,7 +73,10 @@ if not exist "package.json" (
 :: 7. Tarik update terbaru bila folder ini adalah repo git
 if exist ".git" (
     echo [1/4] Menarik update terbaru dari GitHub (git pull^)...
-    call git pull --ff-only
+    for /f "delims=" %%D in ('powershell -NoProfile -Command "$p=(Get-Location).Path -replace '\\','/'; Write-Output $p"') do (
+        call git config --global --get-all safe.directory 2>nul | findstr /I /X /C:"%%D" >nul || call git config --global --add safe.directory "%%D" 2>nul
+    )
+    call git -c "safe.directory=*" pull --ff-only
 )
 
 :: 8. Install dependensi npm

@@ -24,7 +24,10 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 echo [1/3] Mengambil update terbaru dari GitHub (git pull)...
-call git pull --ff-only
+for /f "delims=" %%D in ('powershell -NoProfile -Command "$p=(Get-Location).Path -replace '\\','/'; Write-Output $p"') do (
+    call git config --global --get-all safe.directory 2>nul | findstr /I /X /C:"%%D" >nul || call git config --global --add safe.directory "%%D" 2>nul
+)
+call git -c "safe.directory=*" pull --ff-only
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] Gagal menjalankan git pull. Pastikan tidak ada konflik lokal.
     pause
