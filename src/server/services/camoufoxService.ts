@@ -1,5 +1,8 @@
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
+import tls from 'node:tls';
 import {
   CamoufoxFetcher,
   INSTALL_DIR,
@@ -66,6 +69,175 @@ export function serializeFirefoxPrefLine(key: string, value: unknown): string | 
   return null;
 }
 
+const EXIT_IP_HTTP_ENDPOINTS = [
+  'http://api.ipify.org/',
+  'http://checkip.amazonaws.com/',
+  'http://icanhazip.com/',
+];
+
+function fetchPlainHttpViaProxy(
+  proxyUrl: URL,
+  targetUrl: string,
+  timeoutMs: number
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    const parsedTarget = new URL(targetUrl);
+    const proxyPort = Number(proxyUrl.port) || 80;
+    const headers: Record<string, string> = {
+      Host: parsedTarget.host,
+      'User-Agent': 'curl/8.7.1',
+      Connection: 'close',
+    };
+    if (proxyUrl.username || proxyUrl.password) {
+      const creds = `${decodeURIComponent(proxyUrl.username)}:${decodeURIComponent(proxyUrl.password)}`;
+      headers['Proxy-Authorization'] = `Basic ${Buffer.from(creds).toString('base64')}`;
+    }
+
+    let settled = false;
+    const finish = (val: string | null) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+
+    const req = http.request(
+      {
+        host: proxyUrl.hostname,
+        port: proxyPort,
+        method: 'GET',
+        path: targetUrl,
+        headers,
+        timeout: timeoutMs,
+      },
+      (res) => {
+        if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
+          res.resume();
+          finish(null);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on('data', (chunk: Buffer) => {
+          total += chunk.length;
+          if (total <= 1024) chunks.push(chunk);
+        });
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8').trim();
+          finish(net.isIP(text) !== 0 ? text : null);
+        });
+        res.on('error', () => finish(null));
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      finish(null);
+    });
+    req.on('error', () => finish(null));
+    req.end();
+  });
+}
+
+function fetchHttpsIpifyViaConnect(proxyUrl: URL, timeoutMs: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    const proxyPort = Number(proxyUrl.port) || 80;
+    const authHeader =
+      proxyUrl.username || proxyUrl.password
+        ? `Proxy-Authorization: Basic ${Buffer.from(
+            `${decodeURIComponent(proxyUrl.username)}:${decodeURIComponent(proxyUrl.password)}`
+          ).toString('base64')}\r\n`
+        : '';
+
+    let settled = false;
+    let tlsSock: tls.TLSSocket | null = null;
+    const sock = net.connect(proxyPort, proxyUrl.hostname);
+    const finish = (val: string | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        tlsSock?.destroy();
+      } catch {
+        // ignore
+      }
+      try {
+        sock.destroy();
+      } catch {
+        // ignore
+      }
+      resolve(val);
+    };
+
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    timer.unref?.();
+
+    sock.once('error', () => finish(null));
+    sock.once('connect', () => {
+      sock.write(
+        `CONNECT api.ipify.org:443 HTTP/1.1\r\nHost: api.ipify.org:443\r\n${authHeader}\r\n`
+      );
+      let headBuf = Buffer.alloc(0);
+      const onConnectData = (chunk: Buffer) => {
+        headBuf = Buffer.concat([headBuf, chunk]);
+        const idx = headBuf.indexOf('\r\n\r\n');
+        if (idx === -1) {
+          if (headBuf.length > 8192) finish(null);
+          return;
+        }
+        sock.off('data', onConnectData);
+        const statusLine = headBuf.subarray(0, idx).toString('latin1').split('\r\n')[0] || '';
+        if (!/^HTTP\/\d\.\d\s+200\b/i.test(statusLine)) {
+          finish(null);
+          return;
+        }
+        tlsSock = tls.connect({ socket: sock, servername: 'api.ipify.org' }, () => {
+          tlsSock!.write('GET / HTTP/1.1\r\nHost: api.ipify.org\r\nConnection: close\r\n\r\n');
+        });
+        let respBuf = Buffer.alloc(0);
+        tlsSock.on('data', (d: Buffer) => {
+          if (respBuf.length < 4096) respBuf = Buffer.concat([respBuf, d]);
+        });
+        tlsSock.on('end', () => {
+          const raw = respBuf.toString('utf8');
+          const bodyIdx = raw.indexOf('\r\n\r\n');
+          if (bodyIdx === -1) {
+            finish(null);
+            return;
+          }
+          const body = raw.slice(bodyIdx + 4).trim().split(/\s+/)[0] || '';
+          finish(net.isIP(body) !== 0 ? body : null);
+        });
+        tlsSock.on('error', () => finish(null));
+      };
+      sock.on('data', onConnectData);
+    });
+  });
+}
+
+/**
+ * Mengambil exit IP asli SEGAR (tanpa cache) melalui LocalProxyBridge HTTP untuk setiap akun baru.
+ * Mencegah cache `publicIPCache` bawaan camoufox memakai ulang GeoIP akun sebelumnya saat 1 worker
+ * merotasi upstream sticky session pada port bridge lokal yang sama.
+ */
+export async function resolveProxyExitIp(
+  proxyServer: string,
+  timeoutMs = 5500
+): Promise<string | null> {
+  let parsed: URL;
+  try {
+    parsed = new URL(proxyServer);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:') {
+    return null;
+  }
+  for (const endpoint of EXIT_IP_HTTP_ENDPOINTS) {
+    const ip = await fetchPlainHttpViaProxy(parsed, endpoint, Math.min(timeoutMs, 3500));
+    if (ip) return ip;
+  }
+  return fetchHttpsIpifyViaConnect(parsed, timeoutMs);
+}
+
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`${label} timeout (${Math.round(timeoutMs / 1000)}s)`)), timeoutMs);
@@ -88,6 +260,41 @@ export class CamoufoxService {
   private static installMessage: string | null = null;
   private static installError: string | null = null;
   private static activeInstallPromise: Promise<void> | null = null;
+  private static geoipEnsurePromise: Promise<void> | null = null;
+
+  /**
+   * Memastikan database MaxMind GeoIP AIO (~54,2 MB) tersedia di disk secara single-flight
+   * agar 18 worker paralel tidak berebut mengunduh/mengekstrak file .mmdb yang sama,
+   * sekaligus menonaktifkan progress-bar terminal yang tampak berhenti di baris "Extracting...".
+   */
+  public static async ensureGeoipDatabaseReady(): Promise<void> {
+    if (this.geoipEnsurePromise) {
+      return this.geoipEnsurePromise;
+    }
+
+    const run = async (): Promise<void> => {
+      try {
+        const geoMod = await import('camoufox/dist/geolocation.js');
+        const cfg = geoMod.loadGeoipConfig();
+        const mmdbPath = geoMod.getMmdbPath('ipv4', cfg);
+        const missingOrStale = !fs.existsSync(mmdbPath) || (await geoMod.needsUpdate(cfg));
+        if (missingOrStale) {
+          console.log('[Camoufox] Menyiapkan database GeoIP AIO (~54,2 MB) sekali saja...');
+          await withTimeout(
+            geoMod.downloadMmdb(undefined, () => {}, true),
+            120_000,
+            'Camoufox GeoIP AIO download'
+          );
+          console.log('[Camoufox] Database GeoIP AIO siap digunakan.');
+        }
+      } finally {
+        this.geoipEnsurePromise = null;
+      }
+    };
+
+    this.geoipEnsurePromise = run();
+    return this.geoipEnsurePromise;
+  }
 
   public static detectExecutable(customPath?: string): {
     executablePath: string | null;
@@ -205,7 +412,36 @@ export class CamoufoxService {
             'Download selesai tetapi binary camoufox.exe tidak ditemukan. Periksa Windows Defender / antivirus.'
           );
         }
-        this.installMessage = `Camoufox ${verify.version || ''} berhasil dipasang dan siap digunakan!`;
+        this.installMessage = `Menyiapkan database GeoIP (~54 MB) & model fingerprint...`;
+        try {
+          await this.ensureGeoipDatabaseReady();
+        } catch {
+          // Non-fatal: akan dicoba lagi otomatis saat worker GeoIP pertama kali berjalan
+        }
+        try {
+          const targetOs =
+            process.platform === 'win32'
+              ? 'windows'
+              : process.platform === 'darwin'
+                ? 'macos'
+                : 'linux';
+          await withTimeout(
+            launchOptions({
+              os: targetOs,
+              executable_path: verify.executablePath,
+              headless: true,
+              exclude_addons: ['UBO'],
+              block_webrtc: true,
+              geoip: false,
+              i_know_what_im_doing: true,
+            }),
+            60_000,
+            'Camoufox fpgen warmup'
+          );
+        } catch {
+          // Non-fatal
+        }
+        this.installMessage = `Camoufox ${verify.version || ''} + GeoIP berhasil dipasang dan siap digunakan!`;
         this.installError = null;
       } catch (err) {
         this.installError = err instanceof Error ? err.message : String(err);
@@ -248,9 +484,10 @@ export class CamoufoxService {
     const proxyArg = params.proxyServer ? { server: params.proxyServer } : undefined;
 
     const invokeLaunchOptions = async (
-      useGeo: boolean,
+      geoipValue: boolean | string,
       constrainSmallScreen = false
     ): Promise<Record<string, any>> => {
+      const useGeo = Boolean(geoipValue);
       const opts: Record<string, any> = {
         os: targetOs,
         executable_path: det.executablePath!,
@@ -259,13 +496,15 @@ export class CamoufoxService {
         block_webrtc: true,
         enable_cache: true,
         i_know_what_im_doing: true,
+        // Tetap kirim proxy agar launchOptions tidak menjalankan probe IPv6 host (!proxy),
+        // sementara geoip diisi string IP segar (bukan true) agar tidak pernah menyentuh publicIPCache.
         ...(proxyArg ? { proxy: proxyArg } : {}),
-        ...(useGeo ? { geoip: true } : { geoip: false }),
+        ...(useGeo ? { geoip: geoipValue } : { geoip: false }),
         ...(constrainSmallScreen ? { screen: { maxWidth: 1280, maxHeight: 720 } } : {}),
       };
       return withTimeout(
         launchOptions(opts),
-        useGeo ? 14_000 : 10_000,
+        useGeo ? 14_000 : 12_000,
         useGeo ? 'Camoufox GeoIP launchOptions' : 'Camoufox launchOptions'
       );
     };
@@ -274,13 +513,15 @@ export class CamoufoxService {
     let geoipApplied = false;
     let geoipFallbackReason: string | undefined;
 
-    const runWithSmallScreenFallback = async (useGeo: boolean): Promise<Record<string, any>> => {
+    const runWithSmallScreenFallback = async (
+      geoipValue: boolean | string
+    ): Promise<Record<string, any>> => {
       try {
-        return await invokeLaunchOptions(useGeo, false);
+        return await invokeLaunchOptions(geoipValue, false);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (!headless && /monitor has|needs .* pixels/i.test(msg)) {
-          return invokeLaunchOptions(useGeo, true);
+          return invokeLaunchOptions(geoipValue, true);
         }
         throw err;
       }
@@ -288,7 +529,14 @@ export class CamoufoxService {
 
     if (geoipRequested) {
       try {
-        rawOpts = await runWithSmallScreenFallback(true);
+        await this.ensureGeoipDatabaseReady();
+        const freshExitIp = params.proxyServer
+          ? await resolveProxyExitIp(params.proxyServer, 5500)
+          : null;
+        if (!freshExitIp && params.proxyServer?.startsWith('http://')) {
+          throw new Error('Gagal membaca exit IP proxy untuk GeoIP');
+        }
+        rawOpts = await runWithSmallScreenFallback(freshExitIp || true);
         geoipApplied = true;
       } catch (err) {
         geoipFallbackReason = err instanceof Error ? err.message : String(err);

@@ -20,6 +20,7 @@ import { VaultHubSyncService } from '../src/server/services/vaultHubSyncService.
 import http from 'node:http';
 import {
   CamoufoxService,
+  resolveProxyExitIp,
   serializeFirefoxPrefLine,
 } from '../src/server/services/camoufoxService.js';
 import {
@@ -4432,6 +4433,25 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       );
       expect(serializeFirefoxPrefLine('bad.num', Number.NaN)).toBeNull();
       expect(serializeFirefoxPrefLine('bad.obj', { a: 1 })).toBeNull();
+
+      // 1b) Fresh per-account proxy exit IP lookup (never stale-cached across accounts on the same bridge port)
+      let ipCallIdx = 0;
+      const mockExitIps = ['203.0.113.10', '198.51.100.42'];
+      const mockIpProxy = http.createServer((_req, res) => {
+        const ip = mockExitIps[Math.min(ipCallIdx++, mockExitIps.length - 1)];
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end(`${ip}\n`);
+      });
+      await new Promise<void>((resolve) => mockIpProxy.listen(0, '127.0.0.1', resolve));
+      const mockIpProxyPort = (mockIpProxy.address() as net.AddressInfo).port;
+      try {
+        const ip1 = await resolveProxyExitIp(`http://127.0.0.1:${mockIpProxyPort}`);
+        const ip2 = await resolveProxyExitIp(`http://127.0.0.1:${mockIpProxyPort}`);
+        expect(ip1).toBe('203.0.113.10');
+        expect(ip2).toBe('198.51.100.42');
+      } finally {
+        await new Promise<void>((resolve) => mockIpProxy.close(() => resolve()));
+      }
 
       // 2) Custom executable detection without triggering network download
       const tmpBinDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-camoufox-bin-'));
