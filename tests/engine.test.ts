@@ -27,6 +27,7 @@ import {
   prepareMainFirefoxProfileForWorker,
 } from '../src/server/services/firefoxMarionetteDriver.js';
 import {
+  cleanFirefoxWorkerRobloxTracesAsync,
   clearRobloxAndCaptchaStorage,
   clearRobloxAuthCookiesInSqlite,
   clearRobloxPlacesHistoryInSqlite,
@@ -4106,6 +4107,261 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
           performedById: null,
         });
         await new Promise<void>((resolve) => hubServer.close(() => resolve()));
+      }
+    });
+
+    it('thoroughly eliminates Roblox, PerimeterX, Arkose cache2, storage.sqlite, sessionstore, HSTS, and isolated FIREFOX worker traces while preserving safe CDN assets and extensions', async () => {
+      const tmpProf = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-ff-forensic-clean-'));
+      const buildCache2Entry = (body: string, key: string, headers = ''): Buffer => {
+        const bodyBuf = Buffer.from(body, 'latin1');
+        const metaStart = bodyBuf.length;
+        const metaBuf = Buffer.from(`\x00\x00\x00\x00${key}\x00${headers}\x00`, 'latin1');
+        const trailer = Buffer.alloc(4);
+        trailer.writeUInt32BE(metaStart, 0);
+        return Buffer.concat([bodyBuf, metaBuf, trailer]);
+      };
+
+      try {
+        // 1) Seed cookies.sqlite + cookies.sqlite.bak
+        const cdb = new DatabaseSync(path.join(tmpProf, 'cookies.sqlite'));
+        cdb.exec(
+          `CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, originAttributes TEXT, name TEXT, value TEXT, host TEXT);`
+        );
+        const insC = cdb.prepare(
+          `INSERT INTO moz_cookies (originAttributes, name, value, host) VALUES (?, ?, ?, ?)`
+        );
+        insC.run('', '.ROBLOSECURITY', 'secret-val', '.roblox.com');
+        insC.run('', '_px3', 'px-token', '.roblox.com');
+        insC.run('', 'pxcts', 'px-cts', '.example-unrelated.com');
+        insC.run('', 'pxsid', 'px-sid', '.humansecurity.com');
+        insC.run('', 'GuestData', 'uid=123', '.roblox.com');
+        insC.run('', 'fc_tok', 'ark-tok', '.arkoselabs.cn');
+        insC.run('', 'SID', 'google-keep', '.google.com');
+        insC.run('', 'rage_worker_id', '3', '127.0.0.1');
+        cdb.close();
+        fs.writeFileSync(path.join(tmpProf, 'cookies.sqlite.bak'), 'old-GuestData-backup', 'utf8');
+
+        // 2) Seed storage.sqlite (QuotaManager), storage/{default,permanent,temporary}, ls-archive.sqlite
+        const sdb = new DatabaseSync(path.join(tmpProf, 'storage.sqlite'));
+        sdb.exec(
+          `CREATE TABLE origin (repository_id INTEGER, suffix TEXT, group_ TEXT, origin TEXT, usage INTEGER);`
+        );
+        sdb.prepare(`INSERT INTO origin VALUES (2, '', 'roblox.com', 'https://www.roblox.com', 54626599)`).run();
+        sdb
+          .prepare(`INSERT INTO origin VALUES (2, '', 'arkoselabs.com', 'https://roblox-api.arkoselabs.com', 12000)`)
+          .run();
+        sdb.prepare(`INSERT INTO origin VALUES (2, '', 'px-cloud.net', 'https://ic.px-cloud.net', 4096)`).run();
+        sdb.prepare(`INSERT INTO origin VALUES (2, '', 'google.com', 'https://www.google.com', 8192)`).run();
+        sdb.close();
+
+        fs.mkdirSync(path.join(tmpProf, 'storage', 'default', 'https+++www.roblox.com'), { recursive: true });
+        fs.mkdirSync(path.join(tmpProf, 'storage', 'default', 'moz-extension+++keep-me'), { recursive: true });
+        fs.mkdirSync(path.join(tmpProf, 'storage', 'permanent', 'https+++ic.px-cloud.net'), { recursive: true });
+        fs.mkdirSync(path.join(tmpProf, 'storage', 'permanent', 'chrome'), { recursive: true });
+        fs.mkdirSync(path.join(tmpProf, 'storage', 'temporary', 'https+++roblox-api.arkoselabs.com'), {
+          recursive: true,
+        });
+
+        const lsdb = new DatabaseSync(path.join(tmpProf, 'storage', 'ls-archive.sqlite'));
+        lsdb.exec(`CREATE TABLE webappsstore2 (originKey TEXT, key TEXT, value TEXT);`);
+        lsdb.prepare(`INSERT INTO webappsstore2 VALUES ('moc.xolbor.www.:https:443', 'pxsid', 'abc')`).run();
+        lsdb.prepare(`INSERT INTO webappsstore2 VALUES ('moc.elgoog.www.:https:443', 'pref', 'keep')`).run();
+        lsdb.close();
+
+        // 3) Seed sessionstore.jsonlz4 (with PX sessionStorage), SiteSecurityServiceState.bin, AlternateServices.bin, thumbnails/
+        fs.writeFileSync(
+          path.join(tmpProf, 'sessionstore.jsonlz4'),
+          '{"url":"https://www.roblox.com/CreateAccount","PXbf8PROpW_px_c_p_1":"0","pxsid":"abc-123"}',
+          'utf8'
+        );
+        fs.writeFileSync(
+          path.join(tmpProf, 'SiteSecurityServiceState.bin'),
+          'www.roblox.com^partitionKey=%28https%2Croblox.com%29',
+          'utf8'
+        );
+        fs.writeFileSync(path.join(tmpProf, 'AlternateServices.bin'), 'apis.roblox.com', 'utf8');
+        fs.mkdirSync(path.join(tmpProf, 'thumbnails'), { recursive: true });
+        fs.writeFileSync(path.join(tmpProf, 'thumbnails', 'thumb.png'), 'png');
+
+        // 4) Seed realistic binary Firefox cache2 entries
+        const entriesDir = path.join(tmpProf, 'cache2', 'entries');
+        fs.mkdirSync(entriesDir, { recursive: true });
+        fs.writeFileSync(path.join(tmpProf, 'cache2', 'index'), 'idx');
+        const cacheFixtures: Array<{ name: string; keep: boolean; buf: Buffer }> = [
+          {
+            name: 'px_sync',
+            keep: false,
+            buf: buildCache2Entry(
+              '<html>px sync</html>',
+              'O^partitionKey=%28https%2Croblox.com%29,:https://ic.px-cloud.net/bd/sync.html?v=1795908000000',
+              'etag: "abc123"'
+            ),
+          },
+          {
+            name: 'px_captcha',
+            keep: false,
+            buf: buildCache2Entry(
+              '/* px */',
+              'O^partitionKey=%28https%2Croblox.com%29,:https://captcha.px-cdn.net/PXbf8PROpW/captcha.js?a=c'
+            ),
+          },
+          {
+            name: 'arkose_api',
+            keep: false,
+            buf: buildCache2Entry(
+              '{"token":"1"}',
+              'O^partitionKey=%28https%2Croblox.com%29,:https://roblox-api.arkoselabs.com/fc/gt2/public_key/123'
+            ),
+          },
+          {
+            name: 'rbx_api',
+            keep: false,
+            buf: buildCache2Entry(
+              '{"challenge":"1"}',
+              'O^partitionKey=%28https%2Croblox.com%29,:https://apis.roblox.com/rotating-client-service/v1/register'
+            ),
+          },
+          {
+            name: 'rbx_ecsv2',
+            keep: false,
+            buf: buildCache2Entry(
+              'ok',
+              'O^partitionKey=%28https%2Croblox.com%29,:https://ecsv2.roblox.com/pe'
+            ),
+          },
+          {
+            name: 'rbx_cdn_with_cookie',
+            keep: false,
+            buf: buildCache2Entry(
+              'var x=1;',
+              'O^partitionKey=%28https%2Croblox.com%29,:https://js.rbxcdn.com/suspicious.js',
+              'set-cookie: _px=1'
+            ),
+          },
+          {
+            name: 'rbx_cdn_js_safe',
+            keep: true,
+            buf: buildCache2Entry(
+              'console.log("static bundle");'.repeat(200),
+              'O^partitionKey=%28https%2Croblox.com%29,:https://js.rbxcdn.com/static-bundle-v1.js',
+              'content-type: application/javascript'
+            ),
+          },
+          {
+            name: 'rbx_foundation_font_safe',
+            keep: true,
+            buf: buildCache2Entry(
+              'woff2data'.repeat(50),
+              'O^partitionKey=%28https%2Croblox.com%29,:https://cdn.foundation.roblox.com/builder.woff2',
+              'content-type: font/woff2'
+            ),
+          },
+          {
+            name: 'mozilla_safe',
+            keep: true,
+            buf: buildCache2Entry(
+              'sig',
+              ':https://content-signature-2.cdn.mozilla.net/chains/remote-settings.pem'
+            ),
+          },
+        ];
+        for (const f of cacheFixtures) {
+          fs.writeFileSync(path.join(entriesDir, f.name), f.buf);
+        }
+
+        // Run full async worker cleaner
+        await cleanFirefoxWorkerRobloxTracesAsync(tmpProf);
+
+        // Assert cookies cleaned & non-Roblox + loopback preserved
+        const cdbCheck = new DatabaseSync(path.join(tmpProf, 'cookies.sqlite'), { readOnly: true });
+        const remCookies = cdbCheck.prepare('SELECT host, name FROM moz_cookies').all() as Array<{
+          host: string;
+          name: string;
+        }>;
+        cdbCheck.close();
+        expect(remCookies.map((r) => `${r.host}:${r.name}`).sort()).toEqual([
+          '.google.com:SID',
+          '127.0.0.1:rage_worker_id',
+        ]);
+        expect(fs.existsSync(path.join(tmpProf, 'cookies.sqlite.bak'))).toBe(false);
+
+        // Assert storage.sqlite + ls-archive + storage/{default,permanent,temporary} cleaned
+        const sdbCheck = new DatabaseSync(path.join(tmpProf, 'storage.sqlite'), { readOnly: true });
+        const remOrigins = sdbCheck.prepare('SELECT origin FROM origin').all() as Array<{ origin: string }>;
+        sdbCheck.close();
+        expect(remOrigins.map((r) => r.origin)).toEqual(['https://www.google.com']);
+
+        expect(fs.existsSync(path.join(tmpProf, 'storage', 'default', 'https+++www.roblox.com'))).toBe(false);
+        expect(fs.existsSync(path.join(tmpProf, 'storage', 'default', 'moz-extension+++keep-me'))).toBe(true);
+        expect(fs.existsSync(path.join(tmpProf, 'storage', 'permanent', 'https+++ic.px-cloud.net'))).toBe(false);
+        expect(fs.existsSync(path.join(tmpProf, 'storage', 'permanent', 'chrome'))).toBe(true);
+        expect(
+          fs.existsSync(path.join(tmpProf, 'storage', 'temporary', 'https+++roblox-api.arkoselabs.com'))
+        ).toBe(false);
+
+        const lsCheck = new DatabaseSync(path.join(tmpProf, 'storage', 'ls-archive.sqlite'), {
+          readOnly: true,
+        });
+        const remLs = lsCheck.prepare('SELECT originKey FROM webappsstore2').all() as Array<{
+          originKey: string;
+        }>;
+        lsCheck.close();
+        expect(remLs.map((r) => r.originKey)).toEqual(['moc.elgoog.www.:https:443']);
+
+        // Assert sessionstore, HSTS, Alt-Svc, thumbnails removed
+        expect(fs.existsSync(path.join(tmpProf, 'sessionstore.jsonlz4'))).toBe(false);
+        expect(fs.existsSync(path.join(tmpProf, 'SiteSecurityServiceState.bin'))).toBe(false);
+        expect(fs.existsSync(path.join(tmpProf, 'AlternateServices.bin'))).toBe(false);
+        expect(fs.existsSync(path.join(tmpProf, 'thumbnails'))).toBe(false);
+
+        // Assert selective cache2 sanitization
+        expect(fs.existsSync(path.join(tmpProf, 'cache2', 'index'))).toBe(false);
+        for (const f of cacheFixtures) {
+          expect(fs.existsSync(path.join(entriesDir, f.name))).toBe(f.keep);
+        }
+
+        // 5) Verify isolated FIREFOX prepareWorkerProfileDir with preserveCache=true wipes Firefox storage/session/anti-bot cache
+        const ffIsoDir = BrowserAssistService.prepareWorkerProfileDir('FIREFOX', 98, true, false);
+        try {
+          fs.mkdirSync(path.join(ffIsoDir, 'storage', 'default', 'https+++www.roblox.com'), {
+            recursive: true,
+          });
+          fs.mkdirSync(path.join(ffIsoDir, 'storage', 'default', 'moz-extension+++ext1'), {
+            recursive: true,
+          });
+          fs.mkdirSync(path.join(ffIsoDir, 'storage', 'temporary', 'https+++roblox-api.arkoselabs.com'), {
+            recursive: true,
+          });
+          fs.writeFileSync(path.join(ffIsoDir, 'sessionstore.jsonlz4'), 'pxsid-leak');
+          fs.writeFileSync(path.join(ffIsoDir, 'SiteSecurityServiceState.bin'), 'www.roblox.com');
+          fs.mkdirSync(path.join(ffIsoDir, 'cache2', 'entries'), { recursive: true });
+          fs.writeFileSync(
+            path.join(ffIsoDir, 'cache2', 'entries', 'px_bad'),
+            buildCache2Entry('px', 'O^partitionKey=%28https%2Croblox.com%29,:https://ic.px-cloud.net/bd/sync.html')
+          );
+          fs.writeFileSync(
+            path.join(ffIsoDir, 'cache2', 'entries', 'cdn_ok'),
+            buildCache2Entry(
+              'js',
+              'O^partitionKey=%28https%2Croblox.com%29,:https://js.rbxcdn.com/app.js'
+            )
+          );
+
+          BrowserAssistService.prepareWorkerProfileDir('FIREFOX', 98, true, true);
+          expect(fs.existsSync(path.join(ffIsoDir, 'storage', 'default', 'https+++www.roblox.com'))).toBe(false);
+          expect(
+            fs.existsSync(path.join(ffIsoDir, 'storage', 'temporary', 'https+++roblox-api.arkoselabs.com'))
+          ).toBe(false);
+          expect(fs.existsSync(path.join(ffIsoDir, 'storage', 'default', 'moz-extension+++ext1'))).toBe(true);
+          expect(fs.existsSync(path.join(ffIsoDir, 'sessionstore.jsonlz4'))).toBe(false);
+          expect(fs.existsSync(path.join(ffIsoDir, 'SiteSecurityServiceState.bin'))).toBe(false);
+          expect(fs.existsSync(path.join(ffIsoDir, 'cache2', 'entries', 'px_bad'))).toBe(false);
+          expect(fs.existsSync(path.join(ffIsoDir, 'cache2', 'entries', 'cdn_ok'))).toBe(true);
+        } finally {
+          fs.rmSync(ffIsoDir, { recursive: true, force: true });
+        }
+      } finally {
+        fs.rmSync(tmpProf, { recursive: true, force: true });
       }
     });
   });

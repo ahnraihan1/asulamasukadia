@@ -240,6 +240,9 @@ export const FIREFOX_MUTABLE_STATE_FILES = [
   'bounce-tracking-protection.sqlite',
   'webappsstore.sqlite',
   'webappsstore.sqlite-wal',
+  'storage.sqlite',
+  'storage.sqlite-wal',
+  'storage.sqlite-shm',
   'serviceworker.txt',
 ] as const;
 
@@ -259,7 +262,6 @@ export const FIREFOX_EXTENSION_CORE_FILES = [
   'extensions.json',
   'extension-preferences.json',
   'addonStartup.json.lz4',
-  'storage.sqlite',
   'storage-sync-v2.sqlite',
   'storage-sync-v2.sqlite-wal',
   'storage-sync-v2.sqlite-shm',
@@ -300,7 +302,13 @@ export function removeStaleFirefoxSessionFiles(targetDir: string): void {
     'sessionCheckpoints.json',
     'sessionstore-backups',
     'SiteSecurityServiceState.bin',
+    'SiteSecurityServiceState.txt',
     'AlternateServices.bin',
+    'cookies.sqlite.bak',
+    'thumbnails',
+    'jumpListCache',
+    'crashes',
+    'minidumps',
     'parent.lock',
     '.parentlock',
   ]) {
@@ -431,6 +439,7 @@ export function copyFirefoxProfileSnapshot(params: {
     }
   }
 
+  const mutableSet = new Set<string>(FIREFOX_MUTABLE_STATE_FILES);
   for (const fileName of filesToCopy) {
     const srcFile = path.join(sourceDir, fileName);
     const dstFile = path.join(targetDir, fileName);
@@ -446,6 +455,13 @@ export function copyFirefoxProfileSnapshot(params: {
         fs.copyFileSync(srcFile, dstFile);
       } catch {
         // ignore if transient WAL file disappears
+      }
+    } else if (mutableSet.has(fileName) && fs.existsSync(dstFile)) {
+      // Hapus file state mutable lama di worker bila tidak ada di Master agar tidak menyisakan data sesi sebelumnya
+      try {
+        fs.rmSync(dstFile, { force: true });
+      } catch {
+        // ignore if locked
       }
     }
   }
@@ -506,21 +522,32 @@ export function copyFirefoxProfileSnapshot(params: {
     relocateProfileExtensionPaths(targetDir);
   }
 
-  // Pada reset antar-akun, hapus sisa storage/default origin web non-ekstensi (roblox, arkose, dll.)
+  // Pada reset antar-akun, hapus sisa storage/{default,permanent,temporary} origin web non-ekstensi & ls-archive
   if (params.onlyMutableState) {
-    const dstStorageDefault = path.join(targetDir, 'storage', 'default');
-    if (fs.existsSync(dstStorageDefault)) {
+    for (const bucket of ['default', 'permanent', 'temporary']) {
+      const dstStorageBucket = path.join(targetDir, 'storage', bucket);
+      if (!fs.existsSync(dstStorageBucket)) continue;
       try {
-        for (const entry of fs.readdirSync(dstStorageDefault)) {
+        for (const entry of fs.readdirSync(dstStorageBucket)) {
           if (entry.startsWith('moz-extension+++') || entry === 'chrome') continue;
           try {
-            fs.rmSync(path.join(dstStorageDefault, entry), { recursive: true, force: true });
+            fs.rmSync(path.join(dstStorageBucket, entry), { recursive: true, force: true });
           } catch {
             // ignore
           }
         }
       } catch {
         // ignore
+      }
+    }
+    for (const lsFile of ['ls-archive.sqlite', 'ls-archive.sqlite-wal', 'ls-archive.sqlite-shm']) {
+      const p = path.join(targetDir, 'storage', lsFile);
+      if (fs.existsSync(p)) {
+        try {
+          fs.rmSync(p, { force: true });
+        } catch {
+          // ignore
+        }
       }
     }
   }
@@ -1179,19 +1206,43 @@ export class FirefoxMarionetteSession {
 
     for (const c of cookies) {
       const domain = (c.domain || '').toLowerCase();
+      const lowerName = (c.name || '').toLowerCase();
       if (c.name === '.ROBLOSECURITY') {
         hadRoblosecurity = true;
       }
       const isRobloxOrChallengeDomain =
         !domain ||
         domain.includes('roblox.com') ||
+        domain.includes('roblox.cn') ||
+        domain.includes('roblox.qq.com') ||
+        domain.includes('robloxdev.com') ||
+        domain.includes('robloxlabs.com') ||
         domain.includes('rbxcdn.com') ||
+        domain.includes('rbx.com') ||
+        domain.includes('rbxtrk.com') ||
+        domain.includes('rbxinfra.net') ||
         domain.includes('arkoselabs.com') ||
+        domain.includes('arkoselabs.cn') ||
+        domain.includes('arkose.com') ||
         domain.includes('funcaptcha.com') ||
+        domain.includes('funcaptcha.co') ||
         domain.includes('px-cloud.net') ||
         domain.includes('px-cdn.net') ||
-        domain.includes('perimeterx.net');
-      if (isRobloxOrChallengeDomain || c.name.startsWith('_px')) {
+        domain.includes('px-client.net') ||
+        domain.includes('pxchk.net') ||
+        domain.includes('perimeterx.net') ||
+        domain.includes('humansecurity.com') ||
+        domain.includes('hsprotect.net');
+      const isTrackingCookieName =
+        lowerName.startsWith('_px') ||
+        lowerName === 'pxcts' ||
+        lowerName === 'pxhd' ||
+        lowerName === 'pxvid' ||
+        lowerName === 'pxsid' ||
+        lowerName === 'guestdata' ||
+        lowerName === '.roblosecurity' ||
+        lowerName.startsWith('rbx');
+      if (isRobloxOrChallengeDomain || isTrackingCookieName) {
         await this.deleteCookie(c.name);
       }
     }

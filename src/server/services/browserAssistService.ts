@@ -20,12 +20,14 @@ import {
   hasValidMasterFirefoxProfile,
   isFirefoxProfileLocked,
   prepareMainFirefoxProfileForWorker,
+  removeStaleFirefoxSessionFiles,
 } from './firefoxMarionetteDriver.js';
 import {
   cleanFirefoxWorkerRobloxTracesAsync,
   clearFirefoxDiskCache,
   clearRobloxAndCaptchaStorage,
   clearRobloxAuthCookiesInSqlite,
+  clearRobloxOriginFromStorageSqlite,
   clearRobloxPlacesHistoryInSqlite,
   closeFirefoxManualInstance,
   createOrSyncMasterFirefoxProfile,
@@ -843,38 +845,101 @@ export class BrowserAssistService {
 
     if (clearBeforeRun && fs.existsSync(fullPath)) {
       if (preserveCache) {
-        // Hemat kuota & pertahankan ekstensi: simpan Cache JS/CSS & Extensions, hapus cookie & storage situs saja
-        const sessionItems = [
-          'Default/Cookies',
-          'Default/Cookies-journal',
-          'Default/Network/Cookies',
-          'Default/Network/Cookies-journal',
-          'Default/Local Storage',
-          'Default/Session Storage',
-          'cookies.sqlite',
-          'cookies.sqlite-wal',
-          'cookies.sqlite-shm',
-        ];
-        for (const rel of sessionItems) {
-          try {
-            fs.rmSync(path.join(fullPath, rel), { recursive: true, force: true });
-          } catch {
-            // ignore if locked
+        if (variant === 'FIREFOX' || variant === 'FIREFOX_MAIN') {
+          // Mode Firefox terisolasi dengan Data Saver: pertahankan ekstensi & cache CDN statis aman saja,
+          // bersihkan seluruh cookie, storage (default/permanent/temporary), storage.sqlite, history, sessionstore, HSTS, & cache anti-bot
+          clearRobloxAuthCookiesInSqlite(fullPath);
+          clearRobloxAndCaptchaStorage(fullPath);
+          clearRobloxPlacesHistoryInSqlite(fullPath);
+          if (!isFirefoxProfileLocked(fullPath)) {
+            removeStaleFirefoxSessionFiles(fullPath);
           }
-        }
-        const idbDir = path.join(fullPath, 'Default', 'IndexedDB');
-        if (fs.existsSync(idbDir)) {
-          try {
-            for (const entry of fs.readdirSync(idbDir)) {
-              if (entry.startsWith('chrome-extension_')) continue;
-              try {
-                fs.rmSync(path.join(idbDir, entry), { recursive: true, force: true });
-              } catch {
-                // ignore
-              }
+          purgePoisonedRoblox301Cache(fullPath);
+          for (const rel of [
+            'cookies.sqlite',
+            'cookies.sqlite-wal',
+            'cookies.sqlite-shm',
+            'cookies.sqlite.bak',
+            'webappsstore.sqlite',
+            'webappsstore.sqlite-wal',
+            'webappsstore.sqlite-shm',
+            'places.sqlite',
+            'places.sqlite-wal',
+            'places.sqlite-shm',
+            'favicons.sqlite',
+            'favicons.sqlite-wal',
+            'favicons.sqlite-shm',
+            'permissions.sqlite',
+            'formhistory.sqlite',
+            'content-prefs.sqlite',
+            'content-prefs.sqlite-wal',
+            'bounce-tracking-protection.sqlite',
+            'protections.sqlite',
+            'serviceworker.txt',
+          ]) {
+            try {
+              fs.rmSync(path.join(fullPath, rel), { recursive: true, force: true });
+            } catch {
+              // ignore if locked
             }
-          } catch {
-            // ignore
+          }
+          for (const bucket of ['default', 'permanent', 'temporary']) {
+            const bdir = path.join(fullPath, 'storage', bucket);
+            if (!fs.existsSync(bdir)) continue;
+            try {
+              for (const entry of fs.readdirSync(bdir)) {
+                if (entry.startsWith('moz-extension+++') || entry === 'chrome') continue;
+                try {
+                  fs.rmSync(path.join(bdir, entry), { recursive: true, force: true });
+                } catch {
+                  // ignore
+                }
+              }
+            } catch {
+              // ignore
+            }
+          }
+          for (const lsFile of ['ls-archive.sqlite', 'ls-archive.sqlite-wal', 'ls-archive.sqlite-shm']) {
+            try {
+              fs.rmSync(path.join(fullPath, 'storage', lsFile), { force: true });
+            } catch {
+              // ignore
+            }
+          }
+        } else {
+          // Hemat kuota & pertahankan ekstensi: simpan Cache JS/CSS & Extensions, hapus cookie & storage situs saja
+          const sessionItems = [
+            'Default/Cookies',
+            'Default/Cookies-journal',
+            'Default/Network/Cookies',
+            'Default/Network/Cookies-journal',
+            'Default/Local Storage',
+            'Default/Session Storage',
+            'cookies.sqlite',
+            'cookies.sqlite-wal',
+            'cookies.sqlite-shm',
+          ];
+          for (const rel of sessionItems) {
+            try {
+              fs.rmSync(path.join(fullPath, rel), { recursive: true, force: true });
+            } catch {
+              // ignore if locked
+            }
+          }
+          const idbDir = path.join(fullPath, 'Default', 'IndexedDB');
+          if (fs.existsSync(idbDir)) {
+            try {
+              for (const entry of fs.readdirSync(idbDir)) {
+                if (entry.startsWith('chrome-extension_')) continue;
+                try {
+                  fs.rmSync(path.join(idbDir, entry), { recursive: true, force: true });
+                } catch {
+                  // ignore
+                }
+              }
+            } catch {
+              // ignore
+            }
           }
         }
       } else {
@@ -2720,6 +2785,9 @@ export class BrowserAssistService {
     clearRobloxAuthCookiesInSqlite(profileDir);
     clearRobloxAndCaptchaStorage(profileDir);
     clearRobloxPlacesHistoryInSqlite(profileDir);
+    if (!isFirefoxProfileLocked(profileDir)) {
+      removeStaleFirefoxSessionFiles(profileDir);
+    }
     purgePoisonedRoblox301Cache(profileDir);
   }
 
@@ -2832,7 +2900,8 @@ export class BrowserAssistService {
       });
       profileDirToUse = prep.profileDir;
       if (prep.usedMasterProfile && prep.fastResetApplied) {
-        // Master Profile seharusnya steril; tetap verifikasi tidak ada sisa .ROBLOSECURITY sebelum launch
+        // Master Profile seharusnya steril; tetap verifikasi tidak ada sisa .ROBLOSECURITY, storage.sqlite origin, atau cache anti-bot sebelum launch
+        clearRobloxOriginFromStorageSqlite(profileDirToUse);
         await purgePoisonedRoblox301CacheAsync(profileDirToUse);
         let residualCookie = readRoblosecurityFromProfile(profileDirToUse);
         if (residualCookie) {

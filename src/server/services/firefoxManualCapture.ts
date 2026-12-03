@@ -231,14 +231,25 @@ export async function closeFirefoxManualInstance(params: {
 export const ROBLOX_TRACKING_DOMAINS = [
   'roblox.com',
   'roblox.cn',
+  'roblox.qq.com',
+  'robloxdev.com',
   'rbxcdn.com',
   'rbx.com',
+  'rbxtrk.com',
+  'rbxinfra.net',
   'robloxlabs.com',
   'arkoselabs.com',
+  'arkoselabs.cn',
+  'arkose.com',
   'funcaptcha.com',
+  'funcaptcha.co',
   'px-cloud.net',
   'px-cdn.net',
+  'px-client.net',
+  'pxchk.net',
   'perimeterx.net',
+  'humansecurity.com',
+  'hsprotect.net',
 ] as const;
 
 const TRACKING_URL_REGEX = new RegExp(
@@ -250,12 +261,21 @@ const TRACKING_HOST_PREFILTER_PATTERNS = [
   '%roblox%',
   '%rbxcdn%',
   '%rbx.com%',
+  '%rbxtrk%',
+  '%rbxinfra%',
   '%arkose%',
   '%funcaptcha%',
   '%px-cloud%',
   '%px-cdn%',
+  '%px-client%',
+  '%pxchk%',
   '%perimeterx%',
+  '%humansecurity%',
+  '%hsprotect%',
 ];
+
+const SAFE_STATIC_ROBLOX_CDN_HOST_RE =
+  /^(?:js|css|images|static|t\d+|tr|c\d+|fts)\.rbxcdn\.com$|^cdn\.foundation\.roblox\.com$/i;
 
 export function matchesTrackingDomain(hostOrOrigin: string): boolean {
   const cleaned = hostOrOrigin.trim().toLowerCase().replace(/^\.+/, '');
@@ -332,7 +352,24 @@ function deleteByIdChunks(
  */
 export function clearRobloxAuthCookiesInSqlite(profileDir: string): number {
   const cookiesPath = path.join(profileDir, 'cookies.sqlite');
-  if (!fs.existsSync(cookiesPath) || isFirefoxProfileLocked(profileDir)) return 0;
+  if (!fs.existsSync(profileDir) || isFirefoxProfileLocked(profileDir)) return 0;
+
+  // Hapus file backup cookie lama Firefox (cookies.sqlite.bak) yang menyimpan sisa halaman freelist
+  try {
+    for (const f of fs.readdirSync(profileDir)) {
+      if (/^cookies\.sqlite\..*bak$/i.test(f) || f.toLowerCase() === 'cookies.sqlite.bak') {
+        try {
+          fs.rmSync(path.join(profileDir, f), { force: true });
+        } catch {
+          // ignore locked backup
+        }
+      }
+    }
+  } catch {
+    // ignore scan error
+  }
+
+  if (!fs.existsSync(cookiesPath)) return 0;
 
   try {
     const db = new DatabaseSync(cookiesPath);
@@ -349,7 +386,12 @@ export function clearRobloxAuthCookiesInSqlite(profileDir: string): number {
         .prepare(
           `DELETE FROM moz_cookies
            WHERE ${buildHostLikeWhereClause('host')}
-              OR name LIKE '\\_px%' ESCAPE '\\'${partitionClause}`
+              OR name LIKE '\\_px%' ESCAPE '\\'
+              OR LOWER(name) IN (
+                'pxcts', 'pxhd', 'pxvid', 'pxsid',
+                'guestdata', '.roblosecurity',
+                'rbxsessiontracker', 'rbxeventtrackerv2', 'rbxsource', 'rbx-ip2'
+              )${partitionClause}`
         )
         .run();
       checkpointSqliteWal(db);
@@ -363,20 +405,51 @@ export function clearRobloxAuthCookiesInSqlite(profileDir: string): number {
 }
 
 /**
- * Menghapus LocalStorage / IndexedDB (`storage/default`, `storage/permanent`, `webappsstore.sqlite`,
- * dan entri `serviceworker.txt`) KHUSUS domain Roblox, Arkose/FunCaptcha, dan PerimeterX pada salinan profil,
- * sambil mempertahankan `moz-extension+++*`, cache disk JS/CSS, & situs lain.
+ * Menghapus entri origin Roblox/Arkose/PerimeterX dari QuotaManager `storage.sqlite`
+ * agar `navigator.storage.estimate()` dan timestamp akses origin selalu bersih.
+ */
+export function clearRobloxOriginFromStorageSqlite(profileDir: string): number {
+  const storageSqlitePath = path.join(profileDir, 'storage.sqlite');
+  if (!fs.existsSync(storageSqlitePath) || isFirefoxProfileLocked(profileDir)) return 0;
+  try {
+    const sdb = new DatabaseSync(storageSqlitePath);
+    try {
+      const tables = getSqliteTableNames(sdb);
+      if (!tables.has('origin')) return 0;
+      const cols = sdb.prepare('PRAGMA table_info(origin)').all() as Array<{ name: string }>;
+      const colNames = new Set(cols.map((c) => c.name));
+      const matchCols = ['origin', 'group_', 'suffix'].filter((c) => colNames.has(c));
+      if (matchCols.length === 0) return 0;
+      const clause = ROBLOX_TRACKING_DOMAINS.flatMap((d) =>
+        matchCols.map((c) => `LOWER(${c}) LIKE '%${d}%'`)
+      ).join(' OR ');
+      const info = sdb.prepare(`DELETE FROM origin WHERE ${clause}`).run();
+      checkpointSqliteWal(sdb);
+      return Number(info.changes ?? 0);
+    } finally {
+      sdb.close();
+    }
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Menghapus LocalStorage / IndexedDB (`storage/default`, `storage/permanent`, `storage/temporary`,
+ * `storage.sqlite`, `storage/ls-archive.sqlite`, `webappsstore.sqlite`, dan entri `serviceworker.txt`)
+ * KHUSUS domain Roblox, Arkose/FunCaptcha, dan PerimeterX/HUMAN pada salinan profil,
+ * sambil mempertahankan `moz-extension+++*`, `chrome`, cache CDN statis aman, & situs lain.
  */
 export function clearRobloxAndCaptchaStorage(profileDir: string): number {
   if (!fs.existsSync(profileDir) || isFirefoxProfileLocked(profileDir)) return 0;
   let removed = 0;
 
-  for (const bucket of ['default', 'permanent']) {
+  for (const bucket of ['default', 'permanent', 'temporary']) {
     const storageBucketDir = path.join(profileDir, 'storage', bucket);
     if (!fs.existsSync(storageBucketDir)) continue;
     try {
       for (const entry of fs.readdirSync(storageBucketDir)) {
-        if (entry.startsWith('moz-extension+++')) continue;
+        if (entry.startsWith('moz-extension+++') || entry === 'chrome') continue;
         if (TRACKING_URL_REGEX.test(entry)) {
           try {
             fs.rmSync(path.join(storageBucketDir, entry), { recursive: true, force: true });
@@ -391,17 +464,25 @@ export function clearRobloxAndCaptchaStorage(profileDir: string): number {
     }
   }
 
-  const webappsPath = path.join(profileDir, 'webappsstore.sqlite');
-  if (fs.existsSync(webappsPath)) {
+  removed += clearRobloxOriginFromStorageSqlite(profileDir);
+
+  for (const wsPath of [
+    path.join(profileDir, 'webappsstore.sqlite'),
+    path.join(profileDir, 'storage', 'ls-archive.sqlite'),
+  ]) {
+    if (!fs.existsSync(wsPath)) continue;
     try {
-      const wdb = new DatabaseSync(webappsPath);
+      const wdb = new DatabaseSync(wsPath);
       try {
-        const reversedPatterns = ROBLOX_TRACKING_DOMAINS.map(
-          (d) => `originKey LIKE '%${d.split('').reverse().join('')}%'`
-        ).join(' OR ');
-        const info = wdb.prepare(`DELETE FROM webappsstore2 WHERE ${reversedPatterns}`).run();
-        checkpointSqliteWal(wdb);
-        removed += Number(info.changes ?? 0);
+        const tables = getSqliteTableNames(wdb);
+        if (tables.has('webappsstore2')) {
+          const reversedPatterns = ROBLOX_TRACKING_DOMAINS.map(
+            (d) => `originKey LIKE '%${d.split('').reverse().join('')}%'`
+          ).join(' OR ');
+          const info = wdb.prepare(`DELETE FROM webappsstore2 WHERE ${reversedPatterns}`).run();
+          checkpointSqliteWal(wdb);
+          removed += Number(info.changes ?? 0);
+        }
       } finally {
         wdb.close();
       }
@@ -948,6 +1029,99 @@ export async function readRoblosecurityIfChangedAsync(
  * Jika jumlah file cache2 membengkak ekstrem (> 2.000 file dari profil lama 1 GB), langsung
  * bersihkan folder `cache2/` sekali agar tidak memblokir event loop dengan puluhan ribu `statSync`.
  */
+const CACHE2_TAIL_SCAN_BYTES = 8192;
+
+/**
+ * Mengevaluasi trailer metadata entri disk cache Firefox (`cache2/entries/<hash>`).
+ * Menghapus SEMUA cache anti-bot (PerimeterX/HUMAN, Arkose/FunCaptcha), API/telemetri Roblox
+ * (`apis.roblox.com`, `ecsv2.roblox.com`, `auth.roblox.com`, `www.roblox.com`, `ncs.roblox.com`),
+ * serta redirect China (`roblox.cn`) agar ETag / `ic.px-cloud.net/bd/sync.html` tidak melacak lintas-akun,
+ * sambil mempertahankan aset statis CDN aman (`*.rbxcdn.com`, `cdn.foundation.roblox.com`) demi hemat kuota.
+ */
+function shouldPurgeCache2Tail(tailBuf: Buffer, totalSize: number): boolean {
+  if (tailBuf.length === 0) return false;
+
+  let meta = '';
+  if (totalSize >= 8 && tailBuf.length >= 4) {
+    const metaStart = tailBuf.readUInt32BE(tailBuf.length - 4);
+    const metaLen = totalSize - metaStart;
+    if (metaStart > 0 && metaLen > 4 && metaLen <= tailBuf.length) {
+      meta = tailBuf.subarray(tailBuf.length - metaLen, tailBuf.length - 4).toString('latin1');
+    }
+  }
+  if (!meta) {
+    // Fallback untuk file entri kecil sintetis (mis. pengujian) tanpa binary trailer Firefox
+    if (totalSize > 16384) return false;
+    meta = tailBuf.toString('latin1');
+  }
+
+  if (/roblox\.cn/i.test(meta)) {
+    return true;
+  }
+
+  const keyMatch = meta.match(/(O\^[^\x00]+|:[a-z]+:\/\/[^\x00\r\n]+)/i);
+  if (!keyMatch) {
+    return false;
+  }
+
+  const keyStr = keyMatch[1];
+  const urlMatch = keyStr.match(/:(https?:\/\/([^/\x00\r\n\s:]+)[^\x00\r\n\s]*)/i);
+  if (!urlMatch) {
+    return false;
+  }
+
+  const host = urlMatch[2].toLowerCase();
+  const isTrackingRelated = matchesTrackingDomain(host) || TRACKING_URL_REGEX.test(keyStr);
+  if (!isTrackingRelated) {
+    return false;
+  }
+
+  // Pertahankan HANYA aset statis CDN aman tanpa Set-Cookie untuk hemat kuota proxy
+  if (SAFE_STATIC_ROBLOX_CDN_HOST_RE.test(host) && !/set-cookie:/i.test(meta)) {
+    return false;
+  }
+
+  return true;
+}
+
+function readTrailingBytesSync(filePath: string, totalSize: number, maxBytes: number): Buffer {
+  const len = Math.min(totalSize, maxBytes);
+  const start = Math.max(0, totalSize - len);
+  const buf = Buffer.allocUnsafe(len);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const bytesRead = fs.readSync(fd, buf, 0, len, start);
+    return bytesRead === len ? buf : buf.subarray(0, bytesRead);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+async function readTrailingBytesAsync(
+  filePath: string,
+  totalSize: number,
+  maxBytes: number
+): Promise<Buffer> {
+  const len = Math.min(totalSize, maxBytes);
+  const start = Math.max(0, totalSize - len);
+  const buf = Buffer.allocUnsafe(len);
+  const fh = await fs.promises.open(filePath, 'r');
+  try {
+    const { bytesRead } = await fh.read(buf, 0, len, start);
+    return bytesRead === len ? buf : buf.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
+ * Menghapus entri disk cache Firefox (`cache2/entries/`) milik anti-bot (PerimeterX/Arkose/FunCaptcha),
+ * API/HTML/telemetri Roblox, serta redirect permanen `roblox.cn`, sambil mempertahankan aset statis
+ * CDN aman (`*.rbxcdn.com` / `cdn.foundation.roblox.com`) agar kuota proxy tetap hemat.
+ *
+ * Jika jumlah file cache2 membengkak ekstrem (> 2.000 file dari profil lama), langsung
+ * bersihkan folder `cache2/` sekali agar tidak memblokir event loop.
+ */
 export function purgePoisonedRoblox301Cache(profileDir: string): number {
   const cache2Dir = path.join(profileDir, 'cache2');
   const entriesDir = path.join(cache2Dir, 'entries');
@@ -964,9 +1138,9 @@ export function purgePoisonedRoblox301Cache(profileDir: string): number {
       const fullPath = path.join(entriesDir, name);
       try {
         const st = fs.statSync(fullPath);
-        if (!st.isFile() || st.size === 0 || st.size > 16384) continue;
-        const raw = fs.readFileSync(fullPath, 'latin1');
-        if (/roblox\.cn/i.test(raw)) {
+        if (!st.isFile() || st.size === 0) continue;
+        const tailBuf = readTrailingBytesSync(fullPath, st.size, CACHE2_TAIL_SCAN_BYTES);
+        if (shouldPurgeCache2Tail(tailBuf, st.size)) {
           fs.rmSync(fullPath, { force: true });
           removed++;
         }
@@ -1016,9 +1190,9 @@ export async function purgePoisonedRoblox301CacheAsync(profileDir: string): Prom
     const fullPath = path.join(entriesDir, entries[i]);
     try {
       const st = await fs.promises.stat(fullPath);
-      if (!st.isFile() || st.size === 0 || st.size > 16384) continue;
-      const raw = await fs.promises.readFile(fullPath, 'latin1');
-      if (/roblox\.cn/i.test(raw)) {
+      if (!st.isFile() || st.size === 0) continue;
+      const tailBuf = await readTrailingBytesAsync(fullPath, st.size, CACHE2_TAIL_SCAN_BYTES);
+      if (shouldPurgeCache2Tail(tailBuf, st.size)) {
         await fs.promises.rm(fullPath, { force: true });
         removed++;
       }
@@ -1062,6 +1236,10 @@ export async function cleanFirefoxWorkerRobloxTracesAsync(profileDir: string): P
   clearRobloxAndCaptchaStorage(profileDir);
   await new Promise<void>((r) => setImmediate(r));
   clearRobloxPlacesHistoryInSqlite(profileDir);
+  await new Promise<void>((r) => setImmediate(r));
+  if (!isFirefoxProfileLocked(profileDir)) {
+    removeStaleFirefoxSessionFiles(profileDir);
+  }
   await new Promise<void>((r) => setImmediate(r));
   await purgePoisonedRoblox301CacheAsync(profileDir);
 }
