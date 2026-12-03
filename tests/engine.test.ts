@@ -34,6 +34,7 @@ import {
 } from '../src/server/services/chromeFingerprintService.js';
 import {
   applyWindowRectAccountJitter,
+  buildCamoufoxPerfPrefs,
   buildFirefoxDataSaverPrefs,
   buildFirefoxDisableWebAuthnPrefs,
   buildFirefoxUniqueAccountFingerprintPrefs,
@@ -5190,6 +5191,49 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
           expect(bgCode).toContain('*://images.rbxcdn.com/*');
         } finally {
           fs.rmSync(camAddonBg, { recursive: true, force: true });
+        }
+
+        // 8) Camoufox audit optimizations: safe perf prefs, cached MMDB reader, parallel exit-IP race
+        const camPerfPrefs = buildCamoufoxPerfPrefs().join('\n');
+        expect(camPerfPrefs).toContain('user_pref("media.rdd-process.enabled", false);');
+        expect(camPerfPrefs).toContain('user_pref("browser.cache.disk.capacity", 28672);');
+        expect(camPerfPrefs).toContain('user_pref("browser.cache.memory.capacity", 16384);');
+        expect(camPerfPrefs).toContain('user_pref("image.mem.surfacecache.max_size_kb", 16384);');
+        // Pastikan tidak menyentuh pref yang merusak WebGL/GPU/fingerprint Camoufox
+        expect(camPerfPrefs).not.toContain('layers.gpu-process.enabled');
+        expect(camPerfPrefs).not.toContain('webgl');
+        expect(camPerfPrefs).not.toContain('resistFingerprinting');
+
+        await CamoufoxService.installCachedMmdbReader();
+
+        // Uji parallel race resolveProxyExitIp: endpoint pertama lambat (1500ms), endpoint kedua instan (<100ms)
+        const raceProxy = http.createServer((req, res) => {
+          const u = String(req.url || '');
+          if (u.includes('api.ipify.org')) {
+            const t = setTimeout(() => {
+              if (!res.writableEnded) {
+                res.writeHead(200, { 'Content-Type': 'text/plain' });
+                res.end('198.51.100.1');
+              }
+            }, 1500);
+            t.unref?.();
+            req.on('close', () => clearTimeout(t));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end('203.0.113.42\n');
+        });
+        await new Promise<void>((resolve) => raceProxy.listen(0, '127.0.0.1', () => resolve()));
+        try {
+          const rAddr = raceProxy.address();
+          const rPort = typeof rAddr === 'object' && rAddr ? rAddr.port : 0;
+          const tStart = Date.now();
+          const winnerIp = await resolveProxyExitIp(`http://127.0.0.1:${rPort}`, 3000);
+          const elapsed = Date.now() - tStart;
+          expect(winnerIp).toBe('203.0.113.42');
+          expect(elapsed).toBeLessThan(900);
+        } finally {
+          await new Promise<void>((resolve) => raceProxy.close(() => resolve()));
         }
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });

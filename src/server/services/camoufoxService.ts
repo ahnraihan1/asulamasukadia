@@ -328,9 +328,14 @@ const EXIT_IP_HTTP_ENDPOINTS = [
 function fetchPlainHttpViaProxy(
   proxyUrl: URL,
   targetUrl: string,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): Promise<string | null> {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(null);
+      return;
+    }
     const parsedTarget = new URL(targetUrl);
     const proxyPort = Number(proxyUrl.port) || 80;
     const headers: Record<string, string> = {
@@ -344,13 +349,24 @@ function fetchPlainHttpViaProxy(
     }
 
     let settled = false;
+    let req: http.ClientRequest | null = null;
+    const onAbort = () => {
+      try {
+        req?.destroy();
+      } catch {
+        // ignore
+      }
+      finish(null);
+    };
     const finish = (val: string | null) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener('abort', onAbort);
       resolve(val);
     };
+    signal?.addEventListener('abort', onAbort, { once: true });
 
-    const req = http.request(
+    req = http.request(
       {
         host: proxyUrl.hostname,
         port: proxyPort,
@@ -379,7 +395,7 @@ function fetchPlainHttpViaProxy(
       }
     );
     req.on('timeout', () => {
-      req.destroy();
+      req?.destroy();
       finish(null);
     });
     req.on('error', () => finish(null));
@@ -467,6 +483,8 @@ function fetchHttpsIpifyViaConnect(proxyUrl: URL, timeoutMs: number): Promise<st
  * Mengambil exit IP asli SEGAR (tanpa cache) melalui LocalProxyBridge HTTP untuk setiap akun baru.
  * Mencegah cache `publicIPCache` bawaan camoufox memakai ulang GeoIP akun sebelumnya saat 1 worker
  * merotasi upstream sticky session pada port bridge lokal yang sama.
+ * Memperlombakan 2 endpoint HTTP tercepat secara paralel (membatalkan yang kalah seketika)
+ * agar tidak tertahan 3,5 detik jika salah satu endpoint lambat di proxy mobile.
  */
 export async function resolveProxyExitIp(
   proxyServer: string,
@@ -481,8 +499,38 @@ export async function resolveProxyExitIp(
   if (parsed.protocol !== 'http:') {
     return null;
   }
-  for (const endpoint of EXIT_IP_HTTP_ENDPOINTS) {
-    const ip = await fetchPlainHttpViaProxy(parsed, endpoint, Math.min(timeoutMs, 3500));
+
+  const raceTimeout = Math.min(timeoutMs, 3200);
+  const ac = new AbortController();
+  try {
+    const primaryEndpoints = EXIT_IP_HTTP_ENDPOINTS.slice(0, 2);
+    const raceWinner = await new Promise<string | null>((resolve) => {
+      let pending = primaryEndpoints.length;
+      let won = false;
+      for (const endpoint of primaryEndpoints) {
+        void fetchPlainHttpViaProxy(parsed, endpoint, raceTimeout, ac.signal).then((ip) => {
+          if (won) return;
+          if (ip) {
+            won = true;
+            ac.abort();
+            resolve(ip);
+            return;
+          }
+          pending--;
+          if (pending <= 0) {
+            resolve(null);
+          }
+        });
+      }
+    });
+    if (raceWinner) return raceWinner;
+  } finally {
+    ac.abort();
+  }
+
+  const fallbackEndpoint = EXIT_IP_HTTP_ENDPOINTS[2];
+  if (fallbackEndpoint) {
+    const ip = await fetchPlainHttpViaProxy(parsed, fallbackEndpoint, Math.min(timeoutMs, 3000));
     if (ip) return ip;
   }
   return fetchHttpsIpifyViaConnect(parsed, timeoutMs);
@@ -511,6 +559,107 @@ export class CamoufoxService {
   private static installError: string | null = null;
   private static activeInstallPromise: Promise<void> | null = null;
   private static geoipEnsurePromise: Promise<void> | null = null;
+  private static mmdbCacheInstalled = false;
+  private static cachedMmdbEntry: {
+    filePath: string;
+    mtimeMs: number;
+    reader: { get: (ip: string) => any; metadata?: { buildEpoch: Date } };
+  } | null = null;
+  private static engineWarmedUp = false;
+  private static engineWarmupPromise: Promise<void> | null = null;
+
+  /**
+   * Memasang cache singleton `maxmind.Reader` ke hook resmi `geoipDeps.openDatabase` milik Camoufox.
+   * Tanpa cache ini, setiap panggilan `launchOptions({ geoip: ip })` membaca ulang 54,2 MB file `.mmdb`
+   * dari disk ke RAM (~133 MB spike + 150-450ms) pada SETIAP akun baru!
+   */
+  public static async installCachedMmdbReader(): Promise<void> {
+    if (this.mmdbCacheInstalled) return;
+    try {
+      const geoMod = await import('camoufox/dist/geolocation.js');
+      if (!geoMod?.geoipDeps || typeof geoMod.geoipDeps.openDatabase !== 'function') {
+        return;
+      }
+      const origOpen = geoMod.geoipDeps.openDatabase.bind(geoMod.geoipDeps);
+      geoMod.geoipDeps.openDatabase = async (mmdbPath: string) => {
+        try {
+          const stat = fs.statSync(mmdbPath);
+          if (
+            !CamoufoxService.cachedMmdbEntry ||
+            CamoufoxService.cachedMmdbEntry.filePath !== mmdbPath ||
+            CamoufoxService.cachedMmdbEntry.mtimeMs !== stat.mtimeMs
+          ) {
+            const realReader = await origOpen(mmdbPath);
+            CamoufoxService.cachedMmdbEntry = {
+              filePath: mmdbPath,
+              mtimeMs: stat.mtimeMs,
+              reader: realReader,
+            };
+          }
+          const entry = CamoufoxService.cachedMmdbEntry;
+          return {
+            get: (ip: string) => entry.reader.get(ip),
+            metadata: entry.reader.metadata,
+            // No-op close agar `finally { reader.close?.() }` di geolocation.js tidak membuang singleton
+            close: () => {},
+          };
+        } catch {
+          return origOpen(mmdbPath);
+        }
+      };
+      this.mmdbCacheInstalled = true;
+    } catch {
+      // non-fatal fallback ke openDatabase bawaan
+    }
+  }
+
+  /**
+   * Memanaskan model fingerprint `fpgen` & cache GeoIP MMDB SEKALI secara single-flight
+   * sebelum batch multi-worker memicu N worker serentak (menghindari badai cold-start ~9-10 detik).
+   */
+  public static async warmupEngine(useGeoIp = true): Promise<void> {
+    await this.installCachedMmdbReader();
+    if (useGeoIp) {
+      await this.ensureGeoipDatabaseReady().catch(() => {});
+    }
+    if (this.engineWarmedUp) return;
+    if (this.engineWarmupPromise) return this.engineWarmupPromise;
+
+    const det = this.detectExecutable();
+    if (!det.executablePath) return;
+
+    this.engineWarmupPromise = (async () => {
+      try {
+        const targetOs =
+          process.platform === 'win32'
+            ? 'windows'
+            : process.platform === 'darwin'
+              ? 'macos'
+              : 'linux';
+        await withTimeout(
+          launchOptions({
+            os: targetOs,
+            executable_path: det.executablePath!,
+            headless: true,
+            exclude_addons: ['UBO'],
+            block_webrtc: true,
+            enable_cache: true,
+            geoip: false,
+            i_know_what_im_doing: true,
+          }),
+          30_000,
+          'Camoufox engine warmup'
+        );
+        this.engineWarmedUp = true;
+      } catch {
+        // non-fatal
+      } finally {
+        this.engineWarmupPromise = null;
+      }
+    })();
+
+    return this.engineWarmupPromise;
+  }
 
   /**
    * Memastikan database MaxMind GeoIP AIO (~54,2 MB) tersedia di disk secara single-flight
@@ -747,6 +896,8 @@ export class CamoufoxService {
       params.stripDecorativeMedia ?? true
     );
 
+    await this.installCachedMmdbReader();
+
     const invokeLaunchOptions = async (
       geoipValue: boolean | string,
       constrainSmallScreen = false,
@@ -774,9 +925,9 @@ export class CamoufoxService {
               },
             }
           : {}),
-        // Tetap kirim proxy agar launchOptions tidak menjalankan probe IPv6 host (!proxy),
-        // sementara geoip diisi string IP segar (bukan true) agar tidak pernah menyentuh publicIPCache.
-        ...(proxyArg ? { proxy: proxyArg } : {}),
+        // Kirim proxy HANYA saat useGeo=true (mencegah probe IPv6 host di keepsIPv6,
+        // sekaligus menghilangkan LeakWarning proxy_without_geoip saat GeoIP OFF).
+        ...(useGeo && proxyArg ? { proxy: proxyArg } : {}),
         ...(useGeo ? { geoip: geoipValue } : { geoip: false }),
         ...(constrainSmallScreen
           ? {

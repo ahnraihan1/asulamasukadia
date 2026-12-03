@@ -2421,6 +2421,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           // non-fatal
         }
       }
+      // Panaskan cache MMDB GeoIP & model fpgen Camoufox SEKALI sebelum N worker berjalan serentak
+      await CamoufoxService.warmupEngine(camoufoxUseGeoIp).catch(() => {});
     }
 
     if (isFirefoxMainOrManual && useMasterWarmProfile) {
@@ -3428,58 +3430,61 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       }
     }
 
-    // Persiapkan profil worker di LUAR withBrowserLaunchGate agar disk I/O tidak memblokir spawn worker lain.
-    // Bila fastReset dari Master Profile yang sudah steril berhasil, skip pembersihan 8 SQLite redundant!
-    let initBaselineCookie: string | null = null;
-    if (useSyncWorkerProfile) {
-      if (hasMaster || info.mainProfileDir) {
-        const prep = prepareMainFirefoxProfileForWorker({
-          workerId,
-          profilesRootDir: this.getProfilesRootDir(),
-          customProfilePath: params.customFirefoxProfilePath,
-          forceCopy: true,
-          useMasterProfile: preferMaster,
-          fastReset: true,
-          workerFolderPrefix,
-        });
-        profileDirToUse = prep.profileDir;
-        if (prep.usedMasterProfile && prep.fastResetApplied) {
-          // Master Profile seharusnya steril; tetap verifikasi tidak ada sisa .ROBLOSECURITY, storage.sqlite origin, atau cache anti-bot sebelum launch
-          clearRobloxOriginFromStorageSqlite(profileDirToUse);
-          await purgePoisonedRoblox301CacheAsync(profileDirToUse);
-          let residualCookie = readRoblosecurityFromProfile(profileDirToUse);
-          if (residualCookie) {
-            clearRobloxAuthCookiesInSqlite(profileDirToUse);
-            residualCookie = readRoblosecurityFromProfile(profileDirToUse);
+    // Persiapkan profil worker & bundle identitas C++ Camoufox SECARA PARALEL di luar launch gate
+    // (hemat ~400-1000ms per akun karena I/O disk profil berjalan bersamaan dengan lookup exit IP + fpgen).
+    const effectiveProxyUrl = localBridge ? localBridge.url : params.proxy ? params.proxy.server : null;
+    const prepareWorkerProfileTask = async (): Promise<string | null> => {
+      if (useSyncWorkerProfile) {
+        let baseline: string | null = null;
+        if (hasMaster || info.mainProfileDir) {
+          const prep = prepareMainFirefoxProfileForWorker({
+            workerId,
+            profilesRootDir: this.getProfilesRootDir(),
+            customProfilePath: params.customFirefoxProfilePath,
+            forceCopy: true,
+            useMasterProfile: preferMaster,
+            fastReset: true,
+            workerFolderPrefix,
+          });
+          profileDirToUse = prep.profileDir;
+          if (prep.usedMasterProfile && prep.fastResetApplied) {
+            // Master Profile seharusnya steril; tetap verifikasi tidak ada sisa .ROBLOSECURITY, storage.sqlite origin, atau cache anti-bot sebelum launch
+            clearRobloxOriginFromStorageSqlite(profileDirToUse);
+            await purgePoisonedRoblox301CacheAsync(profileDirToUse);
+            let residualCookie = readRoblosecurityFromProfile(profileDirToUse);
+            if (residualCookie) {
+              clearRobloxAuthCookiesInSqlite(profileDirToUse);
+              residualCookie = readRoblosecurityFromProfile(profileDirToUse);
+            }
+            setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
+            baseline = residualCookie;
+          } else {
+            await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
+            setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
+            baseline = readRoblosecurityFromProfile(profileDirToUse);
           }
-          setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
-          initBaselineCookie = residualCookie;
         } else {
+          // Fallback khusus Camoufox bila VPS belum memiliki profil Firefox standar sama sekali
+          if (!fs.existsSync(predictedSyncDir)) {
+            fs.mkdirSync(predictedSyncDir, { recursive: true, mode: 0o700 });
+          }
+          profileDirToUse = predictedSyncDir;
           await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
           setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
-          initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
+          baseline = readRoblosecurityFromProfile(profileDirToUse);
         }
-      } else {
-        // Fallback khusus Camoufox bila VPS belum memiliki profil Firefox standar sama sekali
-        if (!fs.existsSync(predictedSyncDir)) {
-          fs.mkdirSync(predictedSyncDir, { recursive: true, mode: 0o700 });
-        }
-        profileDirToUse = predictedSyncDir;
-        await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
-        setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
-        initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
+        // Suntikkan ekstensi .xpi drop-in dari data/firefox_extensions/ ke profil worker sebelum dibuka
+        injectCustomFirefoxExtensionsIntoProfile(profileDirToUse);
+        await new Promise<void>((r) => setImmediate(r));
+        return baseline;
       }
-      // Suntikkan ekstensi .xpi drop-in dari data/firefox_extensions/ ke profil worker sebelum dibuka
       injectCustomFirefoxExtensionsIntoProfile(profileDirToUse);
-      await new Promise<void>((r) => setImmediate(r));
-    } else {
-      injectCustomFirefoxExtensionsIntoProfile(profileDirToUse);
-      initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
-    }
+      return readRoblosecurityFromProfile(profileDirToUse);
+    };
 
-    // Untuk Camoufox, hasilkan identitas perangkat C++ unik + GeoIP (di luar launch gate agar paralel cepat)
-    const effectiveProxyUrl = localBridge ? localBridge.url : params.proxy ? params.proxy.server : null;
+    let initBaselineCookie: string | null = null;
     let camoufoxBundle: Awaited<ReturnType<typeof CamoufoxService.buildManualLaunchBundle>> | null = null;
+
     if (isCamoufox) {
       this.updateStatus(candidate.id, {
         candidateId: candidate.id,
@@ -3487,18 +3492,23 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         workerId,
         browserVariant: label,
         status: 'LAUNCHING',
-        message: `Worker #${workerId}: Menyiapkan identitas C++ Camoufox${camoufoxUseGeoIp && effectiveProxyUrl ? ' + GeoIP proxy' : ''}${camoufoxHeadless ? ' (Headless)' : ''}...`,
+        message: `Worker #${workerId}: Menyiapkan profil & identitas C++ Camoufox${camoufoxUseGeoIp && effectiveProxyUrl ? ' + GeoIP proxy' : ''}${camoufoxHeadless ? ' (Headless)' : ''}...`,
       });
       try {
-        camoufoxBundle = await CamoufoxService.buildManualLaunchBundle({
-          executablePath: resolvedExecPath!,
-          proxyServer: effectiveProxyUrl,
-          useGeoIp: camoufoxUseGeoIp,
-          headless: camoufoxHeadless,
-          workerId,
-          tileRect: camoufoxHeadless ? null : (params.tileRect ?? null),
-          stripDecorativeMedia: dataSaver || blockHeavyMedia,
-        });
+        const [baseline, bundle] = await Promise.all([
+          prepareWorkerProfileTask(),
+          CamoufoxService.buildManualLaunchBundle({
+            executablePath: resolvedExecPath!,
+            proxyServer: effectiveProxyUrl,
+            useGeoIp: camoufoxUseGeoIp,
+            headless: camoufoxHeadless,
+            workerId,
+            tileRect: camoufoxHeadless ? null : (params.tileRect ?? null),
+            stripDecorativeMedia: dataSaver || blockHeavyMedia,
+          }),
+        ]);
+        initBaselineCookie = baseline;
+        camoufoxBundle = bundle;
       } catch (err) {
         return this.updateStatus(candidate.id, {
           status: 'ERROR',
@@ -3511,6 +3521,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           message: `Worker #${workerId}: Dihentikan sebelum membuka Camoufox.`,
         });
       }
+    } else {
+      initBaselineCookie = await prepareWorkerProfileTask();
     }
 
     const preparedSession = await this.withBrowserLaunchGate(async () => {
@@ -3734,7 +3746,20 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       }
 
       const mutatedUsername = this.consumeMutatedWorkerUsername(workerId, candidate.id);
-      const authInfo = await this.fetchAuthenticatedRobloxUser(cookie, bridge?.url);
+      // Tutup browser SEGERA secara paralel dengan verifikasi username Roblox agar /home langsung berhenti
+      // menyedot proxy, RAM ~450 MB segera bebas, dan menghemat ~500ms per akun berhasil!
+      const handleToClose = launchedHandle;
+      launchedHandle = null;
+      const [authInfo] = await Promise.all([
+        this.fetchAuthenticatedRobloxUser(cookie, bridge?.url),
+        closeFirefoxManualInstance({
+          profileDir: profileDirToUse,
+          spawnedPid: handleToClose.pid,
+          usedIsolatedInstance: handleToClose.usedIsolatedInstance,
+          wasMainProfileLockedBeforeLaunch: handleToClose.wasMainProfileLockedBeforeLaunch,
+          processName: procName,
+        }),
+      ]);
       const finalUsername = authInfo.name || mutatedUsername || candidate.candidate_username;
       const finalUserId = authInfo.id || this.generateFallbackRobloxUserId();
       const formattedLine = `${finalUsername}:${password}:${cookie}`;
@@ -3754,15 +3779,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       this.appendExportFile(formattedLine);
 
-      // Tutup browser otomatis setelah berhasil daftar & redirect ke /home, lalu bersihkan cookie Roblox agar siap membuka browser berikutnya
-      await closeFirefoxManualInstance({
-        profileDir: profileDirToUse,
-        spawnedPid: launchedHandle.pid,
-        usedIsolatedInstance: launchedHandle.usedIsolatedInstance,
-        wasMainProfileLockedBeforeLaunch: launchedHandle.wasMainProfileLockedBeforeLaunch,
-        processName: procName,
-      });
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, 100));
       await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
 
       return this.updateStatus(candidate.id, {

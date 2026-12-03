@@ -1146,6 +1146,35 @@ export function buildFirefoxDataSaverPrefs(enabled = true): string[] {
 }
 
 /**
+ * Optimasi RAM, jumlah proses OS, & ukuran disk khusus worker Camoufox (tanpa menyentuh
+ * WebGL, Canvas, AudioContext, screen, navigator, fonts, atau C++ MaskConfig Camoufox):
+ * - Mematikan proses RDD video-decoder terpisah (hemat 1 proses OS & ~20 MB RAM/worker).
+ * - Membatasi surfacecache gambar & memory cache (16 MB) serta disk cache ke 28 MB
+ *   (CreateAccount hanya memakai ~7 MB aset statis JS/CSS/font → 4x ruang aman).
+ * - Mematikan proses konten idle (`keepProcessesAlive = 0`) & membatasi koneksi persisten/server.
+ */
+export function buildCamoufoxPerfPrefs(): string[] {
+  return [
+    'user_pref("media.rdd-process.enabled", false);',
+    'user_pref("media.hardware-video-decoding.enabled", false);',
+    'user_pref("browser.cache.disk.capacity", 28672);',
+    'user_pref("browser.cache.memory.capacity", 16384);',
+    'user_pref("image.mem.surfacecache.max_size_kb", 16384);',
+    'user_pref("image.mem.discardable", true);',
+    'user_pref("image.mem.min_discard_timeout_ms", 5000);',
+    'user_pref("media.memory_cache_max_size", 4096);',
+    'user_pref("media.cache_size", 4096);',
+    'user_pref("dom.ipc.keepProcessesAlive.web", 0);',
+    'user_pref("dom.ipc.keepProcessesAlive.webIsolated", 0);',
+    'user_pref("browser.tabs.unloadOnLowMemory", true);',
+    'user_pref("network.http.max-persistent-connections-per-server", 4);',
+    'user_pref("browser.places.interactions.enabled", false);',
+    'user_pref("places.history.expiration.transient_current_max_pages", 500);',
+    'user_pref("browser.shell.checkDefaultBrowser", false);',
+  ];
+}
+
+/**
  * Finds an available local TCP port for Marionette.
  */
 async function getFreeTcpPort(): Promise<number> {

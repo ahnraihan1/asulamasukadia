@@ -6,6 +6,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import {
   applyWindowRectAccountJitter,
+  buildCamoufoxPerfPrefs,
   buildFirefoxDataSaverPrefs,
   buildFirefoxDisableWebAuthnPrefs,
   buildFirefoxUniqueAccountFingerprintPrefs,
@@ -116,6 +117,9 @@ export function openFirefoxNormally(params: {
       prefsLines.push(...buildFirefoxUniqueAccountFingerprintPrefs());
     }
     prefsLines.push(...buildFirefoxDataSaverPrefs(dataSaver));
+    if (isCamoufox) {
+      prefsLines.push(...buildCamoufoxPerfPrefs());
+    }
   }
 
   if (prefsLines.length > 0) {
@@ -242,12 +246,12 @@ export async function closeFirefoxManualInstance(params: {
     // 1. Jalur cepat native tanpa PowerShell/WMI bila PID proses Firefox/Camoufox diketahui
     if (rootPid) {
       await execTaskkillAsync(['/PID', String(rootPid)]);
-      if (await waitForProfileUnlock(params.profileDir, 2800, 180)) {
-        await new Promise((r) => setTimeout(r, 150));
+      if (await waitForProfileUnlock(params.profileDir, 2400, 100)) {
+        await new Promise((r) => setTimeout(r, 80));
         return true;
       }
       await execTaskkillAsync(['/T', '/F', '/PID', String(rootPid)]);
-      if (await waitForProfileUnlock(params.profileDir, 1200, 180)) {
+      if (await waitForProfileUnlock(params.profileDir, 1200, 100)) {
         return true;
       }
     }
@@ -257,8 +261,8 @@ export async function closeFirefoxManualInstance(params: {
       { cmd: 'close_by_token', procName, token: matchToken, rootPid, force: false },
       3500
     );
-    if (await waitForProfileUnlock(params.profileDir, 2400, 200)) {
-      await new Promise((r) => setTimeout(r, 150));
+    if (await waitForProfileUnlock(params.profileDir, 2200, 120)) {
+      await new Promise((r) => setTimeout(r, 80));
       return true;
     }
 
@@ -2138,11 +2142,19 @@ export function createOrSyncMasterCamoufoxProfile(params: {
   sanitizeFirefoxProfileForMaster(masterCamDir);
   purgePoisonedRoblox301Cache(masterCamDir);
 
-  for (const stale of ['compatibility.ini', 'addonStartup.json.lz4']) {
+  for (const stale of [
+    'compatibility.ini',
+    'addonStartup.json.lz4',
+    'startupCache',
+    'shader-cache',
+    'thumbnails',
+    'crashes',
+    'minidumps',
+  ]) {
     const p = path.join(masterCamDir, stale);
     if (fs.existsSync(p)) {
       try {
-        fs.rmSync(p, { force: true });
+        fs.rmSync(p, { recursive: true, force: true });
       } catch {
         // ignore
       }
