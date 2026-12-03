@@ -156,6 +156,18 @@ export type BrowserVariant =
   | 'CHROMIUM'
   | 'ROTATE';
 
+export interface MasterCamoufoxProfileStatus {
+  exists: boolean;
+  masterProfileDir: string;
+  sourceProfileDir: string | null;
+  locked: boolean;
+  extensionCount: number;
+  compatibleExtStorageCount: number;
+  incompatibleSourceDetected: boolean;
+  extensionStorageReady: boolean;
+  updatedAt: string | null;
+}
+
 export interface CamoufoxStatus {
   installed: boolean;
   executablePath: string | null;
@@ -165,6 +177,7 @@ export interface CamoufoxStatus {
   installMessage: string | null;
   installError: string | null;
   updatedAt: string;
+  masterProfile?: MasterCamoufoxProfileStatus;
 }
 
 export interface MasterFirefoxProfileStatus {

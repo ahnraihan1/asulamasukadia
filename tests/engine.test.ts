@@ -28,15 +28,20 @@ import {
   buildFirefoxDataSaverPrefs,
   buildFirefoxDisableWebAuthnPrefs,
   buildFirefoxUniqueAccountFingerprintPrefs,
+  CAMOUFOX_MAX_IDB_USER_VERSION,
   FIREFOX_PROXY_BYPASS_LIST,
+  getMasterCamoufoxProfileDir,
   prepareMainFirefoxProfileForWorker,
+  readSqliteUserVersionFast,
 } from '../src/server/services/firefoxMarionetteDriver.js';
 import {
   cleanFirefoxWorkerRobloxTracesAsync,
   clearRobloxAndCaptchaStorage,
   clearRobloxAuthCookiesInSqlite,
   clearRobloxPlacesHistoryInSqlite,
+  createOrSyncMasterCamoufoxProfile,
   createOrSyncMasterFirefoxProfile,
+  getMasterCamoufoxProfileStatus,
   getMasterFirefoxProfileStatus,
   hasRecentRobloxHomeVisit,
   hasRecentRobloxHomeVisitAsync,
@@ -4477,6 +4482,102 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         fs.writeFileSync(path.join(tmpSrcProf, 'extensions', 'violentmonkey.xpi'), 'stub-xpi');
         fs.writeFileSync(path.join(tmpSrcProf, 'compatibility.ini'), '[Compatibility]\nLastVersion=135.0\n');
         fs.writeFileSync(path.join(tmpSrcProf, 'prefs.js'), 'user_pref("extensions.activeThemeID", "default");\n');
+
+        // Simulasikan IDB ekstensi Firefox 161 (user_version=432) yang tidak kompatibel dengan Camoufox 158 (max 416)
+        const ff161ExtIdbDir = path.join(
+          tmpSrcProf,
+          'storage',
+          'default',
+          'moz-extension+++vm-uuid-1^userContextId=4294967295',
+          'idb'
+        );
+        fs.mkdirSync(ff161ExtIdbDir, { recursive: true });
+        const ff161DbPath = path.join(ff161ExtIdbDir, '3647222921wleabcEoxlt-eengsairo.sqlite');
+        const ff161Db = new DatabaseSync(ff161DbPath);
+        ff161Db.exec(
+          'PRAGMA user_version = 432; CREATE TABLE object_data (object_store_id INT, key BLOB, data BLOB); INSERT INTO object_data VALUES (1, X\'01\', X\'02\');'
+        );
+        ff161Db.close();
+        expect(readSqliteUserVersionFast(ff161DbPath)).toBe(432);
+
+        // Gunakan isolasi root sementara untuk menguji Master Camoufox Profile tanpa menyentuh data/ nyata
+        const tmpRootBase = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-cam-root-'));
+        const tmpProfilesRoot = path.join(tmpRootBase, 'worker_profiles');
+        fs.mkdirSync(tmpProfilesRoot, { recursive: true });
+        try {
+          const camMaster1 = createOrSyncMasterCamoufoxProfile({
+            sourceProfilePath: tmpSrcProf,
+            profilesRootDir: tmpProfilesRoot,
+          });
+          expect(camMaster1.exists).toBe(true);
+          expect(camMaster1.incompatibleSourceDetected).toBe(true);
+          expect(camMaster1.extensionStorageReady).toBe(false);
+          const camMasterDir = getMasterCamoufoxProfileDir(tmpProfilesRoot);
+          expect(fs.existsSync(path.join(camMasterDir, 'extensions', 'violentmonkey.xpi'))).toBe(true);
+          // IDB versi 432 TIDAK boleh ikut disalin ke master_camoufox_profile
+          expect(
+            fs.existsSync(
+              path.join(
+                camMasterDir,
+                'storage',
+                'default',
+                'moz-extension+++vm-uuid-1^userContextId=4294967295'
+              )
+            )
+          ).toBe(false);
+
+          // Simulasikan setelah operator menjalankan Setup Master Camoufox: Camoufox 158 menulis IDB user_version=416
+          const nativeIdbDir = path.join(
+            camMasterDir,
+            'storage',
+            'default',
+            'moz-extension+++vm-uuid-1^userContextId=4294967295',
+            'idb'
+          );
+          fs.mkdirSync(nativeIdbDir, { recursive: true });
+          const nativeDbPath = path.join(nativeIdbDir, '3647222921wleabcEoxlt-eengsairo.sqlite');
+          const nativeDb = new DatabaseSync(nativeDbPath);
+          nativeDb.exec(
+            `PRAGMA user_version = ${CAMOUFOX_MAX_IDB_USER_VERSION}; CREATE TABLE object_data (object_store_id INT, key BLOB, data BLOB); INSERT INTO object_data VALUES (1, X'AA', X'BB');`
+          );
+          nativeDb.close();
+          expect(readSqliteUserVersionFast(nativeDbPath)).toBe(CAMOUFOX_MAX_IDB_USER_VERSION);
+
+          const readyStatus = getMasterCamoufoxProfileStatus(tmpProfilesRoot);
+          expect(readyStatus.extensionStorageReady).toBe(true);
+          expect(readyStatus.compatibleExtStorageCount).toBe(1);
+
+          // Sync ulang dari Firefox 161 (432) HARUS tetap mempertahankan storage native Camoufox (416)!
+          const afterResync = createOrSyncMasterCamoufoxProfile({
+            sourceProfilePath: tmpSrcProf,
+            profilesRootDir: tmpProfilesRoot,
+          });
+          expect(afterResync.extensionStorageReady).toBe(true);
+          expect(readSqliteUserVersionFast(nativeDbPath)).toBe(CAMOUFOX_MAX_IDB_USER_VERSION);
+
+          // Worker Camoufox otomatis mewarisi storage native Camoufox (416) dari master_camoufox_profile
+          const syncedFromCamMaster = prepareMainFirefoxProfileForWorker({
+            workerId: 97,
+            profilesRootDir: tmpProfilesRoot,
+            customProfilePath: tmpSrcProf,
+            forceCopy: true,
+            useMasterProfile: true,
+            workerFolderPrefix: 'camoufox_sync_worker',
+          });
+          const workerNativeDb = path.join(
+            syncedFromCamMaster.profileDir,
+            'storage',
+            'default',
+            'moz-extension+++vm-uuid-1^userContextId=4294967295',
+            'idb',
+            '3647222921wleabcEoxlt-eengsairo.sqlite'
+          );
+          expect(fs.existsSync(workerNativeDb)).toBe(true);
+          expect(readSqliteUserVersionFast(workerNativeDb)).toBe(CAMOUFOX_MAX_IDB_USER_VERSION);
+          expect(fs.existsSync(path.join(syncedFromCamMaster.profileDir, 'compatibility.ini'))).toBe(false);
+        } finally {
+          fs.rmSync(tmpRootBase, { recursive: true, force: true });
+        }
 
         const synced = prepareMainFirefoxProfileForWorker({
           workerId: 97,

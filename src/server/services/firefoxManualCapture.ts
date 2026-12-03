@@ -8,14 +8,18 @@ import {
   buildFirefoxDataSaverPrefs,
   buildFirefoxDisableWebAuthnPrefs,
   buildFirefoxUniqueAccountFingerprintPrefs,
+  CAMOUFOX_MAX_IDB_USER_VERSION,
   copyFirefoxProfileSnapshot,
   detectFirefoxProfiles,
   FIREFOX_PROXY_BYPASS_LIST,
+  getMasterCamoufoxProfileDir,
   getMasterFirefoxProfileDir,
   hasValidMasterFirefoxProfile,
+  inspectProfileExtensionIdbCompatibility,
   isFirefoxProfileLocked,
   MASTER_PROFILE_META_FILE,
   removeStaleFirefoxSessionFiles,
+  stripIncompatibleCamoufoxExtensionStorage,
 } from './firefoxMarionetteDriver.js';
 import {
   applyWin32WindowRect,
@@ -1561,5 +1565,254 @@ export function getMasterFirefoxProfileStatus(
     robloxCookiesCount: stats.robloxCookiesCount,
     extensionCount: stats.extensionCount,
     lastSanitizedRemoved: meta.lastSanitizedRemoved,
+  };
+}
+
+export interface MasterCamoufoxProfileStatus {
+  exists: boolean;
+  masterProfileDir: string;
+  sourceProfileDir: string | null;
+  locked: boolean;
+  extensionCount: number;
+  compatibleExtStorageCount: number;
+  incompatibleSourceDetected: boolean;
+  extensionStorageReady: boolean;
+  updatedAt: string | null;
+}
+
+/**
+ * Menghitung jumlah folder storage lokal ekstensi (`storage/default/moz-extension+++*^userContextId=4294967295`)
+ * yang memiliki database IndexedDB kompatibel dengan Camoufox (`user_version <= 416`) dan berisi minimal 1 baris data.
+ */
+function countReadyCamoufoxExtensionStorages(profileDir: string): number {
+  const sd = path.join(profileDir, 'storage', 'default');
+  if (!fs.existsSync(sd)) return 0;
+  let ready = 0;
+  try {
+    for (const entry of fs.readdirSync(sd)) {
+      if (!entry.startsWith('moz-extension+++')) continue;
+      const idbDir = path.join(sd, entry, 'idb');
+      if (!fs.existsSync(idbDir)) continue;
+      for (const f of fs.readdirSync(idbDir)) {
+        if (!f.endsWith('.sqlite')) continue;
+        const fp = path.join(idbDir, f);
+        const compat = inspectProfileExtensionIdbCompatibility(
+          profileDir,
+          CAMOUFOX_MAX_IDB_USER_VERSION
+        );
+        if (compat.incompatibleCount > 0) continue;
+        const count = openSqliteCopyReadonly(
+          fp,
+          (sdb) => {
+            const row = sdb.prepare('SELECT COUNT(*) AS c FROM object_data').get() as
+              | { c?: number }
+              | undefined;
+            return Number(row?.c ?? 0);
+          },
+          0
+        );
+        if (count > 0) {
+          ready++;
+          break;
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return ready;
+}
+
+/**
+ * Membuat atau menyinkronkan Master Warm Profile KHUSUS Camoufox (`data/master_camoufox_profile`).
+ * - Mewarisi `.xpi` ekstensi (Violentmonkey, OMOcaptcha, dll.), history non-Roblox (`places.sqlite`),
+ *   dan cookie non-Roblox (`cookies.sqlite`) dari Firefox Utama / Master Firefox Profile.
+ * - Secara otomatis MENOLAK menyalin IndexedDB ekstensi versi lebih baru dari Camoufox (mis. Firefox 161
+ *   `user_version=432` -> Camoufox 158 max `416`) agar Violentmonkey & OMOcaptcha tidak crash.
+ * - Jika `master_camoufox_profile` sudah memiliki storage ekstensi native Camoufox (`user_version <= 416`),
+ *   storage tersebut SELALU DIPERTAHANKAN agar Userscript & API key OMOcaptcha tidak terhapus!
+ */
+export function createOrSyncMasterCamoufoxProfile(params: {
+  sourceProfilePath?: string;
+  profilesRootDir?: string;
+} = {}): MasterCamoufoxProfileStatus {
+  const masterCamDir = getMasterCamoufoxProfileDir(params.profilesRootDir);
+  if (isFirefoxProfileLocked(masterCamDir)) {
+    throw new Error(
+      'Master Camoufox Profile sedang terbuka (jendela Setup Ekstensi masih aktif). Tutup jendela Camoufox Setup dulu lalu coba lagi.'
+    );
+  }
+
+  const ffMasterDir = getMasterFirefoxProfileDir(params.profilesRootDir);
+  const detected = detectFirefoxProfiles(params.sourceProfilePath);
+  const sourceDir =
+    (params.sourceProfilePath && fs.existsSync(path.join(params.sourceProfilePath, 'prefs.js'))
+      ? params.sourceProfilePath
+      : null) ||
+    (hasValidMasterFirefoxProfile(ffMasterDir) ? ffMasterDir : null) ||
+    (detected.mainProfileDir && fs.existsSync(path.join(detected.mainProfileDir, 'prefs.js'))
+      ? detected.mainProfileDir
+      : null);
+
+  let incompatibleSourceDetected = false;
+  if (sourceDir && path.resolve(sourceDir).toLowerCase() !== path.resolve(masterCamDir).toLowerCase()) {
+    const srcCompat = inspectProfileExtensionIdbCompatibility(
+      sourceDir,
+      CAMOUFOX_MAX_IDB_USER_VERSION
+    );
+    incompatibleSourceDetected = srcCompat.incompatibleCount > 0;
+
+    // Cek apakah Master Camoufox sudah memiliki storage ekstensi native Camoufox (user_version <= 416)
+    const hadNativeExtStorage =
+      fs.existsSync(masterCamDir) && countReadyCamoufoxExtensionStorages(masterCamDir) > 0;
+
+    copyFirefoxProfileSnapshot({
+      sourceDir,
+      targetDir: masterCamDir,
+      skipExtensions: false,
+      onlyMutableState: false,
+      preserveExistingKeys: hadNativeExtStorage,
+      maxExtIdbUserVersion: CAMOUFOX_MAX_IDB_USER_VERSION,
+      preserveCompatibleExtStorage: true,
+    });
+  } else if (!fs.existsSync(masterCamDir)) {
+    fs.mkdirSync(masterCamDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(masterCamDir, 'prefs.js'), '', 'utf8');
+  }
+
+  stripIncompatibleCamoufoxExtensionStorage(masterCamDir, CAMOUFOX_MAX_IDB_USER_VERSION);
+  sanitizeFirefoxProfileForMaster(masterCamDir);
+  purgePoisonedRoblox301Cache(masterCamDir);
+
+  for (const stale of ['compatibility.ini', 'addonStartup.json.lz4']) {
+    const p = path.join(masterCamDir, stale);
+    if (fs.existsSync(p)) {
+      try {
+        fs.rmSync(p, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // Pastikan user.js di Master Camoufox bebas proxy (network.proxy.type = 0) & izinkan semua ekstensi
+  try {
+    const setupPrefs = [
+      'user_pref("network.proxy.type", 0);',
+      'user_pref("extensions.autoDisableScopes", 0);',
+      'user_pref("extensions.enabledScopes", 15);',
+      ...buildFirefoxDisableWebAuthnPrefs(),
+    ];
+    fs.writeFileSync(path.join(masterCamDir, 'user.js'), `${setupPrefs.join('\n')}\n`, 'utf8');
+  } catch {
+    // ignore
+  }
+
+  const nowIso = new Date().toISOString();
+  const status = getMasterCamoufoxProfileStatus(
+    params.profilesRootDir,
+    sourceDir,
+    incompatibleSourceDetected
+  );
+  const savedMeta = {
+    ...status,
+    sourceProfileDir: sourceDir,
+    incompatibleSourceDetected,
+    updatedAt: nowIso,
+  };
+  try {
+    fs.writeFileSync(
+      path.join(masterCamDir, MASTER_PROFILE_META_FILE),
+      JSON.stringify(savedMeta, null, 2),
+      'utf8'
+    );
+  } catch {
+    // ignore
+  }
+  return savedMeta;
+}
+
+/**
+ * Mengembalikan status terkini Master Profile khusus Camoufox (`data/master_camoufox_profile`).
+ */
+export function getMasterCamoufoxProfileStatus(
+  profilesRootDir?: string,
+  overrideSourceDir?: string | null,
+  overrideIncompatible?: boolean
+): MasterCamoufoxProfileStatus {
+  const masterProfileDir = getMasterCamoufoxProfileDir(profilesRootDir);
+  const exists = hasValidMasterFirefoxProfile(masterProfileDir);
+  const locked = exists && isFirefoxProfileLocked(masterProfileDir);
+
+  let incompatibleSourceDetected = Boolean(overrideIncompatible);
+  let metaSource: string | null = overrideSourceDir ?? null;
+  let updatedAt: string | null = null;
+
+  if (exists) {
+    const metaPath = path.join(masterProfileDir, MASTER_PROFILE_META_FILE);
+    if (fs.existsSync(metaPath)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as Partial<MasterCamoufoxProfileStatus>;
+        if (metaSource === null) metaSource = meta.sourceProfileDir ?? null;
+        if (!overrideIncompatible && typeof meta.incompatibleSourceDetected === 'boolean') {
+          incompatibleSourceDetected = meta.incompatibleSourceDetected;
+        }
+        updatedAt = meta.updatedAt ?? null;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  if (!incompatibleSourceDetected) {
+    const ffMasterDir = getMasterFirefoxProfileDir(profilesRootDir);
+    const checkDir = hasValidMasterFirefoxProfile(ffMasterDir)
+      ? ffMasterDir
+      : detectFirefoxProfiles().mainProfileDir;
+    if (checkDir) {
+      const srcCompat = inspectProfileExtensionIdbCompatibility(
+        checkDir,
+        CAMOUFOX_MAX_IDB_USER_VERSION
+      );
+      if (srcCompat.incompatibleCount > 0) {
+        incompatibleSourceDetected = true;
+      }
+    }
+  }
+
+  if (!exists) {
+    return {
+      exists: false,
+      masterProfileDir,
+      sourceProfileDir: metaSource,
+      locked: false,
+      extensionCount: 0,
+      compatibleExtStorageCount: 0,
+      incompatibleSourceDetected,
+      extensionStorageReady: false,
+      updatedAt: null,
+    };
+  }
+
+  const stats = inspectFirefoxProfileStats(masterProfileDir);
+  const compatibleExtStorageCount = countReadyCamoufoxExtensionStorages(masterProfileDir);
+  const compatSelf = inspectProfileExtensionIdbCompatibility(
+    masterProfileDir,
+    CAMOUFOX_MAX_IDB_USER_VERSION
+  );
+  const extensionStorageReady =
+    compatSelf.incompatibleCount === 0 &&
+    (stats.extensionCount === 0 || compatibleExtStorageCount > 0);
+
+  return {
+    exists: true,
+    masterProfileDir,
+    sourceProfileDir: metaSource,
+    locked,
+    extensionCount: stats.extensionCount,
+    compatibleExtStorageCount,
+    incompatibleSourceDetected,
+    extensionStorageReady,
+    updatedAt,
   };
 }

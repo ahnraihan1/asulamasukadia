@@ -111,6 +111,7 @@ export function App() {
     () => Boolean(savedCfg.camoufoxHeadless)
   );
   const [installingCamoufox, setInstallingCamoufox] = useState(false);
+  const [openingCamoufoxSetup, setOpeningCamoufoxSetup] = useState(false);
   const [syncingMasterProfile, setSyncingMasterProfile] = useState(false);
   const [resettingWorkerProfiles, setResettingWorkerProfiles] = useState(false);
   const [chromeExtInfo, setChromeExtInfo] = useState<ChromeExtensionInfo | null>(null);
@@ -746,6 +747,7 @@ export function App() {
         | 'SYNC_MASTER_PROFILE'
         | 'RESET_PROFILES'
         | 'INSTALL_CAMOUFOX'
+        | 'OPEN_CAMOUFOX_MASTER_SETUP'
         | 'GET_STATE',
       payload: Record<string, unknown> = {}
     ): Promise<{ commandId: string; ok: boolean; data?: T; node: RemoteWorkerNode | null }> => {
@@ -1600,17 +1602,84 @@ export function App() {
     }
   };
 
+  const handleOpenCamoufoxMasterSetup = async () => {
+    if (openingCamoufoxSetup) return;
+    setOpeningCamoufoxSetup(true);
+    try {
+      if (isControllingRemote && selectedRemoteNode) {
+        await dispatchRemoteVpsCommand<CamoufoxStatus>(
+          selectedRemoteNode.nodeId,
+          'OPEN_CAMOUFOX_MASTER_SETUP',
+          {
+            sourceProfilePath: effectiveCustomFirefoxPath.trim() || undefined,
+          }
+        );
+        showToast(
+          'success',
+          `[${selectedRemoteNode.vpsLabel}] Jendela Setup Master Camoufox dibuka di desktop VPS! Klik Install Userscript + isi API key OMOcaptcha, lalu tutup jendela.`
+        );
+        return;
+      }
+
+      const res = await api.request<CamoufoxStatus>('/registration/camoufox/master-setup', {
+        method: 'POST',
+        body: JSON.stringify({
+          sourceProfilePath: customFirefoxProfilePath.trim() || undefined,
+        }),
+      });
+      setFirefoxProfileInfo((prev) => (prev ? { ...prev, camoufox: res.data } : prev));
+      showToast(
+        'success',
+        'Jendela Setup Master Camoufox dibuka! Klik Install Userscript di Violentmonkey + masukkan API key OMOcaptcha, lalu tutup jendela Camoufox.'
+      );
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Gagal membuka jendela Setup Master Camoufox'
+      );
+    } finally {
+      setOpeningCamoufoxSetup(false);
+    }
+  };
+
+  const handleRefreshCamoufoxStatus = async () => {
+    try {
+      if (isControllingRemote && selectedRemoteNode) {
+        await dispatchRemoteVpsCommand(selectedRemoteNode.nodeId, 'GET_STATE', {});
+        showToast('success', `[${selectedRemoteNode.vpsLabel}] Status Camoufox diperbarui.`);
+        return;
+      }
+      const res = await api.request<CamoufoxStatus>('/registration/camoufox-info');
+      setFirefoxProfileInfo((prev) => (prev ? { ...prev, camoufox: res.data } : prev));
+      showToast(
+        'success',
+        res.data.masterProfile?.extensionStorageReady
+          ? 'Master Camoufox SIAP! Violentmonkey & OMOcaptcha sudah aktif untuk semua worker.'
+          : 'Status Camoufox diperbarui.'
+      );
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Gagal memperbarui status Camoufox'
+      );
+    }
+  };
+
   useEffect(() => {
-    if (!user || isControllingRemote || !firefoxProfileInfo?.camoufox?.installing) {
+    const camou = firefoxProfileInfo?.camoufox;
+    const shouldPoll = Boolean(camou?.installing || camou?.masterProfile?.locked);
+    if (!user || isControllingRemote || !shouldPoll) {
       return;
     }
+    const wasInstalling = Boolean(camou?.installing);
+    const wasSetupLocked = Boolean(camou?.masterProfile?.locked);
     let active = true;
     const timer = window.setInterval(async () => {
       try {
         const res = await api.request<CamoufoxStatus>('/registration/camoufox-info');
         if (!active) return;
         setFirefoxProfileInfo((prev) => (prev ? { ...prev, camoufox: res.data } : prev));
-        if (!res.data.installing) {
+        if (wasInstalling && !res.data.installing) {
           if (res.data.installed && !res.data.installError) {
             showToast(
               'success',
@@ -1620,15 +1689,29 @@ export function App() {
             showToast('error', `Gagal memasang Camoufox: ${res.data.installError}`);
           }
         }
+        if (wasSetupLocked && !res.data.masterProfile?.locked) {
+          showToast(
+            'success',
+            res.data.masterProfile?.extensionStorageReady
+              ? 'Setup Master Camoufox selesai! Seluruh worker kini mewarisi Violentmonkey & OMOcaptcha.'
+              : 'Jendela Setup Master Camoufox ditutup.'
+          );
+        }
       } catch {
-        // ignore transient poll errors while downloading
+        // ignore transient poll errors
       }
     }, 2500);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [user, isControllingRemote, firefoxProfileInfo?.camoufox?.installing, showToast]);
+  }, [
+    user,
+    isControllingRemote,
+    firefoxProfileInfo?.camoufox?.installing,
+    firefoxProfileInfo?.camoufox?.masterProfile?.locked,
+    showToast,
+  ]);
 
   const handleSyncMasterFirefoxProfile = async () => {
     setSyncingMasterProfile(true);
@@ -2821,6 +2904,9 @@ export function App() {
             installingCamoufox || Boolean(effectiveFirefoxProfileInfo?.camoufox?.installing)
           }
           onInstallCamoufox={(replace) => void handleInstallCamoufox(replace)}
+          openingCamoufoxSetup={openingCamoufoxSetup}
+          onOpenCamoufoxMasterSetup={() => void handleOpenCamoufoxMasterSetup()}
+          onRefreshCamoufoxStatus={() => void handleRefreshCamoufoxStatus()}
           syncingMasterProfile={syncingMasterProfile}
           onSyncMasterProfile={() => void handleSyncMasterFirefoxProfile()}
           chromeExtInfo={chromeExtInfo}

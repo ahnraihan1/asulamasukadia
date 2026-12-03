@@ -1,4 +1,5 @@
 import { chromium, firefox, BrowserContext } from 'playwright';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -16,6 +17,7 @@ import {
   detectInstalledFirefoxExecutable,
   FirefoxMarionetteSession,
   FirefoxProfileInfo,
+  getMasterCamoufoxProfileDir,
   getMasterFirefoxProfileDir,
   hasValidMasterFirefoxProfile,
   isFirefoxProfileLocked,
@@ -30,9 +32,12 @@ import {
   clearRobloxOriginFromStorageSqlite,
   clearRobloxPlacesHistoryInSqlite,
   closeFirefoxManualInstance,
+  createOrSyncMasterCamoufoxProfile,
   createOrSyncMasterFirefoxProfile,
+  getMasterCamoufoxProfileStatus,
   getMasterFirefoxProfileStatus,
   hasRecentRobloxHomeVisitAsync,
+  MasterCamoufoxProfileStatus,
   MasterFirefoxProfileStatus,
   openFirefoxNormally,
   purgePoisonedRoblox301Cache,
@@ -637,7 +642,7 @@ export class BrowserAssistService {
   ): FirefoxProfileInfo & { masterProfile: MasterFirefoxProfileStatus; camoufox: CamoufoxStatus } {
     const base = detectFirefoxProfiles(customPath);
     const masterProfile = getMasterFirefoxProfileStatus(this.getProfilesRootDir());
-    const camoufox = CamoufoxService.getStatus();
+    const camoufox = this.getCamoufoxStatus();
     return {
       ...base,
       masterProfile,
@@ -646,21 +651,88 @@ export class BrowserAssistService {
   }
 
   public static getCamoufoxStatus(): CamoufoxStatus {
-    return CamoufoxService.getStatus();
+    return {
+      ...CamoufoxService.getStatus(),
+      masterProfile: getMasterCamoufoxProfileStatus(this.getProfilesRootDir()),
+    };
   }
 
   public static startCamoufoxInstall(replace = false): CamoufoxStatus {
-    return CamoufoxService.startInstallInBackground(replace);
+    return {
+      ...CamoufoxService.startInstallInBackground(replace),
+      masterProfile: getMasterCamoufoxProfileStatus(this.getProfilesRootDir()),
+    };
+  }
+
+  public static syncMasterCamoufoxProfile(
+    sourceProfilePath?: string
+  ): MasterCamoufoxProfileStatus {
+    return createOrSyncMasterCamoufoxProfile({
+      sourceProfilePath,
+      profilesRootDir: this.getProfilesRootDir(),
+    });
+  }
+
+  /**
+   * Membuka 1 jendela Camoufox normal (visible, tanpa proxy) langsung pada `data/master_camoufox_profile`
+   * menuju URL userscript RAGE & `about:addons` agar operator cukup 1x klik Install Userscript di Violentmonkey
+   * dan memasukkan API key OMOcaptcha — lalu ditutup agar seluruh worker Camoufox (Headed/Headless) mewarisinya.
+   */
+  public static openMasterCamoufoxForSetup(params: {
+    sourceProfilePath?: string;
+    apiBaseUrl?: string;
+  } = {}): CamoufoxStatus {
+    const det = CamoufoxService.detectExecutable();
+    if (!det.executablePath) {
+      throw new Error(
+        'Binary Camoufox belum terpasang di mesin ini. Klik "DOWNLOAD CAMOUFOX" terlebih dahulu.'
+      );
+    }
+
+    const masterCamDir = getMasterCamoufoxProfileDir(this.getProfilesRootDir());
+    if (!isFirefoxProfileLocked(masterCamDir)) {
+      createOrSyncMasterCamoufoxProfile({
+        sourceProfilePath: params.sourceProfilePath,
+        profilesRootDir: this.getProfilesRootDir(),
+      });
+    }
+
+    const baseUrl = (params.apiBaseUrl || 'http://127.0.0.1:4000').replace(/\/+$/, '');
+    const userscriptUrl = `${baseUrl}/api/v1/registration/rage-autofill.user.js`;
+    const child = spawn(
+      det.executablePath,
+      ['-no-remote', '-new-instance', '-profile', masterCamDir, userscriptUrl, 'about:addons'],
+      {
+        detached: true,
+        stdio: 'ignore',
+      }
+    );
+    child.unref();
+
+    return this.getCamoufoxStatus();
   }
 
   public static syncMasterFirefoxProfile(
     sourceProfilePath?: string
   ): MasterFirefoxProfileStatus {
-    return createOrSyncMasterFirefoxProfile({
+    const status = createOrSyncMasterFirefoxProfile({
       sourceProfilePath,
       profilesRootDir: this.getProfilesRootDir(),
       resetExisting: true,
     });
+    // Ikut menyegarkan .xpi & history non-Roblox ke Master Camoufox (tetap mempertahankan storage native Camoufox)
+    try {
+      const camDir = getMasterCamoufoxProfileDir(this.getProfilesRootDir());
+      if (hasValidMasterFirefoxProfile(camDir) && !isFirefoxProfileLocked(camDir)) {
+        createOrSyncMasterCamoufoxProfile({
+          sourceProfilePath,
+          profilesRootDir: this.getProfilesRootDir(),
+        });
+      }
+    } catch {
+      // non-fatal
+    }
+    return status;
   }
 
   private static batchState: BatchRunState = {
@@ -2058,6 +2130,22 @@ export class BrowserAssistService {
             : 'Binary Camoufox belum terpasang di VPS ini. Klik tombol "DOWNLOAD CAMOUFOX" di panel Browser terlebih dahulu.'
         );
       }
+      const camMasterDir = getMasterCamoufoxProfileDir(this.getProfilesRootDir());
+      if (isFirefoxProfileLocked(camMasterDir)) {
+        throw new Error(
+          'Jendela Setup Master Camoufox masih terbuka. Tutup jendela Camoufox Setup dulu agar setting Violentmonkey & OMOcaptcha tersimpan sebelum menjalankan worker!'
+        );
+      }
+      if (!hasValidMasterFirefoxProfile(camMasterDir)) {
+        try {
+          createOrSyncMasterCamoufoxProfile({
+            sourceProfilePath: config.customFirefoxProfilePath,
+            profilesRootDir: this.getProfilesRootDir(),
+          });
+        } catch {
+          // non-fatal fallback
+        }
+      }
     }
 
     if (isFirefoxMainOrManual && useMasterWarmProfile) {
@@ -2930,8 +3018,21 @@ export class BrowserAssistService {
     const preferMaster = params.useMasterWarmProfile ?? true;
 
     const info = params.cachedFirefoxInfo ?? detectFirefoxProfiles(params.customFirefoxProfilePath);
-    const masterDir = getMasterFirefoxProfileDir(this.getProfilesRootDir());
-    const hasMaster = preferMaster && hasValidMasterFirefoxProfile(masterDir);
+    const camMasterDir = getMasterCamoufoxProfileDir(this.getProfilesRootDir());
+    if (isCamoufox && !hasValidMasterFirefoxProfile(camMasterDir) && !isFirefoxProfileLocked(camMasterDir)) {
+      try {
+        createOrSyncMasterCamoufoxProfile({
+          sourceProfilePath: params.customFirefoxProfilePath,
+          profilesRootDir: this.getProfilesRootDir(),
+        });
+      } catch {
+        // non-fatal
+      }
+    }
+    const masterDir = isCamoufox
+      ? camMasterDir
+      : getMasterFirefoxProfileDir(this.getProfilesRootDir());
+    const hasMaster = (isCamoufox || preferMaster) && hasValidMasterFirefoxProfile(masterDir);
 
     let resolvedExecPath: string | null = info.executablePath;
     if (isCamoufox) {

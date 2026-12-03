@@ -223,6 +223,178 @@ export function detectFirefoxProfiles(customPath?: string): FirefoxProfileInfo {
 
 export const MASTER_PROFILE_META_FILE = '.rage-master-meta.json';
 export const WORKER_SYNC_STAMP_FILE = '.rage-worker-sync.json';
+/**
+ * Versi maksimum SQLite `PRAGMA user_version` pada IndexedDB ekstensi (`storage/default/moz-extension+++*\/idb/*.sqlite`)
+ * yang kompatibel dengan Gecko Camoufox 158.x (`26 << 4 = 416`).
+ * Firefox 161+ menulis `user_version = 432` (StructuredClone scope baru) yang ditolak oleh Camoufox 158
+ * dengan `InternalError: bad serialized structured data (invalid structured clone scope)`.
+ */
+export const CAMOUFOX_MAX_IDB_USER_VERSION = 416;
+
+/**
+ * Membaca `PRAGMA user_version` (offset 60..63 big-endian uint32) langsung dari header file SQLite 3
+ * secara read-only tanpa membuka koneksi WAL/lock (aman walau browser sedang berjalan).
+ */
+export function readSqliteUserVersionFast(filePath: string): number | null {
+  try {
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(64);
+      const bytesRead = fs.readSync(fd, buf, 0, 64, 0);
+      if (bytesRead < 64) return null;
+      if (buf.subarray(0, 15).toString('ascii') !== 'SQLite format 3') return null;
+      return buf.readUInt32BE(60);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+export interface ExtensionIdbCompatInfo {
+  totalIdbFiles: number;
+  compatibleCount: number;
+  incompatibleCount: number;
+  maxUserVersion: number;
+}
+
+/**
+ * Memeriksa kompatibilitas file IndexedDB ekstensi (`storage/default/moz-extension+++*\/idb/*.sqlite`)
+ * terhadap batas versi Gecko target (default `CAMOUFOX_MAX_IDB_USER_VERSION = 416`).
+ */
+export function inspectExtensionIdbDirCompatibility(
+  extOriginDir: string,
+  maxUserVersionAllowed = CAMOUFOX_MAX_IDB_USER_VERSION
+): ExtensionIdbCompatInfo {
+  const idbDir = path.join(extOriginDir, 'idb');
+  if (!fs.existsSync(idbDir)) {
+    return { totalIdbFiles: 0, compatibleCount: 0, incompatibleCount: 0, maxUserVersion: 0 };
+  }
+  let totalIdbFiles = 0;
+  let compatibleCount = 0;
+  let incompatibleCount = 0;
+  let maxUserVersion = 0;
+  try {
+    for (const file of fs.readdirSync(idbDir)) {
+      if (!file.endsWith('.sqlite')) continue;
+      const ver = readSqliteUserVersionFast(path.join(idbDir, file));
+      if (ver === null) continue;
+      totalIdbFiles++;
+      if (ver > maxUserVersion) maxUserVersion = ver;
+      if (ver > maxUserVersionAllowed) incompatibleCount++;
+      else compatibleCount++;
+    }
+  } catch {
+    // ignore unreadable idb dir
+  }
+  return { totalIdbFiles, compatibleCount, incompatibleCount, maxUserVersion };
+}
+
+export function inspectProfileExtensionIdbCompatibility(
+  profileDir: string,
+  maxUserVersionAllowed = CAMOUFOX_MAX_IDB_USER_VERSION
+): ExtensionIdbCompatInfo {
+  const sd = path.join(profileDir, 'storage', 'default');
+  if (!fs.existsSync(sd)) {
+    return { totalIdbFiles: 0, compatibleCount: 0, incompatibleCount: 0, maxUserVersion: 0 };
+  }
+  let totalIdbFiles = 0;
+  let compatibleCount = 0;
+  let incompatibleCount = 0;
+  let maxUserVersion = 0;
+  try {
+    for (const entry of fs.readdirSync(sd)) {
+      if (!entry.startsWith('moz-extension+++')) continue;
+      const info = inspectExtensionIdbDirCompatibility(path.join(sd, entry), maxUserVersionAllowed);
+      totalIdbFiles += info.totalIdbFiles;
+      compatibleCount += info.compatibleCount;
+      incompatibleCount += info.incompatibleCount;
+      if (info.maxUserVersion > maxUserVersion) maxUserVersion = info.maxUserVersion;
+    }
+  } catch {
+    // ignore
+  }
+  return { totalIdbFiles, compatibleCount, incompatibleCount, maxUserVersion };
+}
+
+/**
+ * Menghapus folder storage ekstensi (`storage/default/moz-extension+++*`) yang berisi IndexedDB
+ * versi lebih baru daripada batas Camoufox (mis. Firefox 161 `user_version=432` -> Camoufox 158 `416`)
+ * agar ekstensi tidak crash `An unexpected error occurred` / `InvalidStateError`.
+ */
+export function stripIncompatibleCamoufoxExtensionStorage(
+  profileDir: string,
+  maxUserVersionAllowed = CAMOUFOX_MAX_IDB_USER_VERSION
+): number {
+  const sd = path.join(profileDir, 'storage', 'default');
+  if (!fs.existsSync(sd)) return 0;
+  let removed = 0;
+  try {
+    for (const entry of fs.readdirSync(sd)) {
+      if (!entry.startsWith('moz-extension+++')) continue;
+      const full = path.join(sd, entry);
+      const info = inspectExtensionIdbDirCompatibility(full, maxUserVersionAllowed);
+      if (info.incompatibleCount > 0) {
+        try {
+          fs.rmSync(full, { recursive: true, force: true });
+          removed++;
+        } catch {
+          // ignore locked folder
+        }
+      }
+    }
+    if (removed > 0) {
+      for (const sf of ['storage.sqlite', 'storage.sqlite-wal', 'storage.sqlite-shm']) {
+        try {
+          fs.rmSync(path.join(profileDir, sf), { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return removed;
+}
+
+/**
+ * Menghitung mtime terbaru dari metadata & storage ekstensi pada Master Profile agar
+ * setiap perubahan setup ekstensi (pasang Userscript Violentmonkey / input API key OMOcaptcha)
+ * otomatis memicu sinkronisasi ulang penuh ke seluruh worker tanpa perlu tombol reset manual.
+ */
+function computeMasterProfileSyncFingerprint(masterDir: string, metaUpdatedAt: string): string {
+  let latestMtimeMs = 0;
+  const checkMtime = (p: string) => {
+    try {
+      const st = fs.statSync(p);
+      if (st.mtimeMs > latestMtimeMs) latestMtimeMs = st.mtimeMs;
+    } catch {
+      // ignore
+    }
+  };
+  checkMtime(path.join(masterDir, 'extensions.json'));
+  checkMtime(path.join(masterDir, 'prefs.js'));
+  const sd = path.join(masterDir, 'storage', 'default');
+  if (fs.existsSync(sd)) {
+    try {
+      for (const entry of fs.readdirSync(sd)) {
+        if (!entry.startsWith('moz-extension+++')) continue;
+        const idbDir = path.join(sd, entry, 'idb');
+        if (!fs.existsSync(idbDir)) continue;
+        for (const f of fs.readdirSync(idbDir)) {
+          if (f.endsWith('.sqlite') || f.endsWith('.sqlite-wal')) {
+            checkMtime(path.join(idbDir, f));
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return `${metaUpdatedAt}|${Math.floor(latestMtimeMs)}`;
+}
 
 export const FIREFOX_MUTABLE_STATE_FILES = [
   'prefs.js',
@@ -284,6 +456,18 @@ export function getMasterFirefoxProfileDir(profilesRootDir?: string): string {
     return path.resolve(profilesRootDir, '..', 'master_firefox_profile');
   }
   return path.resolve(process.cwd(), 'data', 'master_firefox_profile');
+}
+
+/**
+ * Mengembalikan lokasi direktori 1 Master Warm Profile khusus Camoufox (`data/master_camoufox_profile`).
+ * Terpisah dari `master_firefox_profile` agar database IndexedDB ekstensi (Violentmonkey, OMOcaptcha, dll.)
+ * tetap 100% kompatibel dengan versi Gecko Camoufox (tidak rusak oleh Firefox 161+ yang lebih baru).
+ */
+export function getMasterCamoufoxProfileDir(profilesRootDir?: string): string {
+  if (profilesRootDir) {
+    return path.resolve(profilesRootDir, '..', 'master_camoufox_profile');
+  }
+  return path.resolve(process.cwd(), 'data', 'master_camoufox_profile');
 }
 
 export function hasValidMasterFirefoxProfile(masterProfileDir: string): boolean {
@@ -423,6 +607,8 @@ export function copyFirefoxProfileSnapshot(params: {
   skipExtensions?: boolean;
   onlyMutableState?: boolean;
   preserveExistingKeys?: boolean;
+  maxExtIdbUserVersion?: number;
+  preserveCompatibleExtStorage?: boolean;
 }): void {
   const { sourceDir, targetDir } = params;
   if (!fs.existsSync(targetDir)) {
@@ -495,23 +681,57 @@ export function copyFirefoxProfileSnapshot(params: {
       }
     }
 
-    // Salin storage IndexedDB khusus ekstensi (storage/default/moz-extension+++*) agar setting add-on tidak ter-reset
+    // Salin storage IndexedDB khusus ekstensi (storage/default/moz-extension+++*) agar setting add-on tidak ter-reset.
+    // Bila `maxExtIdbUserVersion` disetel (khusus Camoufox), lewati folder IDB dari Firefox yang lebih baru
+    // (mis. user_version=432 di Firefox 161 -> Camoufox 158 max 416) dan pertahankan storage native yang sudah ada.
     const srcStorageDefault = path.join(sourceDir, 'storage', 'default');
     const dstStorageDefault = path.join(targetDir, 'storage', 'default');
     if (fs.existsSync(srcStorageDefault)) {
       try {
         fs.mkdirSync(dstStorageDefault, { recursive: true, mode: 0o700 });
         for (const entry of fs.readdirSync(srcStorageDefault)) {
-          if (entry.startsWith('moz-extension+++')) {
-            try {
-              fs.cpSync(
-                path.join(srcStorageDefault, entry),
-                path.join(dstStorageDefault, entry),
-                { recursive: true, force: true }
-              );
-            } catch {
-              // ignore locked entry
+          if (!entry.startsWith('moz-extension+++')) continue;
+          const srcExtDir = path.join(srcStorageDefault, entry);
+          const dstExtDir = path.join(dstStorageDefault, entry);
+          if (params.maxExtIdbUserVersion !== undefined) {
+            const srcCompat = inspectExtensionIdbDirCompatibility(
+              srcExtDir,
+              params.maxExtIdbUserVersion
+            );
+            if (srcCompat.incompatibleCount > 0) {
+              // Jangan timpa storage Camoufox native yang sudah ada; jika target juga tidak kompatibel, hapus
+              if (fs.existsSync(dstExtDir)) {
+                const dstCompat = inspectExtensionIdbDirCompatibility(
+                  dstExtDir,
+                  params.maxExtIdbUserVersion
+                );
+                if (dstCompat.incompatibleCount > 0 || !params.preserveCompatibleExtStorage) {
+                  try {
+                    fs.rmSync(dstExtDir, { recursive: true, force: true });
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
+              continue;
             }
+          }
+          if (params.preserveCompatibleExtStorage && fs.existsSync(dstExtDir)) {
+            const dstCompat = inspectExtensionIdbDirCompatibility(
+              dstExtDir,
+              params.maxExtIdbUserVersion ?? CAMOUFOX_MAX_IDB_USER_VERSION
+            );
+            if (dstCompat.totalIdbFiles > 0 && dstCompat.incompatibleCount === 0) {
+              continue;
+            }
+          }
+          try {
+            if (fs.existsSync(dstExtDir)) {
+              fs.rmSync(dstExtDir, { recursive: true, force: true });
+            }
+            fs.cpSync(srcExtDir, dstExtDir, { recursive: true, force: true });
+          } catch {
+            // ignore locked entry
           }
         }
       } catch {
@@ -578,7 +798,17 @@ export function prepareMainFirefoxProfileForWorker(params: {
   usedMasterProfile?: boolean;
   fastResetApplied?: boolean;
 } {
-  const masterDir = getMasterFirefoxProfileDir(params.profilesRootDir);
+  const folderPrefix = (params.workerFolderPrefix || 'firefox_main_sync_worker').replace(
+    /[^a-zA-Z0-9_-]/g,
+    ''
+  );
+  const isCamoufoxWorker = folderPrefix.includes('camoufox');
+  const camoufoxMasterDir = getMasterCamoufoxProfileDir(params.profilesRootDir);
+  const firefoxMasterDir = getMasterFirefoxProfileDir(params.profilesRootDir);
+  const masterDir =
+    isCamoufoxWorker && hasValidMasterFirefoxProfile(camoufoxMasterDir)
+      ? camoufoxMasterDir
+      : firefoxMasterDir;
   const usingMaster = Boolean(params.useMasterProfile && hasValidMasterFirefoxProfile(masterDir));
 
   let sourceMainProfileDir: string;
@@ -606,10 +836,6 @@ export function prepareMainFirefoxProfileForWorker(params: {
     };
   }
 
-  const folderPrefix = (params.workerFolderPrefix || 'firefox_main_sync_worker').replace(
-    /[^a-zA-Z0-9_-]/g,
-    ''
-  );
   const targetDir = path.join(params.profilesRootDir, `${folderPrefix}_${params.workerId}`);
 
   let masterUpdatedAt = '';
@@ -622,6 +848,9 @@ export function prepareMainFirefoxProfileForWorker(params: {
       // ignore invalid meta
     }
   }
+  const masterSyncFingerprint = usingMaster
+    ? computeMasterProfileSyncFingerprint(sourceMainProfileDir, masterUpdatedAt)
+    : masterUpdatedAt;
 
   let canFastReset = false;
   const stampPath = path.join(targetDir, WORKER_SYNC_STAMP_FILE);
@@ -636,12 +865,21 @@ export function prepareMainFirefoxProfileForWorker(params: {
       const stamp = JSON.parse(fs.readFileSync(stampPath, 'utf8')) as {
         sourceDir?: string;
         masterUpdatedAt?: string;
+        masterSyncFingerprint?: string;
       };
-      if (
-        stamp.sourceDir === sourceMainProfileDir &&
-        (!masterUpdatedAt || stamp.masterUpdatedAt === masterUpdatedAt)
-      ) {
-        canFastReset = true;
+      const sameSource = stamp.sourceDir === sourceMainProfileDir;
+      const sameVersion = stamp.masterSyncFingerprint
+        ? stamp.masterSyncFingerprint === masterSyncFingerprint
+        : !masterUpdatedAt || stamp.masterUpdatedAt === masterUpdatedAt;
+      if (sameSource && sameVersion) {
+        // Pastikan worker Camoufox lama yang sempat tercemar IDB Firefox 161 tidak memakai jalur fastReset
+        const hasBrokenCamoufoxIdb =
+          isCamoufoxWorker &&
+          inspectProfileExtensionIdbCompatibility(targetDir, CAMOUFOX_MAX_IDB_USER_VERSION)
+            .incompatibleCount > 0;
+        if (!hasBrokenCamoufoxIdb) {
+          canFastReset = true;
+        }
       }
     } catch {
       // fallback to full copy
@@ -654,14 +892,16 @@ export function prepareMainFirefoxProfileForWorker(params: {
     skipExtensions: params.skipExtensions,
     onlyMutableState: canFastReset,
     preserveExistingKeys: true,
+    ...(isCamoufoxWorker ? { maxExtIdbUserVersion: CAMOUFOX_MAX_IDB_USER_VERSION } : {}),
   });
 
   if (!params.skipExtensions) {
     relocateProfileExtensionPaths(targetDir);
   }
 
-  // Untuk Camoufox (atau profil beda versi Gecko), hapus compatibility.ini agar tidak memicu dialog downgrade profile
-  if (folderPrefix.includes('camoufox')) {
+  // Untuk Camoufox: hapus compatibility.ini & pastikan tidak ada sisa IDB ekstensi versi > 416
+  if (isCamoufoxWorker) {
+    stripIncompatibleCamoufoxExtensionStorage(targetDir, CAMOUFOX_MAX_IDB_USER_VERSION);
     const compatIni = path.join(targetDir, 'compatibility.ini');
     if (fs.existsSync(compatIni)) {
       try {
@@ -679,6 +919,7 @@ export function prepareMainFirefoxProfileForWorker(params: {
         JSON.stringify({
           sourceDir: sourceMainProfileDir,
           masterUpdatedAt,
+          masterSyncFingerprint,
           syncedAt: new Date().toISOString(),
         }),
         'utf8'

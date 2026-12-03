@@ -17,6 +17,7 @@ export type RemoteWorkerCommandAction =
   | 'HPROXY_IMPORT'
   | 'SYNC_MASTER_PROFILE'
   | 'INSTALL_CAMOUFOX'
+  | 'OPEN_CAMOUFOX_MASTER_SETUP'
   | 'RESET_PROFILES'
   | 'GET_STATE';
 
@@ -1078,13 +1079,15 @@ export class VaultHubSyncService {
     const discordCfg = DiscordStockService.getAutoDepositConfig();
 
     const now = Date.now();
-    const camouInstalling = Boolean(
-      (this.cachedFirefoxProfileInfo?.value as { camoufox?: { installing?: boolean } } | null)
-        ?.camoufox?.installing
-    );
+    const cachedCamou = (
+      this.cachedFirefoxProfileInfo?.value as {
+        camoufox?: { installing?: boolean; masterProfile?: { locked?: boolean } };
+      } | null
+    )?.camoufox;
+    const camouBusy = Boolean(cachedCamou?.installing || cachedCamou?.masterProfile?.locked);
     if (
       forceProfileRefresh ||
-      camouInstalling ||
+      camouBusy ||
       !this.cachedFirefoxProfileInfo ||
       now - this.cachedFirefoxProfileInfo.at > 20_000
     ) {
@@ -1197,6 +1200,22 @@ export class VaultHubSyncService {
           this.cachedFirefoxProfileInfo = {
             at: Date.now(),
             value: BrowserAssistService.getFirefoxProfileInfo(),
+          };
+          return { commandId: cmd.commandId, ok: true, data: status };
+        }
+        case 'OPEN_CAMOUFOX_MASTER_SETUP': {
+          const src =
+            typeof cmd.payload.sourceProfilePath === 'string' &&
+            cmd.payload.sourceProfilePath.trim()
+              ? cmd.payload.sourceProfilePath
+              : undefined;
+          const status = BrowserAssistService.openMasterCamoufoxForSetup({
+            sourceProfilePath: src,
+            apiBaseUrl: 'http://127.0.0.1:4000',
+          });
+          this.cachedFirefoxProfileInfo = {
+            at: Date.now(),
+            value: BrowserAssistService.getFirefoxProfileInfo(src),
           };
           return { commandId: cmd.commandId, ok: true, data: status };
         }

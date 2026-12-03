@@ -11,6 +11,8 @@ import {
   listInstalled,
 } from 'camoufox';
 
+import type { MasterCamoufoxProfileStatus } from './firefoxManualCapture.js';
+
 export interface CamoufoxStatus {
   installed: boolean;
   executablePath: string | null;
@@ -20,6 +22,7 @@ export interface CamoufoxStatus {
   installMessage: string | null;
   installError: string | null;
   updatedAt: string;
+  masterProfile?: MasterCamoufoxProfileStatus;
 }
 
 export interface CamoufoxManualLaunchBundle {

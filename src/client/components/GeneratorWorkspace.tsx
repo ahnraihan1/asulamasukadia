@@ -92,6 +92,9 @@ interface GeneratorWorkspaceProps {
   setCamoufoxHeadless: (v: boolean) => void;
   installingCamoufox: boolean;
   onInstallCamoufox: (replace?: boolean) => void;
+  openingCamoufoxSetup: boolean;
+  onOpenCamoufoxMasterSetup: () => void;
+  onRefreshCamoufoxStatus: () => void;
   syncingMasterProfile: boolean;
   onSyncMasterProfile: () => void;
   chromeExtInfo: ChromeExtensionInfo | null;
@@ -195,6 +198,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setCamoufoxHeadless,
     installingCamoufox,
     onInstallCamoufox,
+    openingCamoufoxSetup,
+    onOpenCamoufoxMasterSetup,
+    onRefreshCamoufoxStatus,
     syncingMasterProfile,
     onSyncMasterProfile,
     chromeExtInfo,
@@ -876,6 +882,61 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                         </div>
                       )}
                     </div>
+
+                    {/* Master Camoufox Extension Setup (Violentmonkey + OMOcaptcha) */}
+                    {firefoxProfileInfo?.camoufox?.installed && (
+                      <div className="border-t border-violet-500/20 pt-2.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-mono text-[11px] font-semibold text-zinc-200">
+                              Master Ekstensi Camoufox (Violentmonkey &amp; OMOcaptcha)
+                            </div>
+                            <div
+                              className={`font-mono text-[10px] mt-0.5 leading-relaxed ${
+                                firefoxProfileInfo.camoufox.masterProfile?.locked
+                                  ? 'text-amber-300'
+                                  : firefoxProfileInfo.camoufox.masterProfile?.extensionStorageReady
+                                    ? 'text-emerald-300'
+                                    : 'text-amber-300'
+                              }`}
+                            >
+                              {firefoxProfileInfo.camoufox.masterProfile?.locked
+                                ? 'Jendela Setup Master Camoufox sedang terbuka — klik Install Userscript & isi API key OMOcaptcha, lalu TUTUP jendela sebelum mulai batch.'
+                                : firefoxProfileInfo.camoufox.masterProfile?.extensionStorageReady
+                                  ? `✓ Siap (${firefoxProfileInfo.camoufox.masterProfile.extensionCount} ekstensi • ${firefoxProfileInfo.camoufox.masterProfile.compatibleExtStorageCount} storage native Camoufox aktif). Seluruh worker otomatis mewarisinya.`
+                                  : firefoxProfileInfo.camoufox.masterProfile
+                                        ?.incompatibleSourceDetected
+                                    ? 'Firefox Utama lebih baru daripada Camoufox (beda skema IndexedDB). Klik tombol di samping 1× untuk simpan Userscript Violentmonkey & API key OMOcaptcha khusus Camoufox.'
+                                    : 'Klik tombol di samping 1× untuk memasang Userscript RAGE di Violentmonkey & API key OMOcaptcha pada Master Camoufox.'}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              disabled={openingCamoufoxSetup}
+                              onClick={onOpenCamoufoxMasterSetup}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-emerald-100 hover:bg-emerald-500/30 disabled:opacity-50 cursor-pointer"
+                              title="Membuka 1 jendela Camoufox pada data/master_camoufox_profile langsung ke halaman Install Userscript & about:addons"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              <span>
+                                {openingCamoufoxSetup
+                                  ? 'MEMBUKA...'
+                                  : 'BUKA MASTER CAMOUFOX (SETUP EKSTENSI)'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={onRefreshCamoufoxStatus}
+                              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 font-mono text-[10px] text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+                              title="Cek ulang status Master Camoufox setelah menutup jendela setup"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 

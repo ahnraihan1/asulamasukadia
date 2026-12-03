@@ -686,6 +686,54 @@ apiV1Router.post(
   })
 );
 
+apiV1Router.post(
+  '/registration/camoufox/master-setup',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler((req, res) => {
+    const sourceProfilePath =
+      typeof req.body?.sourceProfilePath === 'string' && req.body.sourceProfilePath.trim()
+        ? req.body.sourceProfilePath.trim()
+        : undefined;
+    const apiBaseUrl = resolveLocalApiBaseUrl(req);
+    const status = BrowserAssistService.openMasterCamoufoxForSetup({
+      sourceProfilePath,
+      apiBaseUrl,
+    });
+    db.logActivity({
+      userId: req.user?.id ?? null,
+      action: 'OPEN_CAMOUFOX_MASTER_SETUP',
+      entityType: 'CAMOUFOX',
+      details: {
+        masterProfileDir: status.masterProfile?.masterProfileDir,
+        extensionCount: status.masterProfile?.extensionCount ?? 0,
+      },
+    });
+    res.json({
+      success: true,
+      data: status,
+    });
+  })
+);
+
+apiV1Router.post(
+  '/registration/camoufox/master-sync',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler((req, res) => {
+    const sourceProfilePath =
+      typeof req.body?.sourceProfilePath === 'string' && req.body.sourceProfilePath.trim()
+        ? req.body.sourceProfilePath.trim()
+        : undefined;
+    BrowserAssistService.syncMasterCamoufoxProfile(sourceProfilePath);
+    const status = BrowserAssistService.getCamoufoxStatus();
+    res.json({
+      success: true,
+      data: status,
+    });
+  })
+);
+
 apiV1Router.get(
   '/registration/chrome-extension-info',
   requireAuth,
@@ -2032,6 +2080,7 @@ const vaultHubCommandSchema = z.object({
     'HPROXY_IMPORT',
     'SYNC_MASTER_PROFILE',
     'INSTALL_CAMOUFOX',
+    'OPEN_CAMOUFOX_MASTER_SETUP',
     'RESET_PROFILES',
     'GET_STATE',
   ]),
