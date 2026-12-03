@@ -276,6 +276,7 @@ export class BrowserAssistService {
     number,
     { candidateId: string; username: string }
   >();
+  private static lastAutofillContactAt = new Map<number, number>();
 
   private static claimFreshCapturedCookie(cookie: string): boolean {
     const clean = cookie.trim();
@@ -462,13 +463,22 @@ export class BrowserAssistService {
   > {
     if (workerId && workerId > 0) {
       const exact = this.activeAutofillTargets.get(workerId);
+      if (exact) {
+        this.lastAutofillContactAt.set(workerId, Date.now());
+      }
       return exact ? [exact] : [];
     }
     // Saat multi-worker aktif, JANGAN pernah mengembalikan target worker lain jika workerId tidak dikirim
     if (this.batchState.workers.length > 1 || this.activeAutofillTargets.size > 1) {
       return [];
     }
-    return Array.from(this.activeAutofillTargets.values()).sort((a, b) => a.workerId - b.workerId);
+    const targets = Array.from(this.activeAutofillTargets.values()).sort(
+      (a, b) => a.workerId - b.workerId
+    );
+    if (targets.length === 1) {
+      this.lastAutofillContactAt.set(targets[0].workerId, Date.now());
+    }
+    return targets;
   }
 
   public static recordMissingWorkerIdWarning(): void {
@@ -3053,6 +3063,8 @@ export class BrowserAssistService {
       };
 
       const pollIntervalMs = totalWorkers <= 15 ? 500 : totalWorkers <= 30 ? 750 : 1000;
+      const initialUpstreamPayloadBytes = bridge ? bridge.getStats().upstreamPayloadBytes : 0;
+      const whiteScreenStallMs = Math.min(35_000, 26_000 + totalWorkers * 250);
       let lastCookieSignature: string | null = null;
       let lastForceReadAt = Date.now();
       let fastErrorReason: string | null = null;
@@ -3096,6 +3108,22 @@ export class BrowserAssistService {
           fastErrorReason = fastErr;
           this.activeAutofillTargets.delete(workerId);
           break;
+        }
+
+        // Fast-abort layar putih ("Waiting for www.roblox.com..."):
+        // Jika memakai proxy dan setelah ~26-35 detik belum ada kontak userscript DAN payload upstream < 8 KB,
+        // berarti node sticky proxy macet/NO_HOST_CONNECTION setelah CONNECT — langsung tutup & ganti IP baru!
+        if (bridge && timeoutSec !== 0 && nowMs - sessionStartMs >= whiteScreenStallMs) {
+          const contactedAutofill = (this.lastAutofillContactAt.get(workerId) ?? 0) >= sessionStartMs;
+          const gainedPayloadBytes = Math.max(
+            0,
+            bridge.getStats().upstreamPayloadBytes - initialUpstreamPayloadBytes
+          );
+          if (!contactedAutofill && gainedPayloadBytes < 8192) {
+            fastErrorReason = `Layar putih / proxy stall > ${Math.round(whiteScreenStallMs / 1000)} dtk tanpa respons dari www.roblox.com (${gainedPayloadBytes} B)`;
+            this.activeAutofillTargets.delete(workerId);
+            break;
+          }
         }
 
         if (canDetectWindowClose) {

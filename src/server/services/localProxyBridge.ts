@@ -16,6 +16,7 @@ export interface BridgeUpstreamConfig extends ProxyBridgeOptions {
 
 export interface ProxyBridgeStats {
   bytesTransferred: number;
+  upstreamPayloadBytes: number;
   proxiedRequests: number;
   blockedRequests: number;
 }
@@ -322,6 +323,7 @@ export class LocalProxyBridge {
   private blockHeavyMedia: boolean;
   private onChinaRedirect?: (host: string) => void;
   private bytesTransferred = 0;
+  private upstreamPayloadBytes = 0;
   private proxiedRequests = 0;
   private blockedRequests = 0;
 
@@ -512,6 +514,7 @@ export class LocalProxyBridge {
     if (upstream.onChinaRedirect !== undefined) this.onChinaRedirect = upstream.onChinaRedirect;
     this.sessionPinned = false;
     this.initialPinPromise = null;
+    this.upstreamPayloadBytes = 0;
     this.setAuth(upstream.username, upstream.password);
     // Pastikan tidak ada socket keep-alive tersisa dari akun/sesi sticky sebelumnya
     for (const s of this.sockets) {
@@ -533,6 +536,7 @@ export class LocalProxyBridge {
   public getStats(): ProxyBridgeStats {
     return {
       bytesTransferred: this.bytesTransferred,
+      upstreamPayloadBytes: this.upstreamPayloadBytes,
       proxiedRequests: this.proxiedRequests,
       blockedRequests: this.blockedRequests,
     };
@@ -540,6 +544,7 @@ export class LocalProxyBridge {
 
   public resetStats(): void {
     this.bytesTransferred = 0;
+    this.upstreamPayloadBytes = 0;
     this.proxiedRequests = 0;
     this.blockedRequests = 0;
   }
@@ -931,6 +936,7 @@ export class LocalProxyBridge {
             Buffer.byteLength(reqHead, 'latin1') + rest.length + respBuffer.length;
           upstream.on('data', (c: Buffer) => {
             this.bytesTransferred += c.length;
+            this.upstreamPayloadBytes += c.length;
           });
           client.on('data', (c: Buffer) => {
             this.bytesTransferred += c.length;
@@ -1014,7 +1020,7 @@ export class LocalProxyBridge {
           safeDestroyUpstream();
           resolve({ kind: 'HTTP_ERROR', retryable: true, is407: false, rawResponse: Buffer.alloc(0) });
         }
-      }, 10000);
+      }, 7500);
 
       const cleanupBeforePipe = () => {
         clearTimeout(timer);

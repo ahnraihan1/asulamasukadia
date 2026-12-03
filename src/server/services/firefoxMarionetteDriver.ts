@@ -715,6 +715,16 @@ export function buildFirefoxDisableWebAuthnPrefs(): string[] {
     'user_pref("network.dns.disableIPv6", true);',
     'user_pref("extensions.autoDisableScopes", 0);',
     'user_pref("extensions.enabledScopes", 15);',
+    // Matikan popup "Use a Securely Generated Password" & "Get a free email mask" (Firefox Relay)
+    // agar tidak menutupi kolom Birthday / Username / Password pada halaman CreateAccount
+    'user_pref("signon.rememberSignons", false);',
+    'user_pref("signon.autofillForms", false);',
+    'user_pref("signon.generation.enabled", false);',
+    'user_pref("signon.generation.available", false);',
+    'user_pref("signon.firefoxRelay.feature", "disabled");',
+    'user_pref("signon.management.page.breach-alerts.enabled", false);',
+    'user_pref("extensions.formautofill.addresses.enabled", false);',
+    'user_pref("extensions.formautofill.creditCards.enabled", false);',
   ];
 }
 

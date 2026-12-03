@@ -4409,6 +4409,12 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         /^hproxy_demo123-type-residential-country-br-session-[a-z0-9]+$/i
       );
       expect(alloc3.proxy.username).not.toContain('old123');
+
+      // Verify Firefox password generator & Relay email mask popups are disabled in user.js prefs
+      const uiPrefs = buildFirefoxDisableWebAuthnPrefs().join('\n');
+      expect(uiPrefs).toContain('user_pref("signon.rememberSignons", false);');
+      expect(uiPrefs).toContain('user_pref("signon.generation.enabled", false);');
+      expect(uiPrefs).toContain('user_pref("signon.firefoxRelay.feature", "disabled");');
     });
   });
 });
