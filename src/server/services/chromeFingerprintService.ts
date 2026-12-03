@@ -589,6 +589,60 @@ export function buildChromeClientHintsHeaders(
   };
 }
 
+export interface ChromeCdpUserAgentOverride {
+  userAgent: string;
+  acceptLanguage: string;
+  platform: string;
+  userAgentMetadata: {
+    brands: Array<{ brand: string; version: string }>;
+    fullVersionList: Array<{ brand: string; version: string }>;
+    fullVersion: string;
+    platform: string;
+    platformVersion: string;
+    architecture: string;
+    model: string;
+    mobile: boolean;
+    bitness: string;
+    wow64: boolean;
+  };
+}
+
+/**
+ * Menghasilkan payload CDP `Network.setUserAgentOverride` agar Chrome/Chromium mengirim
+ * User-Agent, Accept-Language, dan Client Hints (`sec-ch-ua*`) secara native tanpa
+ * menyisipkan header manual via `extraHTTPHeaders` (yang bisa merusak CORS preflight).
+ */
+export function buildChromeCdpUserAgentOverride(
+  profile: ChromeFingerprintProfile
+): ChromeCdpUserAgentOverride {
+  const major = profile.chromeMajor;
+  return {
+    userAgent: profile.userAgent,
+    acceptLanguage: profile.acceptLanguage,
+    platform: profile.navPlatform,
+    userAgentMetadata: {
+      brands: [
+        { brand: 'Chromium', version: major },
+        { brand: 'Google Chrome', version: major },
+        { brand: 'Not.A/Brand', version: '99' },
+      ],
+      fullVersionList: [
+        { brand: 'Chromium', version: profile.chromeVersion },
+        { brand: 'Google Chrome', version: profile.chromeVersion },
+        { brand: 'Not.A/Brand', version: '99.0.0.0' },
+      ],
+      fullVersion: profile.chromeVersion,
+      platform: profile.chPlatform,
+      platformVersion: profile.chPlatform === 'Windows' ? '15.0.0' : '14.0.0',
+      architecture: profile.chPlatform === 'macOS' ? 'arm' : 'x86',
+      model: '',
+      mobile: false,
+      bitness: '64',
+      wow64: false,
+    },
+  };
+}
+
 /**
  * Menghasilkan skrip JS `addInitScript` yang disuntikkan sebelum dokumen dimuat untuk menyelaraskan
  * properti JS navigator, Client Hints (`userAgentData`), screen, WebGL, Canvas, & AudioContext

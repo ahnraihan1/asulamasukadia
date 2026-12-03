@@ -80,7 +80,7 @@ import {
 } from './robloxFormFiller.js';
 import { CamoufoxService, CamoufoxStatus, resolveProxyExitIp } from './camoufoxService.js';
 import {
-  buildChromeClientHintsHeaders,
+  buildChromeCdpUserAgentOverride,
   buildChromeFingerprintInitScript,
   ChromeFingerprintProfile,
   ChromeRuntimeStatus,
@@ -1175,12 +1175,21 @@ export class BrowserAssistService {
         } else {
           // Hemat kuota & pertahankan ekstensi: simpan Cache JS/CSS & Extensions, hapus cookie & storage situs saja
           const sessionItems = [
+            'SingletonLock',
+            'SingletonSocket',
+            'SingletonCookie',
+            'lockfile',
             'Default/Cookies',
             'Default/Cookies-journal',
             'Default/Network/Cookies',
             'Default/Network/Cookies-journal',
             'Default/Local Storage',
             'Default/Session Storage',
+            'Default/Sessions',
+            'Default/Current Session',
+            'Default/Current Tabs',
+            'Default/Last Session',
+            'Default/Last Tabs',
             'cookies.sqlite',
             'cookies.sqlite-wal',
             'cookies.sqlite-shm',
@@ -1190,6 +1199,24 @@ export class BrowserAssistService {
               fs.rmSync(path.join(fullPath, rel), { recursive: true, force: true });
             } catch {
               // ignore if locked
+            }
+          }
+          // Tandai exit_type=Normal di Default/Preferences agar Chrome tidak memulihkan tab crash atau force-close
+          const prefPath = path.join(fullPath, 'Default', 'Preferences');
+          if (fs.existsSync(prefPath)) {
+            try {
+              const prefObj = JSON.parse(fs.readFileSync(prefPath, 'utf8')) as {
+                profile?: Record<string, unknown>;
+                session?: Record<string, unknown>;
+              };
+              if (!prefObj.profile || typeof prefObj.profile !== 'object') prefObj.profile = {};
+              prefObj.profile.exit_type = 'Normal';
+              prefObj.profile.exited_cleanly = true;
+              if (!prefObj.session || typeof prefObj.session !== 'object') prefObj.session = {};
+              prefObj.session.restore_on_startup = 5;
+              fs.writeFileSync(prefPath, JSON.stringify(prefObj), 'utf8');
+            } catch {
+              // ignore malformed Preferences
             }
           }
           const idbDir = path.join(fullPath, 'Default', 'IndexedDB');
@@ -2090,6 +2117,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
   private static async launchIsolatedWorkerContext(params: {
     variant: 'CHROME' | 'CHROME_FINGERPRINT' | 'EDGE' | 'FIREFOX' | 'CHROMIUM';
     workerId: number;
+    totalWorkers?: number;
     clearProfile: boolean;
     proxy?: ParsedProxy | null;
     proxyDataSaver?: boolean;
@@ -2235,7 +2263,16 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       '--no-first-run',
       '--no-default-browser-check',
       '--hide-crash-restore-bubble',
-      '--disable-features=WebAuthentication,WebAuthn',
+      '--disable-session-crashed-bubble',
+      '--disable-infobars',
+      '--disable-notifications',
+      '--mute-audio',
+      '--disable-dev-shm-usage',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
+      '--disk-cache-size=33554432',
+      '--disable-features=WebAuthentication,WebAuthn,Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider',
       '--webrtc-ip-handling-policy=disable_non_proxied_udp',
       '--enforce-webrtc-ip-permission-check',
       '--disable-quic',
@@ -2269,6 +2306,39 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       );
     }
 
+    // Bersihkan sisa lock singleton & pastikan exit_type=Normal sebelum launch agar Chrome tidak force-close
+    for (const lockName of ['SingletonLock', 'SingletonSocket', 'SingletonCookie', 'lockfile']) {
+      const lp = path.join(profileDir, lockName);
+      if (fs.existsSync(lp)) {
+        try {
+          fs.rmSync(lp, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const workerPrefPath = path.join(profileDir, 'Default', 'Preferences');
+    if (fs.existsSync(workerPrefPath)) {
+      try {
+        const prefObj = JSON.parse(fs.readFileSync(workerPrefPath, 'utf8')) as {
+          profile?: Record<string, unknown>;
+          session?: Record<string, unknown>;
+        };
+        if (!prefObj.profile || typeof prefObj.profile !== 'object') prefObj.profile = {};
+        prefObj.profile.exit_type = 'Normal';
+        prefObj.profile.exited_cleanly = true;
+        if (!prefObj.session || typeof prefObj.session !== 'object') prefObj.session = {};
+        prefObj.session.restore_on_startup = 5;
+        fs.writeFileSync(workerPrefPath, JSON.stringify(prefObj), 'utf8');
+      } catch {
+        // ignore malformed Preferences
+      }
+    }
+
+    const cdpUaOverride = fingerprintProfile
+      ? buildChromeCdpUserAgentOverride(fingerprintProfile)
+      : null;
+
     let lastErr: unknown;
     for (const item of channelOrder) {
       try {
@@ -2277,30 +2347,54 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         if (loadPaths.length > 0) {
           channelArgs.push(`--load-extension=${loadPaths.join(',')}`);
         }
-        const ctx = await chromium.launchPersistentContext(profileDir, {
-          headless: useHeadless,
-          channel: item.channel,
-          proxy: proxyOption,
-          viewport: useHeadless && fingerprintProfile ? fingerprintProfile.viewport : null,
-          ...(useHeadless && fingerprintProfile ? { screen: fingerprintProfile.screen } : {}),
-          ...(fingerprintProfile
-            ? {
-                userAgent: fingerprintProfile.userAgent,
-                locale: fingerprintProfile.locale,
-                timezoneId: fingerprintProfile.timezone,
-                deviceScaleFactor: 1,
-                extraHTTPHeaders: buildChromeClientHintsHeaders(fingerprintProfile),
-              }
-            : {}),
-          ignoreDefaultArgs: [
-            ...(isChromeFingerprint ? ['--enable-automation'] : []),
-            '--disable-extensions',
-            '--disable-component-extensions-with-background-pages',
-          ],
-          args: channelArgs,
+        const ctx = await this.withBrowserLaunchGate(async () => {
+          const launchedCtx = await chromium.launchPersistentContext(profileDir, {
+            headless: useHeadless,
+            channel: item.channel,
+            proxy: proxyOption,
+            // PENTING: Playwright melarang deviceScaleFactor bersama viewport: null (memicu crash instan di mode Headed!)
+            viewport: useHeadless && fingerprintProfile ? fingerprintProfile.viewport : null,
+            ...(useHeadless && fingerprintProfile
+              ? { screen: fingerprintProfile.screen, deviceScaleFactor: 1 }
+              : {}),
+            ...(fingerprintProfile
+              ? {
+                  userAgent: fingerprintProfile.userAgent,
+                  locale: fingerprintProfile.locale,
+                  timezoneId: fingerprintProfile.timezone,
+                }
+              : {}),
+            ignoreDefaultArgs: [
+              ...(isChromeFingerprint ? ['--enable-automation'] : []),
+              '--disable-extensions',
+              '--disable-component-extensions-with-background-pages',
+            ],
+            args: channelArgs,
+          });
+          if ((params.totalWorkers ?? 1) >= 6) {
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          return launchedCtx;
         });
+
         if (fingerprintProfile) {
           await ctx.addInitScript(buildChromeFingerprintInitScript(fingerprintProfile));
+        }
+        if (cdpUaOverride) {
+          const applyCdpUa = async (targetPage: import('playwright').Page) => {
+            try {
+              const cdp = await ctx.newCDPSession(targetPage);
+              await cdp.send('Network.setUserAgentOverride', cdpUaOverride);
+            } catch {
+              // non-fatal on detached/about:blank target
+            }
+          };
+          for (const existingPage of ctx.pages()) {
+            await applyCdpUa(existingPage);
+          }
+          ctx.on('page', (newPage) => {
+            void applyCdpUa(newPage);
+          });
         }
         if (tileRect && !useHeadless) {
           void applyWin32WindowRect({
@@ -3119,6 +3213,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       const launched = await this.launchIsolatedWorkerContext({
         variant,
         workerId,
+        totalWorkers: params.totalWorkers,
         clearProfile,
         proxy,
         proxyDataSaver: dataSaver,
@@ -3213,61 +3308,106 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       let detectedUserId: string | null = null;
       let detectedUsername: string | null = null;
       let timedOut = false;
+      let contextClosed = false;
+      let emptyPagesStreak = 0;
+      context.once('close', () => {
+        contextClosed = true;
+      });
+
+      const readContextRoblosecurity = async (): Promise<string | null> => {
+        if (!context || contextClosed) return null;
+        try {
+          const cookies = await context.cookies([
+            'https://www.roblox.com',
+            'https://roblox.com',
+            'https://auth.roblox.com',
+          ]);
+          const found = cookies.find((c) => c.name === '.ROBLOSECURITY' && c.value.length > 20);
+          return found ? found.value : null;
+        } catch {
+          return null;
+        }
+      };
 
       while (!this.stopRequested) {
         if (Date.now() >= deadline) {
           timedOut = true;
           break;
         }
-        const openPages = context.pages();
-        if (openPages.length === 0) break;
 
-        const cookies = await context.cookies('https://www.roblox.com').catch(() => []);
-        const authCookie = cookies.find((c) => c.name === '.ROBLOSECURITY' && c.value.length > 20);
-
-        if (authCookie && this.claimFreshCapturedCookie(authCookie.value)) {
-          roblosecurityCookie = authCookie.value;
+        // Cek cookie DULU sebelum memeriksa openPages agar cookie yang muncul sesaat sebelum tab menutup tidak hilang
+        const freshCookie = await readContextRoblosecurity();
+        if (freshCookie && this.claimFreshCapturedCookie(freshCookie)) {
+          roblosecurityCookie = freshCookie;
 
           // Tunggu sebentar sampai redirect ke roblox.com/home selesai sebelum menutup browser
-          if (!page.url().toLowerCase().includes('/home')) {
+          if (!page.isClosed() && !page.url().toLowerCase().includes('/home')) {
             await page
-            .waitForURL(/roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home/i, { timeout: 6000 })
-            .catch(() => {});
+              .waitForURL(/roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home/i, { timeout: 3500 })
+              .catch(() => {});
           }
 
-          const authUser = await page
-            .evaluate(async () => {
-              try {
-                const r = await fetch('https://users.roblox.com/v1/users/authenticated', {
-                  credentials: 'include',
-                });
-                if (r.ok) {
-                  const data = (await r.json()) as { id?: string | number; name?: string };
+          const authUser = !page.isClosed()
+            ? await page
+                .evaluate(async () => {
+                  try {
+                    const r = await fetch('https://users.roblox.com/v1/users/authenticated', {
+                      credentials: 'include',
+                    });
+                    if (r.ok) {
+                      const data = (await r.json()) as { id?: string | number; name?: string };
+                      return {
+                        id: data.id ? String(data.id) : null,
+                        name: data.name ? String(data.name) : null,
+                      };
+                    }
+                  } catch {
+                    // ignore
+                  }
+                  const meta = document.querySelector('meta[name="user-data"]');
                   return {
-                    id: data.id ? String(data.id) : null,
-                    name: data.name ? String(data.name) : null,
+                    id: meta?.getAttribute('data-userid') || null,
+                    name: meta?.getAttribute('data-name') || null,
                   };
-                }
-              } catch {
-                // ignore
-              }
-              const meta = document.querySelector('meta[name="user-data"]');
-              return {
-                id: meta?.getAttribute('data-userid') || null,
-                name: meta?.getAttribute('data-name') || null,
-              };
-            })
-            .catch(() => ({ id: null, name: null }));
+                })
+                .catch(() => ({ id: null, name: null }))
+            : await this.fetchAuthenticatedRobloxUser(
+                roblosecurityCookie,
+                launched.bridge?.url
+              );
 
           detectedUserId = authUser.id || this.generateFallbackRobloxUserId();
           detectedUsername = authUser.name || effectiveFillUsername;
           break;
         }
 
-        await new Promise((r) => setTimeout(r, 1200));
+        if (contextClosed) break;
+        const openPages = context.pages();
+        if (openPages.length === 0) {
+          emptyPagesStreak++;
+          if (emptyPagesStreak >= 3) break;
+        } else {
+          emptyPagesStreak = 0;
+        }
+
+        await new Promise((r) => setTimeout(r, 900));
       }
 
       params.onDeadline?.(null);
+
+      // Penyelamatan cookie terakhir sebelum menutup browser (zero-loss jika cookie baru saja muncul saat timeout)
+      if (!roblosecurityCookie) {
+        const rescued = await readContextRoblosecurity();
+        if (rescued && this.claimFreshCapturedCookie(rescued)) {
+          roblosecurityCookie = rescued;
+          const authInfo = await this.fetchAuthenticatedRobloxUser(
+            rescued,
+            launched.bridge?.url
+          );
+          detectedUserId = authInfo.id || this.generateFallbackRobloxUserId();
+          detectedUsername = authInfo.name || effectiveFillUsername;
+        }
+      }
 
       if (!roblosecurityCookie) {
         await context.close().catch(() => {});

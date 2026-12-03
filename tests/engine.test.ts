@@ -5329,6 +5329,28 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(BrowserAssistService.consumeManualCapturedCookie(12, sinceHomeCk)).toBe(
           testHomeCookieVal
         );
+
+        // 12) Regression test: Chrome Fingerprint Headed tidak boleh mengirim deviceScaleFactor bersama viewport: null
+        const { buildChromeCdpUserAgentOverride } = await import(
+          '../src/server/services/chromeFingerprintService.js'
+        );
+        const cdpUa = buildChromeCdpUserAgentOverride(fp1);
+        expect(cdpUa.userAgent).toBe(fp1.userAgent);
+        expect(cdpUa.acceptLanguage).toBe(fp1.acceptLanguage);
+        expect(cdpUa.platform).toBe(fp1.navPlatform);
+        expect(cdpUa.userAgentMetadata.platform).toBe(fp1.chPlatform);
+        expect(cdpUa.userAgentMetadata.mobile).toBe(false);
+        expect(cdpUa.userAgentMetadata.brands.some((b) => b.brand === 'Google Chrome')).toBe(true);
+
+        const basSrc = fs.readFileSync(
+          path.resolve(process.cwd(), 'src', 'server', 'services', 'browserAssistService.ts'),
+          'utf8'
+        );
+        expect(basSrc).toContain(
+          '{ screen: fingerprintProfile.screen, deviceScaleFactor: 1 }'
+        );
+        expect(basSrc).toContain("cdp.send('Network.setUserAgentOverride', cdpUaOverride)");
+        expect(basSrc).toContain('readContextRoblosecurity');
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });
