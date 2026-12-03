@@ -1814,8 +1814,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         if (stickyMode === 'STICKY_PORT') {
           const currentPort = Number(u.port || 10000);
           const startOffset =
-            currentPort >= 10000 && currentPort <= 30000 ? currentPort - 10000 : 0;
-          const nextPort = 10000 + ((startOffset + Math.max(0, attemptNumber - 1)) % 20001);
+            currentPort >= 10000 && currentPort <= 20000 ? currentPort - 10000 : 0;
+          const nextPort = 10000 + ((startOffset + Math.max(0, attemptNumber - 1)) % 10001);
           return {
             proxy: {
               server: `${u.protocol}//${u.hostname}:${nextPort}`,

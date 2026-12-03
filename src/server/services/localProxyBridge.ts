@@ -489,16 +489,20 @@ export class LocalProxyBridge {
     const isRealDataImpulseHost =
       hostLower.endsWith('.dataimpulse.com') || hostLower === '74.81.81.81';
 
-    // Mode DataImpulse Sticky Port (10000..30000 tanpa ;sessid.): putar nomor port sticky berikutnya
+    // Mode DataImpulse Sticky Port (10000..20000 tanpa ;sessid.): putar ke port sticky acak lain
+    // dalam rentang resmi DataImpulse (10000-20000) agar 20+ worker tidak saling bertabrakan port,
     // tanpa mengalihkan ke port 823 dan tanpa menyisipkan ;sessid. atau mengubah negara __cr.XX!
     if (
       isRealDataImpulseHost &&
       !/;sessid\./i.test(user) &&
       this.upstreamPort >= 10000 &&
-      this.upstreamPort <= 30000
+      this.upstreamPort <= 20000
     ) {
-      const offset = Math.max(0, this.upstreamPort - 10000);
-      this.upstreamPort = 10000 + ((offset + 1 + attempt) % 20001);
+      let nextPort = 10000 + crypto.randomInt(0, 10001);
+      if (nextPort === this.upstreamPort) {
+        nextPort = 10000 + ((this.upstreamPort - 10000 + 1 + attempt) % 10001);
+      }
+      this.upstreamPort = nextPort;
       return true;
     }
 
@@ -769,10 +773,16 @@ export class LocalProxyBridge {
           }
           sock.off('data', onConnectResp);
           const statusLine = connectBuf.slice(0, connectBuf.indexOf('\r\n'));
-          const cm = statusLine.match(/^HTTP\/\d\.\d\s+(\d{3})/i);
+          const cm = statusLine.match(/^HTTP\/\d\.\d\s+(\d{3})(?:\s+(.*))?/i);
           const code = cm ? Number(cm[1]) : 0;
+          const reasonPhrase = (cm?.[2] || '').trim();
           if (code < 200 || code >= 300) {
-            finish({ ok: false, reason: `Proxy CONNECT HTTP ${code || 'error'}` });
+            const errHdrMatch = connectBuf.match(
+              /\r\n(?:x-proxy-error|x-error|x-status-reason|proxy-error):\s*([^\r\n]+)/i
+            );
+            const extraReason = (errHdrMatch?.[1] || reasonPhrase).trim().slice(0, 80);
+            const detail = extraReason ? ` (${extraReason})` : '';
+            finish({ ok: false, reason: `Proxy CONNECT HTTP ${code || 'error'}${detail}` });
             return;
           }
 

@@ -1472,14 +1472,14 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                                 : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
                             }`}
                           >
-                            Port Sticky (10000–30000)
+                            Port Sticky (10000–20000)
                           </button>
                         </div>
                       </div>
                       <div className="font-mono text-[10px] text-zinc-400">
                         {proxyStickyMode === 'STICKY_PORT'
-                          ? 'Mempertahankan port sticky asli DataImpulse (10000, 10001, 10002, ... s/d 30000) tanpa pindah ke 823 dan tanpa menyisipkan ;sessid.'
-                          : 'Menggunakan gateway universal port 823 + ;sessid.<unik> per akun (unlimited sticky session dari 1 baris proxy).'}
+                          ? 'Mempertahankan port sticky resmi DataImpulse (10000–20000) tanpa pindah ke 823 & tanpa ;sessid. Jika negara target membalas 503 NO_RAY, gunakan Session ID (Port 823).'
+                          : 'Menggunakan gateway universal port 823 + ;sessid.<unik> per akun (unlimited sticky session + auto-failover jika 503 NO_RAY).'}
                       </div>
                     </div>
                   )}

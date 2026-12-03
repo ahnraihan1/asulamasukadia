@@ -5375,13 +5375,15 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(diPort1.proxy.display).toContain('10000 (sticky-port)');
         expect(diPort2.proxy.display).toContain('10001 (sticky-port)');
 
-        // Pastikan LocalProxyBridge tidak beralih ke port 823 saat failover pada mode Sticky Port (10000..30000)
+        // Pastikan LocalProxyBridge tidak beralih ke port 823 saat failover pada mode Sticky Port (10000..20000)
+        // dan menampilkan detail error 503 (mis. NO_RAY) pada log pre-check
         const stickyBridgeSrc = fs.readFileSync(
           path.resolve(process.cwd(), 'src', 'server', 'services', 'localProxyBridge.ts'),
           'utf8'
         );
         expect(stickyBridgeSrc).toContain('!/;sessid\\./i.test(user)');
-        expect(stickyBridgeSrc).toContain('this.upstreamPort = 10000 + ((offset + 1 + attempt) % 20001);');
+        expect(stickyBridgeSrc).toContain('let nextPort = 10000 + crypto.randomInt(0, 10001);');
+        expect(stickyBridgeSrc).toContain('Proxy CONNECT HTTP ${code || \'error\'}${detail}');
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });
