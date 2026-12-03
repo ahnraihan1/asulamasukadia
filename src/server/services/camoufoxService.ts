@@ -13,6 +13,7 @@ import {
   listInstalled,
 } from 'camoufox';
 
+import { env } from '../config/env.js';
 import { buildManualUserscriptSource } from './robloxFormFiller.js';
 import type { MasterCamoufoxProfileStatus } from './firefoxManualCapture.js';
 import { isFirefoxProfileLocked } from './firefoxMarionetteDriver.js';
@@ -116,9 +117,17 @@ export function ensureCamoufoxRageAutofillAddon(
         {
           matches: [
             'https://www.roblox.com/CreateAccount*',
+            'https://www.roblox.com/createaccount*',
+            'https://www.roblox.com/*/CreateAccount*',
+            'https://www.roblox.com/*/createaccount*',
             'https://web.roblox.com/CreateAccount*',
+            'https://web.roblox.com/createaccount*',
+            'https://web.roblox.com/*/CreateAccount*',
+            'https://web.roblox.com/*/createaccount*',
             'https://www.roblox.com/home*',
+            'https://www.roblox.com/*/home*',
             'https://web.roblox.com/home*',
+            'https://web.roblox.com/*/home*',
             'https://www.roblox.cn/*',
             'https://roblox.cn/*',
             'http://www.roblox.cn/*',
@@ -703,7 +712,7 @@ export class CamoufoxService {
     const tileY = effectiveTile ? Math.max(0, Math.round(effectiveTile.y)) : null;
 
     const autofillAddonDir = ensureCamoufoxRageAutofillAddon(
-      'http://127.0.0.1:4000',
+      `http://127.0.0.1:${env.PORT || 4000}`,
       params.workerId
     );
 

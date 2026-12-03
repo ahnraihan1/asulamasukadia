@@ -67,28 +67,74 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
 
       var applyBirthday = function() {
         var selects = Array.from(document.querySelectorAll('select'));
-        var findByOpt = function(val) {
+        var findByOpt = function(val, exclude) {
           return selects.find(function(s) {
+            if (exclude && exclude.indexOf(s) !== -1) return false;
             return Array.from(s.options).some(function(o) { return o.value === val; });
           });
         };
         var findSelFallback = function(found, selCss) {
           return found || document.querySelector(selCss);
         };
-        var mSel = findByOpt('Jan') || document.querySelector('select#MonthDropdown, #MonthDropdown select');
-        var dSel = findSelFallback(findByOpt('01'), 'select#DayDropdown, #DayDropdown select');
-        var ySel = findSelFallback(findByOpt('2000') || findByOpt('2001'), 'select#YearDropdown, #YearDropdown select');
-        var mOk = setSelect(mSel, data.birthMonth);
-        var dOk = setSelect(dSel, data.birthDay);
+        var ySel = findSelFallback(
+          findByOpt('2000') || findByOpt('2001'),
+          'select#YearDropdown, #YearDropdown select'
+        ) || selects.find(function(s) { return s.options.length >= 50; });
+        var mSel = findSelFallback(
+          findByOpt('Jan', [ySel]),
+          'select#MonthDropdown, #MonthDropdown select'
+        );
+        var dSel = findSelFallback(
+          findByOpt('28', [ySel, mSel]) || findByOpt('01', [ySel, mSel]),
+          'select#DayDropdown, #DayDropdown select'
+        ) || selects.find(function(s) {
+          return s !== ySel && s !== mSel && s.options.length >= 28 && s.options.length <= 32;
+        });
+        if (!mSel) {
+          mSel = selects.find(function(s) {
+            return s !== ySel && s !== dSel && s.options.length >= 12 && s.options.length <= 13;
+          });
+        }
+        var monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+        var selectMonthVal = function(sel, monthCode) {
+          if (!sel) return false;
+          if (setSelect(sel, monthCode)) return true;
+          var mIdx = monthNames.indexOf(monthCode);
+          if (mIdx >= 0) {
+            var mNum = String(mIdx + 1);
+            var mPad = (mIdx + 1 < 10 ? '0' : '') + mNum;
+            if (setSelect(sel, mPad) || setSelect(sel, mNum)) return true;
+            var opts = Array.from(sel.options || []);
+            var offset = opts.length === 13 ? 1 : 0;
+            var targetOpt = opts[mIdx + offset];
+            if (targetOpt && targetOpt.value !== '') {
+              return setSelect(sel, targetOpt.value);
+            }
+          }
+          return false;
+        };
+        var selectDayVal = function(sel, dayCode) {
+          if (!sel) return false;
+          if (setSelect(sel, dayCode)) return true;
+          var parsedDay = parseInt(dayCode, 10);
+          if (!isNaN(parsedDay)) {
+            var dNum = String(parsedDay);
+            var dPad = (parsedDay < 10 ? '0' : '') + dNum;
+            if (setSelect(sel, dPad) || setSelect(sel, dNum)) return true;
+          }
+          return false;
+        };
+        var mOk = selectMonthVal(mSel, data.birthMonth);
+        var dOk = selectDayVal(dSel, data.birthDay);
         var yOk = setSelect(ySel, data.birthYear);
         return Boolean(mOk && dOk && yOk);
       };
 
       var clickGender = function() {
         var targetGenderRe = data.gender === 'MALE'
-          ? /^(Male|Pria|Laki-laki|ชาย|Nam|男性|남성)$/i
-          : /^(Female|Wanita|Perempuan|หญิง|Nữ|女性|여성)$/i;
-        var allGenderRe = /^(Male|Female|Pria|Wanita|Laki-laki|Perempuan|ชาย|หญิง|Nam|Nữ|男性|女性|남성|여성)$/i;
+          ? /^(Male|Pria|Laki-laki|Lelaki|ชาย|เพศชาย|Nam|男性|남성|Masculino|Homme|Männlich|Uomo|Мужской|Mężczyzna|Erkek|Man)$/i
+          : /^(Female|Wanita|Perempuan|หญิง|เพศหญิง|Nữ|女性|여성|Feminino|Femenino|Femme|Weiblich|Donna|Женский|Kobieta|Kadın|Vrouw)$/i;
+        var allGenderRe = /^(Male|Female|Pria|Wanita|Laki-laki|Lelaki|Perempuan|ชาย|เพศชาย|หญิง|เพศหญิง|Nam|Nữ|男性|女性|남성|여성|Masculino|Feminino|Femenino|Homme|Femme|Männlich|Weiblich|Uomo|Donna|Мужской|Женский|Mężczyzna|Kobieta|Erkek|Kadın|Man|Vrouw)$/i;
         var genderBtns = Array.from(document.querySelectorAll('button')).filter(function(b) {
           var t = (b.textContent || '').trim();
           var al = (b.getAttribute && b.getAttribute('aria-label') || '').trim();
@@ -115,7 +161,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         var direct = document.querySelector('button[aria-label="Continue"], form[data-testid="signup-form-v2"] button[type="submit"]');
         if (direct) return direct;
         return Array.from(document.querySelectorAll('button')).find(function(b) {
-          return /^(Continue|Next|Lanjutkan|ดำเนินการต่อ|Tiếp tục)$/i.test((b.textContent || '').trim());
+          return /^(Continue|Next|Lanjutkan|Teruskan|ดำเนินการต่อ|ถัดไป|Tiếp tục|Continuar|Continuer|Weiter|Continua|次へ|続行|계속|계속하기|继续|繼續|Продолжить|Kontynuuj|Devam|Devam Et|Doorgaan)$/i.test((b.textContent || '').trim());
         }) || null;
       };
 
@@ -136,7 +182,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         if (direct) return direct;
         var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document;
         return Array.from(panel2.querySelectorAll('button')).find(function(b) {
-          return /^(Add password|Sign Up|Create Account|Tambahkan kata sandi|เพิ่มรหัสผ่าน|สมัครสมาชิก)$/i.test((b.textContent || '').trim());
+          return /^(Add password|Sign Up|Create Account|Tambahkan kata sandi|Tambah kata sandi|Daftar|เพิ่มรหัสผ่าน|ลงทะเบียน|สมัครสมาชิก|Thêm mật khẩu|Đăng ký|Adicionar senha|Cadastrar-se|Criar conta|Añadir contraseña|Agregar contraseña|Regístrate|Registrarse|Ajouter un mot de passe|S'inscrire|Passwort hinzufügen|Registrieren|Aggiungi password|Registrati|パスワードを追加|新規登録|비밀번호 추가|회원가입|添加密码|注册|註冊|Добавить пароль|Регистрация|Dodaj hasło|Zarejestruj się|Şifre ekle|Kaydol)$/i.test((b.textContent || '').trim());
         }) || null;
       };
 
@@ -144,7 +190,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         var direct = document.querySelector('#signup-button');
         if (direct) return direct;
         var textMatch = Array.from(document.querySelectorAll('button')).find(function(b) {
-          return /^(Sign Up|Daftar|สมัครสมาชิก|Đăng ký)$/i.test((b.textContent || '').trim());
+          return /^(Sign Up|Daftar|ลงทะเบียน|สมัครสมาชิก|Đăng ký|Cadastrar-se|Criar conta|Regístrate|Registrarse|S'inscrire|Registrieren|Registrati|新規登録|회원가입|注册|註冊|Регистрация|Zarejestruj się|Kaydol|Aanmelden)$/i.test((b.textContent || '').trim());
         });
         if (textMatch) return textMatch;
         return document.querySelector('button[type="submit"]');
@@ -154,7 +200,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         var userEl = document.querySelector('#signup-username, input[name="signupUsername"]');
         var scope = document.querySelector('[data-testid="signup-v2-form-panel"]') || (userEl && userEl.closest && userEl.closest('form')) || (userEl && userEl.parentElement);
         var text = readFastText(scope);
-        return /Birthday must be set first|Tanggal lahir harus diisi|ต้องตั้งค่าวันเกิด/i.test(text);
+        return /Birthday must be set first|Tanggal lahir harus diisi|ต้องตั้งค่าวันเกิด|กรุณาระบุวันเกิด|A data de nascimento|Fecha de nacimiento|La date de naissance|Geburtsdatum|Ngày sinh|生年月日|생년월일/i.test(text);
       };
 
       var hasUsernameError = function() {
@@ -165,7 +211,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         if (v1Err && (v1Err.textContent || '').trim().length > 0) return true;
         var scope = document.querySelector('[data-testid="signup-v2-form-panel"]') || (userEl.closest && userEl.closest('form')) || userEl.parentElement;
         var scopeText = readFastText(scope);
-        return /(?:This username is already in use|Username is already in use|Username not appropriate for Roblox|Username is not appropriate|Usernames can only|Username must be|Birthday must be set first|Nama pengguna ini sudah digunakan|ชื่อผู้ใช้นี้ถูกใช้ไปแล้ว)/i.test(scopeText);
+        return /(?:This username is already in use|Username is already in use|Username not appropriate for Roblox|Username is not appropriate|Usernames can only|Username must be|Birthday must be set first|Nama pengguna ini sudah digunakan|ชื่อผู้ใช้นี้ถูกใช้ไปแล้ว|ชื่อผู้ใช้ไม่เหมาะสม|Este nome de usuário já está em uso|Este nombre de usuario ya está en uso|Ce nom d'utilisateur est déjà utilisé|Dieser Benutzername wird bereits verwendet|Tên người dùng này đã được sử dụng|このユーザー名はすでに使用されています|이미 사용 중인 사용자 이름)/i.test(scopeText);
       };
 
       var mutateSafeUsername = function(curr, attemptNum) {
@@ -1147,9 +1193,16 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
 // @description  Isi otomatis form CreateAccount Roblox per-worker (1x klik anti double-submit, 0-reflow modal/error watcher, sync mutasi username, toleran proxy lambat & multi-bahasa)
 // @match        https://www.roblox.com/CreateAccount*
 // @match        https://www.roblox.com/createaccount*
+// @match        https://www.roblox.com/*/CreateAccount*
+// @match        https://www.roblox.com/*/createaccount*
 // @match        https://web.roblox.com/CreateAccount*
+// @match        https://web.roblox.com/createaccount*
+// @match        https://web.roblox.com/*/CreateAccount*
+// @match        https://web.roblox.com/*/createaccount*
 // @match        https://www.roblox.com/home*
+// @match        https://www.roblox.com/*/home*
 // @match        https://web.roblox.com/home*
+// @match        https://web.roblox.com/*/home*
 // @match        https://www.roblox.cn/*
 // @match        https://roblox.cn/*
 // @match        http://www.roblox.cn/*
@@ -1446,7 +1499,7 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     var retryAtMs = 0;
     var watchTicks = 0;
     var errSignalSent = false;
-    var fatalErrRegex = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts\\.?\\s*please try again|something went wrong\\.?\\s*please try again|terjadi kesalahan tidak diketahui|ขออภัย!\\s*เกิดข้อผิดพลาด/i;
+    var fatalErrRegex = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts\\.?\\s*please try again|something went wrong\\.?\\s*please try again|terjadi kesalahan tidak diketahui|ขออภัย!?\\s*เกิดข้อผิดพลาด|ลองอีกครั้งในภายหลัง|ocorreu um erro desconhecido|ocurrió un error desconocido|une erreur inconnue s'est produite|ein unbekannter fehler ist aufgetreten|đã xảy ra lỗi không xác định|不明なエラーが発生しました|알 수 없는 오류가 발생했습니다/i;
 
     var errWatch = setInterval(function() {
       watchTicks++;

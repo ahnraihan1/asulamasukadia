@@ -2963,7 +2963,9 @@ export class BrowserAssistService {
 
           // Tunggu sebentar sampai redirect ke roblox.com/home selesai sebelum menutup browser
           if (!page.url().toLowerCase().includes('/home')) {
-            await page.waitForURL(/roblox\.com\/home/i, { timeout: 6000 }).catch(() => {});
+            await page
+            .waitForURL(/roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home/i, { timeout: 6000 })
+            .catch(() => {});
           }
 
           const authUser = await page

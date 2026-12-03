@@ -939,26 +939,31 @@ async function openSqliteCopyReadonlyAsync<T>(
   }
 }
 
+const ROBLOX_HOME_URL_RE =
+  /^https:\/\/(?:www|web)\.roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home(?:[/?#]|$)/i;
+
+function queryHasRecentRobloxHomeVisit(dbCopy: DatabaseSync, sinceMs: number): boolean {
+  const sinceMicros = Math.max(0, (sinceMs - 5000) * 1000);
+  const rows = dbCopy
+    .prepare(
+      `SELECT p.url
+       FROM moz_historyvisits v
+       JOIN moz_places p ON v.place_id = p.id
+       WHERE (p.url LIKE 'https://www.roblox.com/%home%' OR p.url LIKE 'https://web.roblox.com/%home%')
+         AND v.visit_date >= ?`
+    )
+    .all(sinceMicros) as Array<{ url?: string }>;
+  return rows.some((row) => typeof row.url === 'string' && ROBLOX_HOME_URL_RE.test(row.url));
+}
+
 /**
  * Membaca (read-only, lewat salinan sementara) apakah profil Firefox telah mengunjungi
- * `roblox.com/home` sejak `sinceMs` (epoch ms).
+ * `roblox.com/home` (termasuk URL terlokalisasi GeoIP seperti `/th/home`, `/pt/home`) sejak `sinceMs` (epoch ms).
  */
 export function hasRecentRobloxHomeVisit(profileDir: string, sinceMs: number): boolean {
   return openSqliteCopyReadonly(
     path.join(profileDir, 'places.sqlite'),
-    (dbCopy) => {
-      const sinceMicros = Math.max(0, (sinceMs - 5000) * 1000);
-      const row = dbCopy
-        .prepare(
-          `SELECT COUNT(*) as cnt
-           FROM moz_historyvisits v
-           JOIN moz_places p ON v.place_id = p.id
-           WHERE (p.url LIKE 'https://www.roblox.com/home%' OR p.url LIKE 'https://web.roblox.com/home%')
-             AND v.visit_date >= ?`
-        )
-        .get(sinceMicros) as { cnt?: number } | undefined;
-      return Number(row?.cnt ?? 0) > 0;
-    },
+    (dbCopy) => queryHasRecentRobloxHomeVisit(dbCopy, sinceMs),
     false
   );
 }
@@ -972,19 +977,7 @@ export async function hasRecentRobloxHomeVisitAsync(
 ): Promise<boolean> {
   return openSqliteCopyReadonlyAsync(
     path.join(profileDir, 'places.sqlite'),
-    (dbCopy) => {
-      const sinceMicros = Math.max(0, (sinceMs - 5000) * 1000);
-      const row = dbCopy
-        .prepare(
-          `SELECT COUNT(*) as cnt
-           FROM moz_historyvisits v
-           JOIN moz_places p ON v.place_id = p.id
-           WHERE (p.url LIKE 'https://www.roblox.com/home%' OR p.url LIKE 'https://web.roblox.com/home%')
-             AND v.visit_date >= ?`
-        )
-        .get(sinceMicros) as { cnt?: number } | undefined;
-      return Number(row?.cnt ?? 0) > 0;
-    },
+    (dbCopy) => queryHasRecentRobloxHomeVisit(dbCopy, sinceMs),
     false
   );
 }

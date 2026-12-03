@@ -4671,5 +4671,244 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         fs.rmSync(expectedWorkerDir, { recursive: true, force: true });
       }
     });
+
+    it('matches localized GeoIP Roblox URLs (/th/CreateAccount, /pt/home) and autofills localized Thai V1 form', async () => {
+      // 1) Built-in Camoufox addon manifest & userscript @match must cover localized URLs
+      const addonDir = ensureCamoufoxRageAutofillAddon('http://127.0.0.1:4000', 8);
+      try {
+        const manifest = JSON.parse(
+          fs.readFileSync(path.join(addonDir, 'manifest.json'), 'utf8')
+        ) as { content_scripts?: Array<{ matches?: string[] }> };
+        const matches = manifest.content_scripts?.[0]?.matches ?? [];
+        expect(matches).toContain('https://www.roblox.com/CreateAccount*');
+        expect(matches).toContain('https://www.roblox.com/*/CreateAccount*');
+        expect(matches).toContain('https://www.roblox.com/*/createaccount*');
+        expect(matches).toContain('https://web.roblox.com/*/CreateAccount*');
+        expect(matches).toContain('https://www.roblox.com/*/home*');
+        expect(matches).toContain('https://web.roblox.com/*/home*');
+      } finally {
+        fs.rmSync(addonDir, { recursive: true, force: true });
+      }
+
+      const userscript = buildManualUserscriptSource('http://127.0.0.1:4000');
+      expect(userscript).toContain('// @match        https://www.roblox.com/*/CreateAccount*');
+      expect(userscript).toContain('// @match        https://www.roblox.com/*/home*');
+      expect(userscript).toContain('ลงทะเบียน');
+      expect(userscript).toContain('Cadastrar-se');
+      expect(() => new Function(`return (${ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN})`)).not.toThrow();
+      expect(() => new Function('GM_xmlhttpRequest', userscript)).not.toThrow();
+
+      // 2) Localized Thai V1 DOM (Day | Month | Year order, Thai month labels/values, button "ลงทะเบียน")
+      const prevGlobals = {
+        document: (globalThis as any).document,
+        window: (globalThis as any).window,
+        HTMLInputElement: (globalThis as any).HTMLInputElement,
+        HTMLSelectElement: (globalThis as any).HTMLSelectElement,
+        Event: (globalThis as any).Event,
+        KeyboardEvent: (globalThis as any).KeyboardEvent,
+      };
+      try {
+        class MockEvent {
+          type: string;
+          constructor(type: string) {
+            this.type = type;
+          }
+        }
+        class MockSelect {
+          options: Array<{ value: string; text: string }>;
+          private _val = '';
+          private listeners: Record<string, Array<() => void>> = {};
+          constructor(options: Array<{ value: string; text: string }>) {
+            this.options = options;
+          }
+          get value() {
+            return this._val;
+          }
+          set value(v: string) {
+            if (this.options.some((o) => o.value === v)) {
+              this._val = v;
+            }
+          }
+          addEventListener(ev: string, fn: () => void) {
+            (this.listeners[ev] ??= []).push(fn);
+          }
+          dispatchEvent(ev: MockEvent) {
+            for (const fn of this.listeners[ev.type] ?? []) fn();
+          }
+        }
+        class MockInput {
+          private _val = '';
+          private listeners: Record<string, Array<() => void>> = {};
+          get value() {
+            return this._val;
+          }
+          set value(v: string) {
+            this._val = v;
+          }
+          focus() {}
+          getAttribute() {
+            return null;
+          }
+          addEventListener(ev: string, fn: () => void) {
+            (this.listeners[ev] ??= []).push(fn);
+          }
+          dispatchEvent(ev: MockEvent) {
+            for (const fn of this.listeners[ev.type] ?? []) fn();
+          }
+        }
+
+        const dayOptions = [{ value: '', text: 'วัน' }].concat(
+          Array.from({ length: 31 }, (_, i) => {
+            const v = String(i + 1).padStart(2, '0');
+            return { value: v, text: v };
+          })
+        );
+        const thaiMonths = [
+          'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
+          'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม',
+        ];
+        // Simulasikan dropdown bulan dengan value terlokalisasi (bukan 'Jan'..'Dec')
+        const monthOptions = [{ value: '', text: 'เดือน' }].concat(
+          thaiMonths.map((label, idx) => ({ value: `m_${idx + 1}`, text: label }))
+        );
+        const yearOptions = [{ value: '', text: 'ปี' }].concat(
+          Array.from({ length: 90 }, (_, i) => {
+            const y = String(2020 - i);
+            return { value: y, text: y };
+          })
+        );
+
+        const daySel = new MockSelect(dayOptions);
+        const monthSel = new MockSelect(monthOptions);
+        const yearSel = new MockSelect(yearOptions);
+        const userInput = new MockInput();
+        const passInput = new MockInput();
+        let maleClicked = 0;
+        let submitClicked = 0;
+
+        const femaleBtn = {
+          textContent: '',
+          disabled: false,
+          getAttribute: (a: string) => (a === 'aria-label' ? 'หญิง' : null),
+          click: () => {},
+        };
+        const maleBtn = {
+          textContent: '',
+          disabled: false,
+          getAttribute: (a: string) => (a === 'aria-label' ? 'ชาย' : null),
+          click: () => {
+            maleClicked++;
+          },
+        };
+        const thaiSubmitBtn = {
+          textContent: 'ลงทะเบียน',
+          disabled: true,
+          getAttribute: () => null,
+          focus: () => {},
+          click: () => {
+            submitClicked++;
+            thaiSubmitBtn.disabled = true;
+          },
+        };
+        const refreshSubmitState = () => {
+          if (userInput.value.length >= 6 && passInput.value.length >= 8) {
+            thaiSubmitBtn.disabled = false;
+          }
+        };
+        userInput.addEventListener('input', refreshSubmitState);
+        passInput.addEventListener('input', refreshSubmitState);
+
+        (globalThis as any).HTMLInputElement = MockInput;
+        (globalThis as any).HTMLSelectElement = MockSelect;
+        (globalThis as any).Event = MockEvent;
+        (globalThis as any).KeyboardEvent = MockEvent;
+        (globalThis as any).document = {
+          cookie: '_px3=valid_px_token',
+          body: { innerText: '' },
+          // Urutan DOM Thailand: Hari | Bulan | Tahun (berbeda dari EN Bulan | Hari | Tahun)
+          querySelectorAll(sel: string) {
+            if (sel === 'select') return [daySel, monthSel, yearSel];
+            if (sel === 'button') return [femaleBtn, maleBtn, thaiSubmitBtn];
+            return [];
+          },
+          querySelector(sel: string) {
+            if (sel.includes('#signup-username')) return userInput;
+            if (sel.includes('#signup-password')) return passInput;
+            // Sengaja tidak mengembalikan #signup-button agar fallback teks "ลงทะเบียน" teruji langsung
+            return null;
+          },
+        };
+        (globalThis as any).window = {
+          HTMLInputElement: MockInput,
+          HTMLSelectElement: MockSelect,
+          getComputedStyle: () => ({ visibility: 'visible', display: 'block' }),
+        };
+
+        const fn = new Function(`return (${ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN})`)() as (
+          d: any
+        ) => Promise<any>;
+        const res = await fn({
+          birthMonth: 'Dec',
+          birthDay: '24',
+          birthYear: '2001',
+          username: 'ThaiWorkerTwo99',
+          gender: 'MALE',
+          password: 'ThaiPass#2026!',
+          pxAlreadyWaited: true,
+        });
+
+        expect(res.ok).toBe(true);
+        expect(res.step1Filled).toBe(true);
+        expect(res.passwordFilled).toBe(true);
+        expect(res.submitClicked).toBe(true);
+        expect(daySel.value).toBe('24');
+        expect(monthSel.value).toBe('m_12');
+        expect(yearSel.value).toBe('2001');
+        expect(maleClicked).toBe(1);
+        expect(submitClicked).toBe(1);
+      } finally {
+        (globalThis as any).document = prevGlobals.document;
+        (globalThis as any).window = prevGlobals.window;
+        (globalThis as any).HTMLInputElement = prevGlobals.HTMLInputElement;
+        (globalThis as any).HTMLSelectElement = prevGlobals.HTMLSelectElement;
+        (globalThis as any).Event = prevGlobals.Event;
+        (globalThis as any).KeyboardEvent = prevGlobals.KeyboardEvent;
+      }
+
+      // 3) Localized /<locale>/home visits in places.sqlite must be recognized (without false positives)
+      const tmpProf = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-home-locale-'));
+      try {
+        const nowMs = Date.now();
+        const placesDb = new DatabaseSync(path.join(tmpProf, 'places.sqlite'));
+        placesDb.exec(`
+          CREATE TABLE moz_places (id INTEGER PRIMARY KEY, url TEXT);
+          CREATE TABLE moz_historyvisits (id INTEGER PRIMARY KEY, place_id INTEGER, visit_date INTEGER);
+        `);
+        placesDb
+          .prepare('INSERT INTO moz_places (id, url) VALUES (1, ?)')
+          .run('https://www.roblox.com/games/12345/home-tycoon');
+        placesDb
+          .prepare('INSERT INTO moz_historyvisits (id, place_id, visit_date) VALUES (1, 1, ?)')
+          .run(nowMs * 1000);
+        placesDb.close();
+
+        expect(hasRecentRobloxHomeVisit(tmpProf, nowMs - 1000)).toBe(false);
+        expect(await hasRecentRobloxHomeVisitAsync(tmpProf, nowMs - 1000)).toBe(false);
+
+        const placesDb2 = new DatabaseSync(path.join(tmpProf, 'places.sqlite'));
+        placesDb2
+          .prepare('INSERT INTO moz_places (id, url) VALUES (2, ?)')
+          .run('https://www.roblox.com/th/home?nu=true');
+        placesDb2
+          .prepare('INSERT INTO moz_historyvisits (id, place_id, visit_date) VALUES (2, 2, ?)')
+          .run(nowMs * 1000);
+        placesDb2.close();
+
+        expect(hasRecentRobloxHomeVisit(tmpProf, nowMs - 1000)).toBe(true);
+        expect(await hasRecentRobloxHomeVisitAsync(tmpProf, nowMs - 1000)).toBe(true);
+      } finally {
+        fs.rmSync(tmpProf, { recursive: true, force: true });
+      }
+    });
   });
 });
