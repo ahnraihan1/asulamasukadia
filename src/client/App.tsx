@@ -1746,15 +1746,57 @@ export function App() {
       clean = protoM ? `${protoM[1]}${userAuth}@${protoM[2]}` : `http://${userAuth}@${clean}`;
     }
     if (/([_-](?:hardsession|lockedsession|session|sessid|sess|sid)[_-])([A-Za-z0-9]+)/i.test(clean)) {
+      const normalizedClean = /(?:^|[@:/])(?:[a-z0-9-]+\.)?hproxy\.com:9000(?=:|$|\/)/i.test(clean)
+        ? clean.replace(/(hproxy\.com):9000(?=:|$|\/)/i, '$1:10000')
+        : clean;
       const seed = Math.random().toString(36).slice(2, 6).padEnd(4, 'x');
       const lines = Array.from({ length: 20 }, (_, i) =>
-        clean.replace(
+        normalizedClean.replace(
           /([_-](?:hardsession|lockedsession|session|sessid|sess|sid)[_-])([A-Za-z0-9]+)/i,
           `$1${seed}p${String(i + 1).padStart(2, '0')}`
         )
       );
       persistExpandedProxy(lines.join('\n'));
       showToast('success', 'Berhasil ekspansi 20 sesi sticky unik & disimpan!');
+      return;
+    }
+    if (/(?:^|[@:/])(?:[a-z0-9-]+\.)?hproxy\.com(?::|$)/i.test(clean)) {
+      const seed = Math.random().toString(36).slice(2, 6).padEnd(4, 'x');
+      const protoM = clean.match(/^(https?:\/\/|socks5?:\/\/)(.+)$/i);
+      const proto = protoM ? protoM[1] : '';
+      const body = (protoM ? protoM[2] : clean)
+        .replace(/\/+$/, '')
+        .replace(/(hproxy\.com):9000(?=:|$)/i, '$1:10000');
+      const buildHProxyLine = (tok: string): string => {
+        if (body.includes('@')) {
+          const atIdx = body.lastIndexOf('@');
+          const creds = body.slice(0, atIdx);
+          const hostPort = body.slice(atIdx + 1);
+          const colonIdx = creds.indexOf(':');
+          if (colonIdx !== -1) {
+            const u = creds.slice(0, colonIdx);
+            const p = creds.slice(colonIdx + 1);
+            return `${proto}${u}-session-${tok}:${p}@${hostPort}`;
+          }
+          return `${proto}${creds}-session-${tok}@${hostPort}`;
+        }
+        const parts = body.split(':');
+        if (parts.length === 4) {
+          const [p0, p1, p2, p3] = parts;
+          const p3IsPort = /^\d{1,5}$/.test(p3) && Number(p3) >= 1 && Number(p3) <= 65535;
+          const p1IsPort = /^\d{1,5}$/.test(p1) && Number(p1) >= 1 && Number(p1) <= 65535;
+          if (p3IsPort && (!p1IsPort || (p2.includes('.') && !p0.includes('.')))) {
+            return `${proto}${p0}-session-${tok}:${p1}:${p2}:${p3}`;
+          }
+          return `${proto}${p0}:${p1}:${p2}-session-${tok}:${p3}`;
+        }
+        return clean;
+      };
+      const lines = Array.from({ length: 20 }, (_, i) =>
+        buildHProxyLine(`${seed}p${String(i + 1).padStart(2, '0')}`)
+      );
+      persistExpandedProxy(lines.join('\n'));
+      showToast('success', 'Berhasil ekspansi 20 sesi sticky HProxy (port 10000) & disimpan!');
       return;
     }
     if (/(?:^|[@:/])(?:[a-z0-9-]+\.)?evomi(?:-proxy)?\.com(?::|$)/i.test(clean)) {

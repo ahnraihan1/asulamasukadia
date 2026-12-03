@@ -52,6 +52,7 @@ import {
   LocalProxyBridge,
   ProxyBridgeOptions,
   replaceEmbeddedStickySession,
+  resolveHProxyStickyPort,
 } from './localProxyBridge.js';
 import {
   applyWin32WindowRect,
@@ -1449,10 +1450,18 @@ export class BrowserAssistService {
   ): { proxy: ParsedProxy; isDynamicSession: boolean } {
     const token = allocateFreshStickyToken(`rg${workerId}a${attemptNumber}`);
     let hostLower = '';
+    let hproxyStickyServer = baseProxy.server;
+    let hproxyStickyDisplayHost = '';
 
     try {
       const u = new URL(baseProxy.server);
       hostLower = u.hostname.trim().toLowerCase();
+      if (isHProxyGatewayHost(hostLower)) {
+        const rawPort = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+        const stickyPort = resolveHProxyStickyPort(hostLower, rawPort);
+        hproxyStickyServer = `${u.protocol}//${u.hostname}:${stickyPort}`;
+        hproxyStickyDisplayHost = `${u.hostname}:${stickyPort}`;
+      }
       const baseUser = baseProxy.username || '';
       if (isDataImpulseProxy(u.hostname, baseUser)) {
         const cleanUser = baseUser.replace(/;sessid\.[^;]*/gi, '');
@@ -1534,14 +1543,15 @@ export class BrowserAssistService {
     }
 
     if (hasEmbeddedStickySession(baseProxy.username)) {
+      const isHProxy = isHProxyGatewayHost(hostLower);
       const stickyTok = isEvomi ? allocateEvomiStickyToken() : token;
       const nextUsername = replaceEmbeddedStickySession(baseProxy.username!, stickyTok);
       return {
         proxy: {
-          server: baseProxy.server,
+          server: isHProxy ? hproxyStickyServer : baseProxy.server,
           username: nextUsername,
           password: baseProxy.password,
-          display: `${baseProxy.display} [${stickyTok}] (${isEvomi ? 'evomi-sticky' : 'sticky'})`,
+          display: `${isHProxy && hproxyStickyDisplayHost ? hproxyStickyDisplayHost : baseProxy.display} [${stickyTok}] (${isEvomi ? 'evomi-sticky' : isHProxy ? 'hproxy-sticky' : 'sticky'})`,
         },
         isDynamicSession: true,
       };
@@ -1581,10 +1591,10 @@ export class BrowserAssistService {
       const nextUsername = baseUser ? `${baseUser}-session-${token}` : `session-${token}`;
       return {
         proxy: {
-          server: baseProxy.server,
+          server: hproxyStickyServer,
           username: nextUsername,
           password: baseProxy.password,
-          display: `${baseProxy.display} [${token}] (hproxy-sticky)`,
+          display: `${hproxyStickyDisplayHost || baseProxy.display} [${token}] (hproxy-sticky)`,
         },
         isDynamicSession: true,
       };

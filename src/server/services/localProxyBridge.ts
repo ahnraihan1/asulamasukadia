@@ -255,6 +255,18 @@ export function isHProxyGatewayHost(hostname: string): boolean {
 }
 
 /**
+ * Pada gateway HProxy Residential (`premium.hproxy.com` / `*.hproxy.com`), port `9000`
+ * adalah port rotating-only yang menolak parameter `-session-` dengan HTTP 403 Invalid Request,
+ * sedangkan port `10000` adalah gateway sticky session resmi.
+ */
+export function resolveHProxyStickyPort(hostname: string, port: number): number {
+  if (isHProxyGatewayHost(hostname) && port === 9000) {
+    return 10000;
+  }
+  return port;
+}
+
+/**
  * Mendeteksi apakah host proxy merupakan gateway Evomi (`*.evomi.com` atau `*.evomi-proxy.com`,
  * mis. `mp.evomi-proxy.com`, `mp.evomi.com`, `rp.evomi.com`).
  */
@@ -323,7 +335,10 @@ export class LocalProxyBridge {
       /;sessid\./i.test(upstream.username || '')
         ? '74.81.81.81'
         : u.hostname;
-    this.upstreamPort = Number(u.port || (this.upstreamIsTls ? 443 : 80));
+    const rawPort = Number(u.port || (this.upstreamIsTls ? 443 : 80));
+    this.upstreamPort = hasEmbeddedStickySession(upstream.username)
+      ? resolveHProxyStickyPort(u.hostname, rawPort)
+      : rawPort;
     this.dataSaver = upstream.dataSaver ?? true;
     this.blockHeavyMedia = upstream.blockHeavyMedia ?? false;
     this.onChinaRedirect = upstream.onChinaRedirect;
@@ -400,6 +415,9 @@ export class LocalProxyBridge {
     }
 
     if (hasEmbeddedUser) {
+      if (isHProxy && this.upstreamPort === 9000) {
+        this.upstreamPort = 10000;
+      }
       const oldToken = extractEmbeddedStickyToken(user) || 'st';
       const basePrefix = oldToken.replace(/r\d+[0-9a-f]{4,}$/i, '').slice(0, 10) || 'st';
       const freshToken = isEvomi
@@ -425,6 +443,7 @@ export class LocalProxyBridge {
     }
 
     if (isHProxy) {
+      this.upstreamPort = resolveHProxyStickyPort(hostLower, this.upstreamPort);
       const freshToken = allocateFreshStickyToken(`hpr${attempt + 1}`);
       const nextUser = user ? `${user}-session-${freshToken}` : `session-${freshToken}`;
       this.setAuth(nextUser, this.password);
@@ -484,7 +503,10 @@ export class LocalProxyBridge {
       /;sessid\./i.test(upstream.username || '')
         ? '74.81.81.81'
         : u.hostname;
-    this.upstreamPort = Number(u.port || (this.upstreamIsTls ? 443 : 80));
+    const rawPort = Number(u.port || (this.upstreamIsTls ? 443 : 80));
+    this.upstreamPort = hasEmbeddedStickySession(upstream.username)
+      ? resolveHProxyStickyPort(u.hostname, rawPort)
+      : rawPort;
     if (upstream.dataSaver !== undefined) this.dataSaver = upstream.dataSaver;
     if (upstream.blockHeavyMedia !== undefined) this.blockHeavyMedia = upstream.blockHeavyMedia;
     if (upstream.onChinaRedirect !== undefined) this.onChinaRedirect = upstream.onChinaRedirect;
@@ -1060,7 +1082,10 @@ export class LocalProxyBridge {
 
         if (
           !isConnect &&
-          ((statusCode >= 500 && statusCode <= 504) || statusCode === 568 || isNginxProxy404) &&
+          ((statusCode >= 500 && statusCode <= 504) ||
+            statusCode === 561 ||
+            statusCode === 568 ||
+            isNginxProxy404) &&
           clientRest.length === 0
         ) {
           safeDestroyUpstream();

@@ -39,7 +39,11 @@ import {
   readRoblosecurityIfChangedAsync,
   setWorkerLoopbackCookieInSqlite,
 } from '../src/server/services/firefoxManualCapture.js';
-import { isBlockedByDataSaver, LocalProxyBridge } from '../src/server/services/localProxyBridge.js';
+import {
+  isBlockedByDataSaver,
+  LocalProxyBridge,
+  resolveHProxyStickyPort,
+} from '../src/server/services/localProxyBridge.js';
 import {
   computeGridDimensions,
   computeWorkerWindowRect,
@@ -4363,6 +4367,48 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       } finally {
         fs.rmSync(tmpProf, { recursive: true, force: true });
       }
+    });
+
+    it('parses HProxy residential premium.hproxy.com:9000 lines and automatically upgrades to sticky port 10000 with unique -session- tokens preserving -type-residential-country-*', () => {
+      const parsed = BrowserAssistService.parseProxyString(
+        'premium.hproxy.com:9000:hproxy_demo123-type-residential-country-br:11111111-2222-3333-4444-555555555555'
+      );
+      expect(parsed).not.toBeNull();
+      expect(parsed!.server).toBe('http://premium.hproxy.com:9000');
+      expect(parsed!.username).toBe('hproxy_demo123-type-residential-country-br');
+      expect(parsed!.password).toBe('11111111-2222-3333-4444-555555555555');
+
+      expect(resolveHProxyStickyPort('premium.hproxy.com', 9000)).toBe(10000);
+      expect(resolveHProxyStickyPort('premium.hproxy.com', 10000)).toBe(10000);
+      expect(resolveHProxyStickyPort('example.com', 9000)).toBe(9000);
+
+      const alloc1 = BrowserAssistService.allocateUniqueStickyProxy(parsed!, 1, 1);
+      const alloc2 = BrowserAssistService.allocateUniqueStickyProxy(parsed!, 2, 1);
+
+      expect(alloc1.isDynamicSession).toBe(true);
+      expect(alloc2.isDynamicSession).toBe(true);
+      expect(alloc1.proxy.server).toBe('http://premium.hproxy.com:10000');
+      expect(alloc2.proxy.server).toBe('http://premium.hproxy.com:10000');
+      expect(alloc1.proxy.username).toMatch(
+        /^hproxy_demo123-type-residential-country-br-session-[a-z0-9]+$/i
+      );
+      expect(alloc2.proxy.username).toMatch(
+        /^hproxy_demo123-type-residential-country-br-session-[a-z0-9]+$/i
+      );
+      expect(alloc1.proxy.username).not.toBe(alloc2.proxy.username);
+      expect(alloc1.proxy.password).toBe('11111111-2222-3333-4444-555555555555');
+
+      // Also verify an already-embedded -session- line on port 9000 gets upgraded to port 10000
+      const parsedWithSess = BrowserAssistService.parseProxyString(
+        'premium.hproxy.com:9000:hproxy_demo123-type-residential-country-br-session-old123:11111111-2222-3333-4444-555555555555'
+      );
+      const alloc3 = BrowserAssistService.allocateUniqueStickyProxy(parsedWithSess!, 3, 2);
+      expect(alloc3.isDynamicSession).toBe(true);
+      expect(alloc3.proxy.server).toBe('http://premium.hproxy.com:10000');
+      expect(alloc3.proxy.username).toMatch(
+        /^hproxy_demo123-type-residential-country-br-session-[a-z0-9]+$/i
+      );
+      expect(alloc3.proxy.username).not.toContain('old123');
     });
   });
 });
