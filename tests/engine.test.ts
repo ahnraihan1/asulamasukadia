@@ -5196,6 +5196,8 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         // 8) Camoufox audit optimizations: safe perf prefs, cached MMDB reader, parallel exit-IP race
         const camPerfPrefs = buildCamoufoxPerfPrefs().join('\n');
         expect(camPerfPrefs).toContain('user_pref("media.rdd-process.enabled", false);');
+        expect(camPerfPrefs).toContain('user_pref("media.utility-process.enabled", false);');
+        expect(camPerfPrefs).toContain('user_pref("dom.webgpu.enabled", false);');
         expect(camPerfPrefs).toContain('user_pref("browser.cache.disk.capacity", 28672);');
         expect(camPerfPrefs).toContain('user_pref("browser.cache.memory.capacity", 16384);');
         expect(camPerfPrefs).toContain('user_pref("image.mem.surfacecache.max_size_kb", 16384);');

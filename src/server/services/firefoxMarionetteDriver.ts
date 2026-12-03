@@ -899,8 +899,10 @@ export function prepareMainFirefoxProfileForWorker(params: {
     relocateProfileExtensionPaths(targetDir);
   }
 
-  // Untuk Camoufox: hapus compatibility.ini & pastikan tidak ada sisa IDB ekstensi versi > 416
-  if (isCamoufoxWorker) {
+  // Untuk Camoufox: hapus compatibility.ini & IDB > 416 HANYA saat full copy (bukan fastReset!),
+  // karena pada fastReset file compatibility.ini sudah milik Camoufox 158 — menghapusnya tiap akun
+  // memaksa Camoufox membangun ulang startupCache & berisiko memicu self-restart (Close palsu).
+  if (isCamoufoxWorker && !canFastReset) {
     stripIncompatibleCamoufoxExtensionStorage(targetDir, CAMOUFOX_MAX_IDB_USER_VERSION);
     const compatIni = path.join(targetDir, 'compatibility.ini');
     if (fs.existsSync(compatIni)) {
@@ -1156,14 +1158,19 @@ export function buildFirefoxDataSaverPrefs(enabled = true): string[] {
 export function buildCamoufoxPerfPrefs(): string[] {
   return [
     'user_pref("media.rdd-process.enabled", false);',
+    'user_pref("media.utility-process.enabled", false);',
     'user_pref("media.hardware-video-decoding.enabled", false);',
+    'user_pref("dom.webgpu.enabled", false);',
     'user_pref("browser.cache.disk.capacity", 28672);',
+    'user_pref("browser.cache.disk.max_entry_size", 2048);',
     'user_pref("browser.cache.memory.capacity", 16384);',
     'user_pref("image.mem.surfacecache.max_size_kb", 16384);',
     'user_pref("image.mem.discardable", true);',
     'user_pref("image.mem.min_discard_timeout_ms", 5000);',
     'user_pref("media.memory_cache_max_size", 4096);',
     'user_pref("media.cache_size", 4096);',
+    'user_pref("javascript.options.mem.high_water_mark", 48);',
+    'user_pref("javascript.options.mem.gc_incremental_slice_ms", 10);',
     'user_pref("dom.ipc.keepProcessesAlive.web", 0);',
     'user_pref("dom.ipc.keepProcessesAlive.webIsolated", 0);',
     'user_pref("browser.tabs.unloadOnLowMemory", true);',

@@ -971,7 +971,7 @@ export class CamoufoxService {
       try {
         await this.ensureGeoipDatabaseReady();
         const freshExitIp = params.proxyServer
-          ? await resolveProxyExitIp(params.proxyServer, 5500)
+          ? await resolveProxyExitIp(params.proxyServer, 3500)
           : null;
         if (!freshExitIp && params.proxyServer?.startsWith('http://')) {
           throw new Error('Gagal membaca exit IP proxy untuk GeoIP');

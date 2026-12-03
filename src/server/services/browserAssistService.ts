@@ -2786,7 +2786,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         this.batchState.updatedAt = new Date().toISOString();
 
         if (!this.stopRequested && (candidateQueue.length > 0 || remainingToGenerate > 0)) {
-          await new Promise((r) => setTimeout(r, 450 + Math.floor(Math.random() * 650)));
+          await new Promise((r) => setTimeout(r, 150 + Math.floor(Math.random() * 250)));
         }
       }
 
@@ -3396,43 +3396,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
     let profileDirToUse = isCamoufox ? predictedSyncDir : info.mainProfileDir || masterDir;
 
-    let localBridge: LocalProxyBridge | null = null;
-    if (params.proxy) {
-      localBridge = await this.getOrStartWorkerBridge(workerId, params.proxy, {
-        dataSaver,
-        blockHeavyMedia,
-      });
-      if (localBridge && !this.stopRequested) {
-        this.updateStatus(candidate.id, {
-          candidateId: candidate.id,
-          candidateUsername: candidate.candidate_username,
-          workerId,
-          browserVariant: label,
-          status: 'LAUNCHING',
-          message: `Worker #${workerId}: Pre-check IP proxy (anti-roblox.cn)...`,
-        });
-        const precheck = await localBridge.precheckRobloxAccess({
-          maxRotations: 8,
-          timeoutMs: 6500,
-        });
-        if (this.stopRequested) {
-          return this.updateStatus(candidate.id, {
-            status: 'CANCELED',
-            message: `Worker #${workerId}: Dihentikan saat pre-check proxy.`,
-          });
-        }
-        if (!precheck.ok) {
-          return this.updateStatus(candidate.id, {
-            status: 'ERROR',
-            message: `Worker #${workerId}: Pre-check gagal (${precheck.reason || 'IP China / proxy mati'}) setelah ${precheck.rotated + 1} IP — batal buka ${isCamoufox ? 'Camoufox' : 'Firefox'}!`,
-          });
-        }
-      }
-    }
-
-    // Persiapkan profil worker & bundle identitas C++ Camoufox SECARA PARALEL di luar launch gate
-    // (hemat ~400-1000ms per akun karena I/O disk profil berjalan bersamaan dengan lookup exit IP + fpgen).
-    const effectiveProxyUrl = localBridge ? localBridge.url : params.proxy ? params.proxy.server : null;
+    // Mulai persiapan profil disk worker SEGERA (paralel dengan pre-check proxy) agar hemat 200-500ms/akun
     const prepareWorkerProfileTask = async (): Promise<string | null> => {
       if (useSyncWorkerProfile) {
         let baseline: string | null = null;
@@ -3481,7 +3445,45 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       injectCustomFirefoxExtensionsIntoProfile(profileDirToUse);
       return readRoblosecurityFromProfile(profileDirToUse);
     };
+    const profilePrepPromise = prepareWorkerProfileTask();
 
+    let localBridge: LocalProxyBridge | null = null;
+    if (params.proxy) {
+      localBridge = await this.getOrStartWorkerBridge(workerId, params.proxy, {
+        dataSaver,
+        blockHeavyMedia,
+      });
+      if (localBridge && !this.stopRequested) {
+        this.updateStatus(candidate.id, {
+          candidateId: candidate.id,
+          candidateUsername: candidate.candidate_username,
+          workerId,
+          browserVariant: label,
+          status: 'LAUNCHING',
+          message: `Worker #${workerId}: Pre-check IP proxy (anti-roblox.cn)...`,
+        });
+        const precheck = await localBridge.precheckRobloxAccess({
+          maxRotations: 8,
+          timeoutMs: 6500,
+        });
+        if (this.stopRequested) {
+          await profilePrepPromise.catch(() => null);
+          return this.updateStatus(candidate.id, {
+            status: 'CANCELED',
+            message: `Worker #${workerId}: Dihentikan saat pre-check proxy.`,
+          });
+        }
+        if (!precheck.ok) {
+          await profilePrepPromise.catch(() => null);
+          return this.updateStatus(candidate.id, {
+            status: 'ERROR',
+            message: `Worker #${workerId}: Pre-check gagal (${precheck.reason || 'IP China / proxy mati'}) setelah ${precheck.rotated + 1} IP — batal buka ${isCamoufox ? 'Camoufox' : 'Firefox'}!`,
+          });
+        }
+      }
+    }
+
+    const effectiveProxyUrl = localBridge ? localBridge.url : params.proxy ? params.proxy.server : null;
     let initBaselineCookie: string | null = null;
     let camoufoxBundle: Awaited<ReturnType<typeof CamoufoxService.buildManualLaunchBundle>> | null = null;
 
@@ -3496,7 +3498,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       });
       try {
         const [baseline, bundle] = await Promise.all([
-          prepareWorkerProfileTask(),
+          profilePrepPromise,
           CamoufoxService.buildManualLaunchBundle({
             executablePath: resolvedExecPath!,
             proxyServer: effectiveProxyUrl,
@@ -3522,7 +3524,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         });
       }
     } else {
-      initBaselineCookie = await prepareWorkerProfileTask();
+      initBaselineCookie = await profilePrepPromise;
     }
 
     const preparedSession = await this.withBrowserLaunchGate(async () => {
@@ -3570,6 +3572,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         extraEnv: camoufoxBundle?.env,
         extraUserPrefs: camoufoxBundle?.extraPrefs,
       });
+      // Jeda singkat di dalam launch gate pada beban 6+ worker Camoufox agar tidak terjadi badai CPU/OOM
+      // akibat belasan camoufox.exe cold-boot di milidetik yang sama
+      if (isCamoufox && (params.totalWorkers ?? 1) >= 6) {
+        await new Promise((r) => setTimeout(r, 320));
+      }
       return {
         handle,
         sessionStart,
@@ -3600,16 +3607,19 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       let timedOut = false;
       let sawLock = false;
       let unlockedConsecutiveCount = 0;
-      const lockGraceMs = Math.min(35000, 8000 + totalWorkers * 550);
+      const lockGraceMs = isCamoufox
+        ? Math.min(50000, 14000 + totalWorkers * 800)
+        : Math.min(35000, 8000 + totalWorkers * 550);
       const lockGraceUntil = Date.now() + lockGraceMs;
+      const unlockThreshold = isCamoufox ? 5 : 2;
       const canDetectWindowClose =
         useSyncWorkerProfile ||
         launchedHandle.usedIsolatedInstance ||
         !launchedHandle.wasMainProfileLockedBeforeLaunch;
 
       const waitHomeRedirect = async () => {
-        // Tunggu sinyal instan /home (maks ~1 detik) agar /home tidak menyedot apis.roblox.com
-        const homeWaitDeadline = Date.now() + 1000;
+        // Tunggu sinyal instan /home (maks ~350ms karena cookie .ROBLOSECURITY sudah tersimpan)
+        const homeWaitDeadline = Date.now() + 350;
         while (Date.now() < homeWaitDeadline && !this.stopRequested) {
           const sigWorker = this.manualHomeRedirectSignals.get(workerId) ?? 0;
           const sigFallback =
@@ -3701,7 +3711,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             unlockedConsecutiveCount = 0;
           } else if (sawLock || Date.now() > lockGraceUntil) {
             unlockedConsecutiveCount++;
-            if (unlockedConsecutiveCount >= 2) {
+            if (unlockedConsecutiveCount >= unlockThreshold) {
               await new Promise((r) => setTimeout(r, 350));
               const lastChance = readRoblosecurityFromProfile(profileDirToUse, sessionStartMs);
               if (
