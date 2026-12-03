@@ -185,6 +185,7 @@ export interface AssistedSessionStatus {
 }
 
 export type ProxyDistributionMode = 'WORKER_GROUP' | 'RANDOM';
+export type ProxyStickyMode = 'SESSION_ID' | 'STICKY_PORT';
 
 export interface BatchRegistrationConfig {
   usernamePrefix: string;
@@ -213,6 +214,7 @@ export interface BatchRegistrationConfig {
   windowSplitMode?: WindowSplitMode;
   workerTimeoutSeconds?: number;
   proxyOneAccountOneSticky?: boolean;
+  proxyStickyMode?: ProxyStickyMode;
   proxyDistributionMode?: ProxyDistributionMode;
 }
 
@@ -1789,7 +1791,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
   public static allocateUniqueStickyProxy(
     baseProxy: ParsedProxy,
     attemptNumber: number,
-    workerId: number
+    workerId: number,
+    stickyMode: ProxyStickyMode = 'SESSION_ID'
   ): { proxy: ParsedProxy; isDynamicSession: boolean } {
     const token = allocateFreshStickyToken(`rg${workerId}a${attemptNumber}`);
     let hostLower = '';
@@ -1808,6 +1811,21 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       const baseUser = baseProxy.username || '';
       if (isDataImpulseProxy(u.hostname, baseUser)) {
         const cleanUser = baseUser.replace(/;sessid\.[^;]*/gi, '');
+        if (stickyMode === 'STICKY_PORT') {
+          const currentPort = Number(u.port || 10000);
+          const startOffset =
+            currentPort >= 10000 && currentPort <= 30000 ? currentPort - 10000 : 0;
+          const nextPort = 10000 + ((startOffset + Math.max(0, attemptNumber - 1)) % 20001);
+          return {
+            proxy: {
+              server: `${u.protocol}//${u.hostname}:${nextPort}`,
+              username: cleanUser || undefined,
+              password: baseProxy.password,
+              display: `${u.hostname}:${nextPort} (sticky-port)`,
+            },
+            isDynamicSession: true,
+          };
+        }
         const nextUser = cleanUser ? `${cleanUser};sessid.${token}` : `sessid.${token}`;
         return {
           proxy: {
@@ -2663,6 +2681,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         windowSplitMode,
         workerTimeoutSeconds,
         proxyOneAccountOneSticky: config.proxyOneAccountOneSticky ?? true,
+        proxyStickyMode:
+          config.proxyStickyMode === 'STICKY_PORT' ? 'STICKY_PORT' : 'SESSION_ID',
         proxyDistributionMode:
           config.proxyDistributionMode === 'RANDOM' ? 'RANDOM' : 'WORKER_GROUP',
       },
@@ -2676,6 +2696,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     };
     this.batchRegisteredLinesFull = [];
 
+    const proxyStickyMode: ProxyStickyMode =
+      config.proxyStickyMode === 'STICKY_PORT' ? 'STICKY_PORT' : 'SESSION_ID';
     const proxyDistributionMode: ProxyDistributionMode =
       config.proxyDistributionMode === 'RANDOM' ? 'RANDOM' : 'WORKER_GROUP';
     const staticOrderProxies: ParsedProxy[] = [...parsedProxies];
@@ -2752,7 +2774,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             const allocated = this.allocateUniqueStickyProxy(
               selectedBaseProxy,
               cursorIndex + 1,
-              workerSlot.workerId
+              workerSlot.workerId,
+              proxyStickyMode
             );
             if (allocated.isDynamicSession) {
               assignedProxy = allocated.proxy;

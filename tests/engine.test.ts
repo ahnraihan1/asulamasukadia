@@ -5352,6 +5352,36 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(basSrc).toContain('chromiumSandbox: useChromiumSandbox');
         expect(basSrc).toContain("cdp.send('Network.setUserAgentOverride', cdpUaOverride)");
         expect(basSrc).toContain('readContextRoblosecurity');
+
+        // 13) Mode Sticky Port DataImpulse (10000-30000) vs Session ID (Port 823)
+        const diBase = BrowserAssistService.parseProxyString(
+          'demoUser__cr.th:demoPass@gw.dataimpulse.com:10000'
+        );
+        expect(diBase).toBeTruthy();
+        const diSess = BrowserAssistService.allocateUniqueStickyProxy(diBase!, 1, 1, 'SESSION_ID');
+        expect(diSess.isDynamicSession).toBe(true);
+        expect(diSess.proxy.server).toBe('http://gw.dataimpulse.com:823');
+        expect(diSess.proxy.username).toMatch(/^demoUser__cr\.th;sessid\./);
+
+        const diPort1 = BrowserAssistService.allocateUniqueStickyProxy(diBase!, 1, 1, 'STICKY_PORT');
+        const diPort2 = BrowserAssistService.allocateUniqueStickyProxy(diBase!, 2, 2, 'STICKY_PORT');
+        const diPort3 = BrowserAssistService.allocateUniqueStickyProxy(diBase!, 3, 3, 'STICKY_PORT');
+        expect(diPort1.isDynamicSession).toBe(true);
+        expect(diPort1.proxy.server).toBe('http://gw.dataimpulse.com:10000');
+        expect(diPort2.proxy.server).toBe('http://gw.dataimpulse.com:10001');
+        expect(diPort3.proxy.server).toBe('http://gw.dataimpulse.com:10002');
+        expect(diPort1.proxy.username).toBe('demoUser__cr.th');
+        expect(diPort2.proxy.username).toBe('demoUser__cr.th');
+        expect(diPort1.proxy.display).toContain('10000 (sticky-port)');
+        expect(diPort2.proxy.display).toContain('10001 (sticky-port)');
+
+        // Pastikan LocalProxyBridge tidak beralih ke port 823 saat failover pada mode Sticky Port (10000..30000)
+        const stickyBridgeSrc = fs.readFileSync(
+          path.resolve(process.cwd(), 'src', 'server', 'services', 'localProxyBridge.ts'),
+          'utf8'
+        );
+        expect(stickyBridgeSrc).toContain('!/;sessid\\./i.test(user)');
+        expect(stickyBridgeSrc).toContain('this.upstreamPort = 10000 + ((offset + 1 + attempt) % 20001);');
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });

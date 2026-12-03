@@ -15,6 +15,7 @@ import {
   BrowserVariant,
   CamoufoxStatus,
   ProxyDistributionMode,
+  ProxyStickyMode,
   ChromeExtensionInfo,
   FirefoxProfileInfo,
   DiscordStockStatus,
@@ -136,6 +137,9 @@ export function App() {
   );
   const [proxyOneAccountOneSticky, setProxyOneAccountOneSticky] = useState<boolean>(
     () => savedCfg.proxyOneAccountOneSticky ?? true
+  );
+  const [proxyStickyMode, setProxyStickyMode] = useState<ProxyStickyMode>(() =>
+    savedCfg.proxyStickyMode === 'STICKY_PORT' ? 'STICKY_PORT' : 'SESSION_ID'
   );
   const [proxyDistributionMode, setProxyDistributionMode] = useState<ProxyDistributionMode>(
     () => (savedCfg.proxyDistributionMode === 'RANDOM' ? 'RANDOM' : 'WORKER_GROUP')
@@ -1330,6 +1334,7 @@ export function App() {
           proxyBlockHeavyMedia,
           proxyBlockHeavyMediaMigrated: true,
           proxyOneAccountOneSticky,
+          proxyStickyMode,
           proxyDistributionMode,
           autoSplitWindow,
           windowSplitMode,
@@ -1362,6 +1367,7 @@ export function App() {
     proxyDataSaver,
     proxyBlockHeavyMedia,
     proxyOneAccountOneSticky,
+    proxyStickyMode,
     proxyDistributionMode,
     autoSplitWindow,
     windowSplitMode,
@@ -2201,6 +2207,7 @@ export function App() {
             proxyDataSaver,
             proxyBlockHeavyMedia,
             proxyOneAccountOneSticky,
+            proxyStickyMode,
             proxyDistributionMode,
             autoSplitWindow,
             windowSplitMode,
@@ -2256,6 +2263,7 @@ export function App() {
           proxyDataSaver,
           proxyBlockHeavyMedia,
           proxyOneAccountOneSticky,
+          proxyStickyMode,
           proxyDistributionMode,
           autoSplitWindow,
           windowSplitMode,
@@ -3009,6 +3017,8 @@ export function App() {
           setProxyBlockHeavyMedia={setProxyBlockHeavyMedia}
           proxyOneAccountOneSticky={proxyOneAccountOneSticky}
           setProxyOneAccountOneSticky={setProxyOneAccountOneSticky}
+          proxyStickyMode={proxyStickyMode}
+          setProxyStickyMode={setProxyStickyMode}
           proxyDistributionMode={proxyDistributionMode}
           setProxyDistributionMode={setProxyDistributionMode}
           onExpandStickyPorts={() => void handleExpandStickyPorts()}

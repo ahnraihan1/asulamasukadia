@@ -489,6 +489,19 @@ export class LocalProxyBridge {
     const isRealDataImpulseHost =
       hostLower.endsWith('.dataimpulse.com') || hostLower === '74.81.81.81';
 
+    // Mode DataImpulse Sticky Port (10000..30000 tanpa ;sessid.): putar nomor port sticky berikutnya
+    // tanpa mengalihkan ke port 823 dan tanpa menyisipkan ;sessid. atau mengubah negara __cr.XX!
+    if (
+      isRealDataImpulseHost &&
+      !/;sessid\./i.test(user) &&
+      this.upstreamPort >= 10000 &&
+      this.upstreamPort <= 30000
+    ) {
+      const offset = Math.max(0, this.upstreamPort - 10000);
+      this.upstreamPort = 10000 + ((offset + 1 + attempt) % 20001);
+      return true;
+    }
+
     if (hostLower.endsWith('.dataimpulse.com')) {
       this.upstreamHost = '74.81.81.81';
     }

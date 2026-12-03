@@ -35,6 +35,7 @@ import {
   GeneratedCandidate,
   PaginatedMeta,
   ProxyDistributionMode,
+  ProxyStickyMode,
   RemoteWorkerNode,
 } from '../api.js';
 import {
@@ -122,6 +123,8 @@ interface GeneratorWorkspaceProps {
   setProxyBlockHeavyMedia: (v: boolean) => void;
   proxyOneAccountOneSticky: boolean;
   setProxyOneAccountOneSticky: (v: boolean) => void;
+  proxyStickyMode: ProxyStickyMode;
+  setProxyStickyMode: (v: ProxyStickyMode) => void;
   proxyDistributionMode: ProxyDistributionMode;
   setProxyDistributionMode: (v: ProxyDistributionMode) => void;
   onExpandStickyPorts: () => void;
@@ -236,6 +239,8 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setProxyBlockHeavyMedia,
     proxyOneAccountOneSticky,
     setProxyOneAccountOneSticky,
+    proxyStickyMode,
+    setProxyStickyMode,
     proxyDistributionMode,
     setProxyDistributionMode,
     onExpandStickyPorts,
@@ -1435,9 +1440,49 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       className="accent-emerald-500"
                     />
                     <span>
-                      <strong>1 Akun = 1 Proxy Sticky Unik</strong> (Session ID baru tiap akun Evomi / HProxy / Decodo / DataImpulse)
+                      <strong>1 Akun = 1 Proxy Sticky Unik</strong> (Session ID / Port Sticky baru tiap akun Evomi / HProxy / Decodo / DataImpulse)
                     </span>
                   </label>
+
+                  {/* Pilihan Metode Sticky DataImpulse: Session ID (Port 823) vs Port Sticky Asli (10000-30000) */}
+                  {proxyOneAccountOneSticky && (
+                    <div className="pl-5 pt-1 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] text-zinc-300 font-semibold">
+                          Metode Sticky DataImpulse
+                        </span>
+                        <div className="inline-flex rounded-lg border border-zinc-700 bg-zinc-950 p-0.5 font-mono text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setProxyStickyMode('SESSION_ID')}
+                            className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+                              proxyStickyMode === 'SESSION_ID'
+                                ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-500/50 font-semibold'
+                                : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                            }`}
+                          >
+                            Session ID (Port 823)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setProxyStickyMode('STICKY_PORT')}
+                            className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+                              proxyStickyMode === 'STICKY_PORT'
+                                ? 'bg-amber-500/25 text-amber-200 border border-amber-500/50 font-semibold'
+                                : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                            }`}
+                          >
+                            Port Sticky (10000–30000)
+                          </button>
+                        </div>
+                      </div>
+                      <div className="font-mono text-[10px] text-zinc-400">
+                        {proxyStickyMode === 'STICKY_PORT'
+                          ? 'Mempertahankan port sticky asli DataImpulse (10000, 10001, 10002, ... s/d 30000) tanpa pindah ke 823 dan tanpa menyisipkan ;sessid.'
+                          : 'Menggunakan gateway universal port 823 + ;sessid.<unik> per akun (unlimited sticky session dari 1 baris proxy).'}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Mode Distribusi Multi-Negara / Multi-Baris Proxy */}
                   <div className="pl-5 pt-1 space-y-1.5">
