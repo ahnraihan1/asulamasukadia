@@ -5235,6 +5235,35 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         } finally {
           await new Promise<void>((resolve) => raceProxy.close(() => resolve()));
         }
+
+        // 9) Patch kompatibilitas zstd (fzstd fallback) untuk Node.js < v22.15 di VPS
+        const { createRequire } = await import('node:module');
+        const reqCjs = createRequire(import.meta.url);
+        const { patchFpgenModelFile } = reqCjs(
+          path.resolve(process.cwd(), 'scripts', 'patch-fpgen-zstd.cjs')
+        ) as {
+          patchFpgenModelFile: (p: string) => { status: string };
+        };
+        const mockModelPath = path.join(tmpCustomDir, 'mock-fpgen-model.js');
+        fs.writeFileSync(
+          mockModelPath,
+          [
+            'import * as zlib from "node:zlib";',
+            'function a(b) { return zlib.zstdDecompressSync(b); }',
+            'function s() { return zlib.createZstdDecompress(); }',
+          ].join('\n'),
+          'utf8'
+        );
+        expect(patchFpgenModelFile(mockModelPath).status).toBe('patched');
+        expect(patchFpgenModelFile(mockModelPath).status).toBe('already_patched');
+        const patchedModelTxt = fs.readFileSync(mockModelPath, 'utf8');
+        // Pastikan helper memanggil zlib native (tanpa rekursi diri sendiri) dan punya fallback fzstd
+        expect(patchedModelTxt).toContain(
+          'if (typeof zlib.zstdDecompressSync === "function") return zlib.zstdDecompressSync(buf);'
+        );
+        expect(patchedModelTxt).toContain('__rageReq("fzstd")');
+        expect(patchedModelTxt).toContain('function a(b) { return __rageZstdDecompressSync(b); }');
+        expect(patchedModelTxt).toContain('function s() { return __rageCreateZstdDecompress(); }');
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });

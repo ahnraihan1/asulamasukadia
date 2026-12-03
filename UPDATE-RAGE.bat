@@ -42,6 +42,7 @@ if %ERRORLEVEL% NEQ 0 (
     pause
     exit /b 1
 )
+call node scripts\patch-fpgen-zstd.cjs
 call git -c "safe.directory=*" checkout -- package-lock.json 2>nul
 
 echo [3/3] Membangun ulang client dan server...
