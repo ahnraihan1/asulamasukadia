@@ -289,6 +289,7 @@ export class BrowserAssistService {
   private static activeMarionetteSessions = new Map<string, FirefoxMarionetteSession>();
   private static persistentManualBridges = new Map<number, LocalProxyBridge>();
   private static manualHomeRedirectSignals = new Map<number, number>();
+  private static manualCapturedCookies = new Map<number, { at: number; cookie: string }>();
   private static manualErrorSignals = new Map<number, { at: number; reason: string }>();
   private static homeSignalWaiters = new Map<number, Set<() => void>>();
   private static launchActiveCount = 0;
@@ -340,6 +341,50 @@ export class BrowserAssistService {
       const next = this.launchWaitQueue.shift();
       if (next) next();
     }
+  }
+
+  public static notifyManualCookieCaptured(workerId: number | undefined, cookie: string): boolean {
+    const clean = cookie.trim();
+    if (clean.length <= 20) return false;
+    const now = Date.now();
+    const key = workerId && workerId > 0 ? workerId : 0;
+    this.manualCapturedCookies.set(key, { at: now, cookie: clean });
+
+    const waiters = this.homeSignalWaiters.get(key);
+    if (waiters && waiters.size > 0) {
+      const list = Array.from(waiters);
+      waiters.clear();
+      for (const resolve of list) resolve();
+    }
+    if (key === 0) {
+      const w1 = this.homeSignalWaiters.get(1);
+      if (w1 && w1.size > 0) {
+        const list = Array.from(w1);
+        w1.clear();
+        for (const resolve of list) resolve();
+      }
+    }
+    return true;
+  }
+
+  public static consumeManualCapturedCookie(
+    workerId: number,
+    sinceMs: number,
+    allowGlobalFallback = false
+  ): string | null {
+    const exact = this.manualCapturedCookies.get(workerId);
+    if (exact && exact.at >= sinceMs) {
+      this.manualCapturedCookies.delete(workerId);
+      return exact.cookie;
+    }
+    if (allowGlobalFallback) {
+      const globalSig = this.manualCapturedCookies.get(0);
+      if (globalSig && globalSig.at >= sinceMs) {
+        this.manualCapturedCookies.delete(0);
+        return globalSig.cookie;
+      }
+    }
+    return null;
   }
 
   public static notifyManualHomeRedirect(workerId?: number): void {
@@ -415,8 +460,9 @@ export class BrowserAssistService {
     sinceMs?: number
   ): Promise<boolean> {
     const sig = this.manualHomeRedirectSignals.get(workerId) ?? 0;
+    const cookieSig = this.manualCapturedCookies.get(workerId)?.at ?? 0;
     const errSig = this.manualErrorSignals.get(workerId)?.at ?? 0;
-    if (sinceMs !== undefined && (sig >= sinceMs || errSig >= sinceMs)) {
+    if (sinceMs !== undefined && (sig >= sinceMs || cookieSig >= sinceMs || errSig >= sinceMs)) {
       return Promise.resolve(true);
     }
 
@@ -3578,6 +3624,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       const sessionStart = Date.now();
       this.manualHomeRedirectSignals.set(workerId, 0);
+      this.manualCapturedCookies.delete(workerId);
       this.manualErrorSignals.delete(workerId);
 
       const handle = openFirefoxNormally({
@@ -3681,6 +3728,23 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         const forceCheck = wokeBySignal || nowMs - lastForceReadAt >= 12000;
         if (forceCheck) lastForceReadAt = nowMs;
 
+        // 1) Jalur instan 0ms: cookie dikirim langsung dari memori Camoufox (browser.cookies.onChanged / manual-home-signal)
+        const directCookie = this.consumeManualCapturedCookie(
+          workerId,
+          sessionStartMs,
+          totalWorkers <= 1
+        );
+        if (
+          directCookie &&
+          directCookie !== baselineCookie &&
+          this.claimFreshCapturedCookie(directCookie)
+        ) {
+          cookie = directCookie;
+          this.activeAutofillTargets.delete(workerId);
+          await waitHomeRedirect();
+          break;
+        }
+
         const readRes = await readRoblosecurityIfChangedAsync(
           profileDirToUse,
           lastCookieSignature,
@@ -3688,7 +3752,33 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           sessionStartMs
         );
         lastCookieSignature = readRes.fingerprint;
-        const current = readRes.changed ? readRes.cookie : null;
+        let current = readRes.changed ? readRes.cookie : null;
+
+        // Jika sinyal redirect /home sudah diterima namun cookies.sqlite-wal belum selesai flush ke disk,
+        // tunggu sebentar (maks 2,5 detik) agar cookie yang baru dibuat tidak pernah terlewat!
+        const sawHomeRedirectSignal =
+          (this.manualHomeRedirectSignals.get(workerId) ?? 0) >= sessionStartMs ||
+          (totalWorkers <= 1 && (this.manualHomeRedirectSignals.get(0) ?? 0) >= sessionStartMs);
+        if (!current && sawHomeRedirectSignal) {
+          const flushDeadline = Date.now() + 2500;
+          while (!current && Date.now() < flushDeadline && !this.stopRequested) {
+            const lateDirect = this.consumeManualCapturedCookie(
+              workerId,
+              sessionStartMs,
+              totalWorkers <= 1
+            );
+            if (lateDirect && lateDirect !== baselineCookie) {
+              current = lateDirect;
+              break;
+            }
+            const lateDisk = readRoblosecurityFromProfile(profileDirToUse, sessionStartMs);
+            if (lateDisk && lateDisk !== baselineCookie) {
+              current = lateDisk;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 200));
+          }
+        }
 
         if (current && current !== baselineCookie && this.claimFreshCapturedCookie(current)) {
           cookie = current;
@@ -3751,16 +3841,53 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       params.onDeadline?.(null);
 
+      // Penyelamatan cookie terakhir SEBELUM & SESUDAH menutup browser (agar timeout / error / close
+      // tidak pernah menghapus cookie .ROBLOSECURITY yang baru saja ditulis sebelum tersimpan ke Vault!)
+      const tryRescueCookie = (): string | null => {
+        const directRescued = this.consumeManualCapturedCookie(
+          workerId,
+          sessionStartMs,
+          totalWorkers <= 1
+        );
+        if (
+          directRescued &&
+          directRescued !== baselineCookie &&
+          this.claimFreshCapturedCookie(directRescued)
+        ) {
+          return directRescued;
+        }
+        const diskRescued = readRoblosecurityFromProfile(profileDirToUse, sessionStartMs);
+        if (
+          diskRescued &&
+          diskRescued !== baselineCookie &&
+          this.claimFreshCapturedCookie(diskRescued)
+        ) {
+          return diskRescued;
+        }
+        return null;
+      };
+
       if (!cookie) {
+        cookie = tryRescueCookie();
+      }
+
+      if (!cookie) {
+        const closeTarget = launchedHandle;
+        launchedHandle = null;
         await closeFirefoxManualInstance({
           profileDir: profileDirToUse,
-          spawnedPid: launchedHandle.pid,
-          usedIsolatedInstance: launchedHandle.usedIsolatedInstance,
-          wasMainProfileLockedBeforeLaunch: launchedHandle.wasMainProfileLockedBeforeLaunch,
+          spawnedPid: closeTarget.pid,
+          usedIsolatedInstance: closeTarget.usedIsolatedInstance,
+          wasMainProfileLockedBeforeLaunch: closeTarget.wasMainProfileLockedBeforeLaunch,
           processName: procName,
           headless: camoufoxHeadless,
         });
-        await new Promise((r) => setTimeout(r, 200));
+        await new Promise((r) => setTimeout(r, 150));
+        // Cek sekali lagi SETELAH browser tertutup (flush akhir SQLite WAL) SEBELUM membersihkan profil!
+        cookie = tryRescueCookie();
+      }
+
+      if (!cookie) {
         await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
         if (fastErrorReason && /roblox\.cn|ip china/i.test(fastErrorReason)) {
           // Hapus penuh disk cache cache2/ jika sampai terkena redirect 301 permanen ke roblox.cn
@@ -3783,14 +3910,16 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       launchedHandle = null;
       const [authInfo] = await Promise.all([
         this.fetchAuthenticatedRobloxUser(cookie, bridge?.url),
-        closeFirefoxManualInstance({
-          profileDir: profileDirToUse,
-          spawnedPid: handleToClose.pid,
-          usedIsolatedInstance: handleToClose.usedIsolatedInstance,
-          wasMainProfileLockedBeforeLaunch: handleToClose.wasMainProfileLockedBeforeLaunch,
-          processName: procName,
-          headless: camoufoxHeadless,
-        }),
+        handleToClose
+          ? closeFirefoxManualInstance({
+              profileDir: profileDirToUse,
+              spawnedPid: handleToClose.pid,
+              usedIsolatedInstance: handleToClose.usedIsolatedInstance,
+              wasMainProfileLockedBeforeLaunch: handleToClose.wasMainProfileLockedBeforeLaunch,
+              processName: procName,
+              headless: camoufoxHeadless,
+            })
+          : Promise.resolve(true),
       ]);
       const finalUsername = authInfo.name || mutatedUsername || candidate.candidate_username;
       const finalUserId = authInfo.id || this.generateFallbackRobloxUserId();

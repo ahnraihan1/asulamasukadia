@@ -1086,12 +1086,30 @@ apiV1Router.post(
     if (!isLoopbackRequest(req)) {
       throw new ApiError(403, 'FORBIDDEN_NON_LOOPBACK', 'Signal endpoint only accessible on loopback');
     }
-    const workerId = resolveManualWorkerId(
-      req,
-      (req.body as { workerId?: unknown } | undefined)?.workerId
-    );
+    const body = (req.body ?? {}) as { workerId?: unknown; cookie?: unknown };
+    const workerId = resolveManualWorkerId(req, body.workerId);
+    if (typeof body.cookie === 'string' && body.cookie.trim().length > 20) {
+      BrowserAssistService.notifyManualCookieCaptured(workerId, body.cookie);
+    }
     BrowserAssistService.notifyManualHomeRedirect(workerId);
     res.json({ success: true, data: { received: true, workerId: workerId ?? 0 } });
+  })
+);
+
+apiV1Router.post(
+  '/registration/manual-cookie-signal',
+  asyncHandler((req, res) => {
+    if (!isLoopbackRequest(req)) {
+      throw new ApiError(403, 'FORBIDDEN_NON_LOOPBACK', 'Cookie signal endpoint only accessible on loopback');
+    }
+    const body = (req.body ?? {}) as { workerId?: unknown; cookie?: unknown };
+    const workerId = resolveManualWorkerId(req, body.workerId);
+    const cookieVal = typeof body.cookie === 'string' ? body.cookie.trim() : '';
+    const accepted =
+      cookieVal.length > 20
+        ? BrowserAssistService.notifyManualCookieCaptured(workerId, cookieVal)
+        : false;
+    res.json({ success: true, data: { received: accepted, workerId: workerId ?? 0 } });
   })
 );
 

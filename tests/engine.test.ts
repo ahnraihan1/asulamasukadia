@@ -5295,6 +5295,40 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
             'camoufox_sync_worker_2'
           )
         ).toBe(false);
+
+        // 11) Zero-loss 3-layer cookie capture: Camoufox background.js cookies.onChanged + loopback API
+        const camAddonCk = ensureCamoufoxRageAutofillAddon('http://127.0.0.1:4000', 11, true);
+        try {
+          const bgCk = fs.readFileSync(path.join(camAddonCk, 'background.js'), 'utf8');
+          expect(bgCk).toContain('browser.cookies.onChanged');
+          expect(bgCk).toContain('firstPartyDomain: null');
+          expect(bgCk).toContain('/api/v1/registration/manual-cookie-signal');
+          expect(bgCk).toContain('if (liveCk) parsedBody.cookie = liveCk;');
+          expect(() => new Function('browser', 'fetch', bgCk)).not.toThrow();
+        } finally {
+          fs.rmSync(camAddonCk, { recursive: true, force: true });
+        }
+
+        const sinceCk = Date.now();
+        const wakePromise = BrowserAssistService.waitForHomeRedirectSignal(11, 2000, sinceCk);
+        const testCookieVal = '_|WARNING:-DO-NOT-SHARE-THIS|--TestCamoufoxLiveCookie1234567890';
+        const ckRes = await request(app)
+          .post('/api/v1/registration/manual-cookie-signal')
+          .send({ workerId: 11, cookie: testCookieVal });
+        expect(ckRes.status).toBe(200);
+        expect(ckRes.body.data.received).toBe(true);
+        expect(await wakePromise).toBe(true);
+        expect(BrowserAssistService.consumeManualCapturedCookie(11, sinceCk)).toBe(testCookieVal);
+
+        const sinceHomeCk = Date.now();
+        const testHomeCookieVal = '_|WARNING:-DO-NOT-SHARE-THIS|--TestHomeSignalCookie9876543210';
+        const homeCkRes = await request(app)
+          .post('/api/v1/registration/manual-home-signal')
+          .send({ workerId: 12, url: 'https://www.roblox.com/th/home', cookie: testHomeCookieVal });
+        expect(homeCkRes.status).toBe(200);
+        expect(BrowserAssistService.consumeManualCapturedCookie(12, sinceHomeCk)).toBe(
+          testHomeCookieVal
+        );
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });
