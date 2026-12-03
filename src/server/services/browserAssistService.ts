@@ -78,7 +78,7 @@ import {
   runRobloxAutofillInMarionette,
   runRobloxAutofillInPlaywright,
 } from './robloxFormFiller.js';
-import { CamoufoxService, CamoufoxStatus } from './camoufoxService.js';
+import { CamoufoxService, CamoufoxStatus, resolveProxyExitIp } from './camoufoxService.js';
 import {
   buildChromeClientHintsHeaders,
   buildChromeFingerprintInitScript,
@@ -2447,7 +2447,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         ? Math.max(0, Math.min(3600, Number(config.workerTimeoutSeconds) || 0))
         : 120;
     const workingArea =
-      autoSplitWindow && workerCount > 1 ? await getWindowsWorkingArea(true) : null;
+      (autoSplitWindow && workerCount > 1) || (browserVariant === 'CAMOUFOX_MANUAL' && !camoufoxHeadless)
+        ? await getWindowsWorkingArea(true)
+        : null;
 
     const workers: WorkerSlotStatus[] = Array.from({ length: workerCount }, (_, idx) => {
       const wId = idx + 1;
@@ -2687,6 +2689,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             (chromeFingerprintHeadless && resolvedVariant === 'CHROME_FINGERPRINT')
               ? null
               : tileRect,
+          screenArea: workingArea ? { width: workingArea.width, height: workingArea.height } : null,
           variant: resolvedVariant,
           clearProfile: resolvedVariant === 'FIREFOX_MAIN' ? false : clearProfileBeforeRun,
           customFirefoxProfilePath: config.customFirefoxProfilePath,
@@ -3002,6 +3005,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     workerId: number;
     totalWorkers?: number;
     tileRect?: WindowRect | null;
+    screenArea?: { width: number; height: number } | null;
     variant:
       | 'CHROME'
       | 'CHROME_FINGERPRINT'
@@ -3308,6 +3312,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     workerId: number;
     totalWorkers?: number;
     tileRect?: WindowRect | null;
+    screenArea?: { width: number; height: number } | null;
     variant?: 'FIREFOX_MANUAL' | 'CAMOUFOX_MANUAL';
     customFirefoxProfilePath?: string;
     cachedFirefoxInfo?: FirefoxProfileInfo;
@@ -3448,6 +3453,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const profilePrepPromise = prepareWorkerProfileTask();
 
     let localBridge: LocalProxyBridge | null = null;
+    let prefetchedExitIp: string | null = null;
     if (params.proxy) {
       localBridge = await this.getOrStartWorkerBridge(workerId, params.proxy, {
         dataSaver,
@@ -3462,10 +3468,19 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           status: 'LAUNCHING',
           message: `Worker #${workerId}: Pre-check IP proxy (anti-roblox.cn)...`,
         });
-        const precheck = await localBridge.precheckRobloxAccess({
-          maxRotations: 8,
-          timeoutMs: 6500,
-        });
+        // Untuk Camoufox + GeoIP, jalankan lookup exit IP PARALEL dengan precheckRobloxAccess
+        // agar pada 95% proxy sehat (rotated=0) GeoIP tidak menambah 1 round-trip serial!
+        const exitIpPromise =
+          isCamoufox && camoufoxUseGeoIp
+            ? resolveProxyExitIp(localBridge.url, 3200).catch(() => null)
+            : Promise.resolve(null);
+        const [precheck, maybeExitIp] = await Promise.all([
+          localBridge.precheckRobloxAccess({
+            maxRotations: 8,
+            timeoutMs: 6500,
+          }),
+          exitIpPromise,
+        ]);
         if (this.stopRequested) {
           await profilePrepPromise.catch(() => null);
           return this.updateStatus(candidate.id, {
@@ -3479,6 +3494,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             status: 'ERROR',
             message: `Worker #${workerId}: Pre-check gagal (${precheck.reason || 'IP China / proxy mati'}) setelah ${precheck.rotated + 1} IP — batal buka ${isCamoufox ? 'Camoufox' : 'Firefox'}!`,
           });
+        }
+        // Gunakan exit IP yang sudah diambil paralel HANYA bila precheck tidak memutar sesi sticky
+        if (precheck.rotated === 0 && maybeExitIp) {
+          prefetchedExitIp = maybeExitIp;
         }
       }
     }
@@ -3506,6 +3525,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             headless: camoufoxHeadless,
             workerId,
             tileRect: camoufoxHeadless ? null : (params.tileRect ?? null),
+            screenArea: params.screenArea ?? null,
+            prefetchedExitIp,
             stripDecorativeMedia: dataSaver || blockHeavyMedia,
           }),
         ]);
@@ -3573,9 +3594,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         extraUserPrefs: camoufoxBundle?.extraPrefs,
       });
       // Jeda singkat di dalam launch gate pada beban 6+ worker Camoufox agar tidak terjadi badai CPU/OOM
-      // akibat belasan camoufox.exe cold-boot di milidetik yang sama
       if (isCamoufox && (params.totalWorkers ?? 1) >= 6) {
-        await new Promise((r) => setTimeout(r, 320));
+        await new Promise((r) => setTimeout(r, 150));
       }
       return {
         handle,
@@ -3738,6 +3758,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           usedIsolatedInstance: launchedHandle.usedIsolatedInstance,
           wasMainProfileLockedBeforeLaunch: launchedHandle.wasMainProfileLockedBeforeLaunch,
           processName: procName,
+          headless: camoufoxHeadless,
         });
         await new Promise((r) => setTimeout(r, 200));
         await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
@@ -3768,6 +3789,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           usedIsolatedInstance: handleToClose.usedIsolatedInstance,
           wasMainProfileLockedBeforeLaunch: handleToClose.wasMainProfileLockedBeforeLaunch,
           processName: procName,
+          headless: camoufoxHeadless,
         }),
       ]);
       const finalUsername = authInfo.name || mutatedUsername || candidate.candidate_username;
@@ -3832,6 +3854,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     workerId: number;
     totalWorkers?: number;
     tileRect?: WindowRect | null;
+    screenArea?: { width: number; height: number } | null;
     variant: 'CHROME' | 'EDGE' | 'FIREFOX' | 'FIREFOX_MAIN' | 'FIREFOX_MANUAL' | 'CHROMIUM';
     clearProfile: boolean;
     customFirefoxProfilePath?: string;

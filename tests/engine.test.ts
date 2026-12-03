@@ -73,6 +73,7 @@ import {
 import {
   computeGridDimensions,
   computeWorkerWindowRect,
+  matchesProcessCommandLineToken,
   patchFirefoxXulstoreRect,
 } from '../src/server/services/windowTiling.js';
 import {
@@ -5266,6 +5267,34 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(patchedModelTxt).toContain('__rageReq("fzstd")');
         expect(patchedModelTxt).toContain('function a(b) { return __rageZstdDecompressSync(b); }');
         expect(patchedModelTxt).toContain('function s() { return __rageCreateZstdDecompress(); }');
+
+        // 10) Regression test: token profil batas-kata tepat mencegah worker_1 membunuh worker_10..19!
+        expect(
+          matchesProcessCommandLineToken(
+            'camoufox.exe -no-remote -profile "D:\\RAGE\\data\\worker_profiles\\camoufox_sync_worker_1" https://www.roblox.com/CreateAccount',
+            'camoufox_sync_worker_1'
+          )
+        ).toBe(true);
+        expect(
+          matchesProcessCommandLineToken(
+            'camoufox.exe -no-remote -profile D:\\RAGE\\data\\worker_profiles\\camoufox_sync_worker_1 https://www.roblox.com/CreateAccount',
+            'camoufox_sync_worker_1'
+          )
+        ).toBe(true);
+        for (let victim = 10; victim <= 19; victim++) {
+          expect(
+            matchesProcessCommandLineToken(
+              `camoufox.exe -no-remote -profile "D:\\RAGE\\data\\worker_profiles\\camoufox_sync_worker_${victim}" https://www.roblox.com/CreateAccount`,
+              'camoufox_sync_worker_1'
+            )
+          ).toBe(false);
+        }
+        expect(
+          matchesProcessCommandLineToken(
+            'camoufox.exe -no-remote -profile "D:\\RAGE\\data\\worker_profiles\\camoufox_sync_worker_20" https://www.roblox.com/CreateAccount',
+            'camoufox_sync_worker_2'
+          )
+        ).toBe(false);
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });

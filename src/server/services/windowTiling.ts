@@ -56,9 +56,10 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         }
       }
       if ($handles.Count -eq 0 -and -not $rootAlive -and $token) {
+        $tokenRx = '(?i)(?:^|[\\s"''\\\\/])' + [regex]::Escape($token) + '(?:$|[\\s"''\\\\/])'
         $procs = Get-CimInstance Win32_Process -Filter "Name='$procName'" -EA SilentlyContinue
         $matched = $procs | Where-Object {
-          $_.CommandLine -and $_.CommandLine -notmatch '-contentproc' -and $_.CommandLine -notmatch '--type=' -and $_.CommandLine.ToLower().Contains($token.ToLower())
+          $_.CommandLine -and $_.CommandLine -notmatch '-contentproc' -and $_.CommandLine -notmatch '--type=' -and ($_.CommandLine -match $tokenRx)
         }
         foreach ($m in $matched) {
           $p = Get-Process -Id ([int]$m.ProcessId) -EA SilentlyContinue
@@ -85,11 +86,12 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
       $force = [bool]$req.force
       $pids = New-Object System.Collections.Generic.List[int]
       if ($token) {
+        $tokenRx = '(?i)(?:^|[\\s"''\\\\/])' + [regex]::Escape($token) + '(?:$|[\\s"''\\\\/])'
         $procs = Get-CimInstance Win32_Process -Filter "Name='$procName'" -EA SilentlyContinue | Where-Object {
           if ($force) {
-            $_.CommandLine -and $_.CommandLine.ToLower().Contains($token.ToLower())
+            $_.CommandLine -and ($_.CommandLine -match $tokenRx)
           } else {
-            $_.CommandLine -and $_.CommandLine -notmatch '-contentproc' -and $_.CommandLine.ToLower().Contains($token.ToLower())
+            $_.CommandLine -and $_.CommandLine -notmatch '-contentproc' -and ($_.CommandLine -match $tokenRx)
           }
         }
         foreach ($p in $procs) { $pids.Add([int]$p.ProcessId) }
@@ -256,6 +258,17 @@ class PersistentWin32Helper {
 }
 
 export const win32HelperDaemon = new PersistentWin32Helper();
+
+/**
+ * Pencocokan token profil batas-kata tepat (anti-prefix collision: `worker_1` TIDAK BOLEH
+ * cocok dengan `worker_10`..`worker_19`, dan `worker_2` TIDAK BOLEH cocok dengan `worker_20`).
+ */
+export function matchesProcessCommandLineToken(commandLine: string, token: string): boolean {
+  if (!commandLine || !token) return false;
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|[\\s"'\\\\/])${escaped}(?:$|[\\s"'\\\\/])`, 'i');
+  return re.test(commandLine);
+}
 
 export type WindowSplitMode = 'AUTO' | 'COLUMNS' | 'GRID';
 

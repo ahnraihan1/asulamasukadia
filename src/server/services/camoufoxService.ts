@@ -866,6 +866,8 @@ export class CamoufoxService {
     headless?: boolean;
     workerId?: number;
     tileRect?: WindowRect | null;
+    screenArea?: { width: number; height: number } | null;
+    prefetchedExitIp?: string | null;
     stripDecorativeMedia?: boolean;
   }): Promise<CamoufoxManualLaunchBundle> {
     const det = this.detectExecutable(params.executablePath);
@@ -898,6 +900,13 @@ export class CamoufoxService {
 
     await this.installCachedMmdbReader();
 
+    const defaultScreenBounds = !headless
+      ? {
+          maxWidth: Math.max(1280, Math.round(params.screenArea?.width || 1920), tileW ?? 0),
+          maxHeight: Math.max(720, Math.round(params.screenArea?.height || 1080), tileH ?? 0),
+        }
+      : null;
+
     const invokeLaunchOptions = async (
       geoipValue: boolean | string,
       constrainSmallScreen = false,
@@ -905,6 +914,12 @@ export class CamoufoxService {
     ): Promise<Record<string, any>> => {
       const useGeo = Boolean(geoipValue);
       const useTile = Boolean(applyTileWindow && tileW && tileH);
+      const screenBounds = constrainSmallScreen
+        ? {
+            maxWidth: Math.max(1280, tileW ?? 1280),
+            maxHeight: Math.max(720, tileH ?? 720),
+          }
+        : defaultScreenBounds;
       const opts: Record<string, any> = {
         os: targetOs,
         executable_path: det.executablePath!,
@@ -929,14 +944,8 @@ export class CamoufoxService {
         // sekaligus menghilangkan LeakWarning proxy_without_geoip saat GeoIP OFF).
         ...(useGeo && proxyArg ? { proxy: proxyArg } : {}),
         ...(useGeo ? { geoip: geoipValue } : { geoip: false }),
-        ...(constrainSmallScreen
-          ? {
-              screen: {
-                maxWidth: Math.max(1280, tileW ?? 1280),
-                maxHeight: Math.max(720, tileH ?? 720),
-              },
-            }
-          : {}),
+        // Selalu kirim screen bounds saat headed agar camoufox tidak men-spawn PowerShell getScreenCons (~240ms/akun!)
+        ...(screenBounds ? { screen: screenBounds } : {}),
       };
       return withTimeout(
         launchOptions(opts),
@@ -970,9 +979,13 @@ export class CamoufoxService {
     if (geoipRequested) {
       try {
         await this.ensureGeoipDatabaseReady();
-        const freshExitIp = params.proxyServer
-          ? await resolveProxyExitIp(params.proxyServer, 3500)
-          : null;
+        const prefetched =
+          params.prefetchedExitIp && net.isIP(params.prefetchedExitIp) !== 0
+            ? params.prefetchedExitIp
+            : null;
+        const freshExitIp =
+          prefetched ??
+          (params.proxyServer ? await resolveProxyExitIp(params.proxyServer, 3500) : null);
         if (!freshExitIp && params.proxyServer?.startsWith('http://')) {
           throw new Error('Gagal membaca exit IP proxy untuk GeoIP');
         }

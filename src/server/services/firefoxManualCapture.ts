@@ -226,6 +226,7 @@ export async function closeFirefoxManualInstance(params: {
   usedIsolatedInstance?: boolean;
   wasMainProfileLockedBeforeLaunch?: boolean;
   processName?: 'firefox.exe' | 'camoufox.exe';
+  headless?: boolean;
 }): Promise<boolean> {
   const lowerProf = params.profileDir.toLowerCase();
   const isCamoufoxCopy = lowerProf.includes('camoufox_sync_worker_');
@@ -245,10 +246,13 @@ export async function closeFirefoxManualInstance(params: {
 
     // 1. Jalur cepat native tanpa PowerShell/WMI bila PID proses Firefox/Camoufox diketahui
     if (rootPid) {
-      await execTaskkillAsync(['/PID', String(rootPid)]);
-      if (await waitForProfileUnlock(params.profileDir, 2400, 100)) {
-        await new Promise((r) => setTimeout(r, 80));
-        return true;
+      // Proses -headless di Windows tidak memiliki WM_CLOSE message loop -> langsung /T /F (hemat 2,4 dtk/akun)
+      if (!params.headless) {
+        const softOk = await execTaskkillAsync(['/PID', String(rootPid)]);
+        if (softOk && (await waitForProfileUnlock(params.profileDir, 1800, 100))) {
+          await new Promise((r) => setTimeout(r, 80));
+          return true;
+        }
       }
       await execTaskkillAsync(['/T', '/F', '/PID', String(rootPid)]);
       if (await waitForProfileUnlock(params.profileDir, 1200, 100)) {
@@ -257,20 +261,22 @@ export async function closeFirefoxManualInstance(params: {
     }
 
     // 2. Fallback melalui 1 daemon PowerShell persisten jika PID launcher sempat beralih
-    await win32HelperDaemon.send(
-      { cmd: 'close_by_token', procName, token: matchToken, rootPid, force: false },
-      3500
-    );
-    if (await waitForProfileUnlock(params.profileDir, 2200, 120)) {
-      await new Promise((r) => setTimeout(r, 80));
-      return true;
+    if (!params.headless) {
+      await win32HelperDaemon.send(
+        { cmd: 'close_by_token', procName, token: matchToken, rootPid, force: false },
+        3500
+      );
+      if (await waitForProfileUnlock(params.profileDir, 1800, 100)) {
+        await new Promise((r) => setTimeout(r, 80));
+        return true;
+      }
     }
 
     await win32HelperDaemon.send(
       { cmd: 'close_by_token', procName, token: matchToken, rootPid, force: true },
       3500
     );
-    return waitForProfileUnlock(params.profileDir, 1800, 200);
+    return waitForProfileUnlock(params.profileDir, 1800, 120);
   }
 
   if (params.spawnedPid) {
