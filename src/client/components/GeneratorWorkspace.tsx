@@ -95,6 +95,10 @@ interface GeneratorWorkspaceProps {
   openingCamoufoxSetup: boolean;
   onOpenCamoufoxMasterSetup: () => void;
   onRefreshCamoufoxStatus: () => void;
+  camoufoxOmoApiKey: string;
+  setCamoufoxOmoApiKey: (v: string) => void;
+  injectingCamoufoxOmoKey: boolean;
+  onInjectCamoufoxOmoApiKey: () => void;
   syncingMasterProfile: boolean;
   onSyncMasterProfile: () => void;
   chromeExtInfo: ChromeExtensionInfo | null;
@@ -201,6 +205,10 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     openingCamoufoxSetup,
     onOpenCamoufoxMasterSetup,
     onRefreshCamoufoxStatus,
+    camoufoxOmoApiKey,
+    setCamoufoxOmoApiKey,
+    injectingCamoufoxOmoKey,
+    onInjectCamoufoxOmoApiKey,
     syncingMasterProfile,
     onSyncMasterProfile,
     chromeExtInfo,
@@ -883,57 +891,98 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       )}
                     </div>
 
-                    {/* Master Camoufox Extension Setup (Violentmonkey + OMOcaptcha) */}
+                    {/* Built-in Extensions (RAGE Autofill 0-Klik + OMOcaptcha + Violentmonkey) & Headless OMO Key Injection */}
                     {firefoxProfileInfo?.camoufox?.installed && (
-                      <div className="border-t border-violet-500/20 pt-2.5 space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <div className="font-mono text-[11px] font-semibold text-zinc-200">
-                              Master Ekstensi Camoufox (Violentmonkey &amp; OMOcaptcha)
-                            </div>
-                            <div
-                              className={`font-mono text-[10px] mt-0.5 leading-relaxed ${
-                                firefoxProfileInfo.camoufox.masterProfile?.locked
-                                  ? 'text-amber-300'
-                                  : firefoxProfileInfo.camoufox.masterProfile?.extensionStorageReady
-                                    ? 'text-emerald-300'
-                                    : 'text-amber-300'
-                              }`}
-                            >
-                              {firefoxProfileInfo.camoufox.masterProfile?.locked
-                                ? 'Jendela Setup Master Camoufox sedang terbuka — klik Install Userscript & isi API key OMOcaptcha, lalu TUTUP jendela sebelum mulai batch.'
-                                : firefoxProfileInfo.camoufox.masterProfile?.extensionStorageReady
-                                  ? `✓ Siap (${firefoxProfileInfo.camoufox.masterProfile.extensionCount} ekstensi • ${firefoxProfileInfo.camoufox.masterProfile.compatibleExtStorageCount} storage native Camoufox aktif). Seluruh worker otomatis mewarisinya.`
-                                  : firefoxProfileInfo.camoufox.masterProfile
-                                        ?.incompatibleSourceDetected
-                                    ? 'Firefox Utama lebih baru daripada Camoufox (beda skema IndexedDB). Klik tombol di samping 1× untuk simpan Userscript Violentmonkey & API key OMOcaptcha khusus Camoufox.'
-                                    : 'Klik tombol di samping 1× untuk memasang Userscript RAGE di Violentmonkey & API key OMOcaptcha pada Master Camoufox.'}
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              disabled={openingCamoufoxSetup}
-                              onClick={onOpenCamoufoxMasterSetup}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-emerald-100 hover:bg-emerald-500/30 disabled:opacity-50 cursor-pointer"
-                              title="Membuka 1 jendela Camoufox pada data/master_camoufox_profile langsung ke halaman Install Userscript & about:addons"
-                            >
-                              <ExternalLink className="h-3.5 w-3.5" />
-                              <span>
-                                {openingCamoufoxSetup
-                                  ? 'MEMBUKA...'
-                                  : 'BUKA MASTER CAMOUFOX (SETUP EKSTENSI)'}
-                              </span>
-                            </button>
+                      <div className="border-t border-violet-500/20 pt-2.5 space-y-2.5">
+                        <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 px-2.5 py-2 space-y-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] font-semibold text-emerald-300">
+                              ✓ Ekstensi Bawaan Ter-Inject Otomatis di Camoufox
+                            </span>
                             <button
                               type="button"
                               onClick={onRefreshCamoufoxStatus}
-                              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 font-mono text-[10px] text-zinc-300 hover:bg-zinc-800 cursor-pointer"
-                              title="Cek ulang status Master Camoufox setelah menutup jendela setup"
+                              className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+                              title="Segarkan status Master Camoufox"
                             >
                               <RefreshCw className="h-3 w-3" />
                             </button>
                           </div>
+                          <div className="font-mono text-[10px] text-zinc-300 leading-relaxed">
+                            • <strong>RAGE Autofill 0-Klik (Native)</strong>: aktif otomatis di
+                            semua worker Headed &amp; Headless (tanpa perlu install manual).
+                            <br />• <strong>OMOcaptcha v1.8.3 + Violentmonkey</strong>: sudah
+                            terbawa otomatis dengan izin <code>&lt;all_urls&gt;</code> penuh.
+                          </div>
+                        </div>
+
+                        {/* Headless OMOcaptcha API Key Injection */}
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
+                            <span className="text-zinc-200 font-semibold">
+                              API Key OMOcaptcha (Auto-Inject Headless — Terenkripsi Lokal)
+                            </span>
+                            {firefoxProfileInfo.camoufox.masterProfile?.omoApiKeyConfigured ? (
+                              <span className="text-emerald-300">
+                                ✓ Aktif
+                                {firefoxProfileInfo.camoufox.masterProfile.omoApiKeyHint
+                                  ? ` (${firefoxProfileInfo.camoufox.masterProfile.omoApiKeyHint})`
+                                  : ''}
+                              </span>
+                            ) : (
+                              <span className="text-amber-300">Belum di-inject</span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              type="password"
+                              value={camoufoxOmoApiKey}
+                              onChange={(e) => setCamoufoxOmoApiKey(e.target.value)}
+                              placeholder={
+                                firefoxProfileInfo.camoufox.masterProfile?.omoApiKeyConfigured
+                                  ? 'Key sudah aktif — isi baru jika ingin mengganti...'
+                                  : 'Tempel API Key OMOcaptcha Anda di sini...'
+                              }
+                              className={`${COMPACT_INPUT_CLS} flex-1 min-w-[180px] font-mono text-[11px]`}
+                            />
+                            <button
+                              type="button"
+                              disabled={injectingCamoufoxOmoKey}
+                              onClick={onInjectCamoufoxOmoApiKey}
+                              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-emerald-100 hover:bg-emerald-500/30 disabled:opacity-50 cursor-pointer"
+                            >
+                              {injectingCamoufoxOmoKey ? (
+                                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Zap className="h-3.5 w-3.5" />
+                              )}
+                              <span>
+                                {injectingCamoufoxOmoKey
+                                  ? 'MENYUNTIKKAN...'
+                                  : 'INJECT KEY OMOCAPTCHA'}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Optional Manual Master Camoufox Window */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-violet-500/15">
+                          <span className="font-mono text-[10px] text-zinc-400">
+                            {firefoxProfileInfo.camoufox.masterProfile?.locked
+                              ? 'Jendela Master Camoufox sedang terbuka — tutup sebelum mulai batch.'
+                              : 'Opsional: buka jendela Master Camoufox untuk cek setting / tambah ekstensi lain.'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={openingCamoufoxSetup}
+                            onClick={onOpenCamoufoxMasterSetup}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-[10px] text-zinc-200 hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            <span>
+                              {openingCamoufoxSetup ? 'MEMBUKA...' : 'BUKA MASTER CAMOUFOX'}
+                            </span>
+                          </button>
                         </div>
                       </div>
                     )}

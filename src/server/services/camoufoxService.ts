@@ -1,3 +1,5 @@
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -11,7 +13,9 @@ import {
   listInstalled,
 } from 'camoufox';
 
+import { buildManualUserscriptSource } from './robloxFormFiller.js';
 import type { MasterCamoufoxProfileStatus } from './firefoxManualCapture.js';
+import { isFirefoxProfileLocked } from './firefoxMarionetteDriver.js';
 
 export interface CamoufoxStatus {
   installed: boolean;
@@ -58,6 +62,156 @@ function findExecutableUnderDir(rootDir: string, maxDepth = 4): string | null {
     // ignore unreadable directory
   }
   return null;
+}
+
+export function getBundledCamoufoxExtensionsDir(): string {
+  return path.resolve(process.cwd(), 'assets', 'camoufox_extensions');
+}
+
+export function getCamoufoxAutofillAddonDir(): string {
+  return path.resolve(process.cwd(), 'data', 'camoufox_addons', 'rage-autofill');
+}
+
+/**
+ * Menghasilkan/memperbarui ekstensi WebExtension unpacked bawaan (`data/camoufox_addons/rage-autofill/`)
+ * dari `buildManualUserscriptSource()` agar seluruh worker Camoufox (Headed maupun Headless)
+ * langsung memiliki RAGE Autofill 0-Klik aktif secara native lewat `CAMOU_CONFIG.addons`
+ * tanpa perlu klik "Install" manual di Violentmonkey dan selalu sinkron dengan versi kode terbaru.
+ */
+export function ensureCamoufoxRageAutofillAddon(apiBaseUrl = 'http://127.0.0.1:4000'): string {
+  const addonDir = getCamoufoxAutofillAddonDir();
+  const cleanBase = apiBaseUrl.replace(/\/+$/, '');
+  const userscriptBody = buildManualUserscriptSource(cleanBase);
+
+  const manifestJson = JSON.stringify(
+    {
+      manifest_version: 2,
+      name: 'RAGE Autofill (Camoufox Built-in)',
+      version: '1.5.8',
+      description: 'Autofill & kontrol worker Roblox CreateAccount 0-Klik bawaan RAGE untuk Camoufox',
+      browser_specific_settings: {
+        gecko: {
+          id: 'rage-autofill@camoufox.local',
+          strict_min_version: '102.0',
+        },
+      },
+      permissions: ['<all_urls>'],
+      background: {
+        scripts: ['background.js'],
+      },
+      content_scripts: [
+        {
+          matches: [
+            'https://www.roblox.com/CreateAccount*',
+            'https://web.roblox.com/CreateAccount*',
+            'https://www.roblox.com/home*',
+            'https://web.roblox.com/home*',
+            'https://www.roblox.cn/*',
+            'https://roblox.cn/*',
+            'http://www.roblox.cn/*',
+            'http://roblox.cn/*',
+            'https://*.px-cdn.net/*',
+            'https://*.px-cloud.net/*',
+            'https://*.perimeterx.net/*',
+            'https://*.arkoselabs.com/*',
+            'https://*.funcaptcha.com/*',
+          ],
+          js: ['content.js'],
+          run_at: 'document_start',
+          all_frames: true,
+        },
+      ],
+    },
+    null,
+    2
+  );
+
+  const backgroundJs = [
+    "'use strict';",
+    'browser.runtime.onMessage.addListener((msg) => {',
+    "  if (!msg || msg.type !== 'RAGE_GM_XHR') return;",
+    '  const init = {',
+    "    method: msg.method || 'GET',",
+    '    headers: msg.headers || {},',
+    "    credentials: 'include',",
+    '  };',
+    "  if (msg.data !== undefined && init.method !== 'GET' && init.method !== 'HEAD') {",
+    "    init.body = typeof msg.data === 'string' ? msg.data : String(msg.data);",
+    '  }',
+    '  return fetch(msg.url, init)',
+    '    .then(async (r) => ({ ok: true, status: r.status, responseText: await r.text() }))',
+    '    .catch((err) => ({ ok: false, status: 0, error: String(err) }));',
+    '});',
+    '',
+  ].join('\n');
+
+  const contentJs = [
+    '(function() {',
+    "  'use strict';",
+    '  var rageGmXhr = function(opts) {',
+    '    try {',
+    '      browser.runtime.sendMessage({',
+    "        type: 'RAGE_GM_XHR',",
+    "        method: (opts && opts.method) || 'GET',",
+    '        url: opts && opts.url,',
+    '        headers: (opts && opts.headers) || {},',
+    '        data: opts && opts.data,',
+    '      }).then(function(res) {',
+    '        if (res && res.ok) {',
+    "          if (opts && typeof opts.onload === 'function') {",
+    '            opts.onload({ status: res.status, responseText: res.responseText });',
+    '          }',
+    "        } else if (opts && typeof opts.onerror === 'function') {",
+    '          opts.onerror(res);',
+    '        }',
+    '      }).catch(function(err) {',
+    "        if (opts && typeof opts.onerror === 'function') opts.onerror(err);",
+    '      });',
+    '    } catch (e) {',
+    "      if (opts && typeof opts.onerror === 'function') opts.onerror(e);",
+    '    }',
+    '  };',
+    '  var GM_xmlhttpRequest = rageGmXhr;',
+    userscriptBody,
+    '})();',
+    '',
+  ].join('\n');
+
+  const sig = crypto
+    .createHash('sha256')
+    .update(manifestJson)
+    .update(backgroundJs)
+    .update(contentJs)
+    .digest('hex');
+
+  const stampPath = path.join(addonDir, '.rage-addon-sig');
+  if (
+    fs.existsSync(stampPath) &&
+    fs.existsSync(path.join(addonDir, 'manifest.json')) &&
+    fs.existsSync(path.join(addonDir, 'background.js')) &&
+    fs.existsSync(path.join(addonDir, 'content.js'))
+  ) {
+    try {
+      if (fs.readFileSync(stampPath, 'utf8').trim() === sig) {
+        return addonDir;
+      }
+    } catch {
+      // rewrite below
+    }
+  }
+
+  fs.mkdirSync(addonDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(addonDir, 'manifest.json'), manifestJson, 'utf8');
+  fs.writeFileSync(path.join(addonDir, 'background.js'), backgroundJs, 'utf8');
+  fs.writeFileSync(path.join(addonDir, 'content.js'), contentJs, 'utf8');
+  fs.writeFileSync(stampPath, sig, 'utf8');
+  return addonDir;
+}
+
+function execTaskkillSilent(args: string[]): Promise<void> {
+  return new Promise((resolve) => {
+    execFile('taskkill.exe', args, { windowsHide: true, timeout: 4000 }, () => resolve());
+  });
 }
 
 export function serializeFirefoxPrefLine(key: string, value: unknown): string | null {
@@ -486,6 +640,8 @@ export class CamoufoxService {
     const geoipRequested = Boolean(params.useGeoIp && params.proxyServer);
     const proxyArg = params.proxyServer ? { server: params.proxyServer } : undefined;
 
+    const autofillAddonDir = ensureCamoufoxRageAutofillAddon('http://127.0.0.1:4000');
+
     const invokeLaunchOptions = async (
       geoipValue: boolean | string,
       constrainSmallScreen = false
@@ -496,6 +652,8 @@ export class CamoufoxService {
         executable_path: det.executablePath!,
         headless,
         exclude_addons: ['UBO'],
+        addons: [autofillAddonDir],
+        allow_addon_new_tab: true,
         block_webrtc: true,
         enable_cache: true,
         i_know_what_im_doing: true,
@@ -584,5 +742,108 @@ export class CamoufoxService {
       geoipApplied,
       geoipFallbackReason,
     };
+  }
+
+  /**
+   * Menyuntikkan API Key OMOcaptcha secara otomatis & headless ke dalam `data/master_camoufox_profile`
+   * memanfaatkan listener bawaan OMOcaptcha (`https://omocaptcha.com/?api_key=<KEY>`), sehingga
+   * database IndexedDB native Camoufox (`user_version = 416`) langsung menyimpan key tanpa klik manual.
+   */
+  public static async injectOmoCaptchaApiKeyHeadless(params: {
+    profileDir: string;
+    apiKey: string;
+    executablePath?: string;
+    timeoutMs?: number;
+  }): Promise<{ ok: boolean; verified: boolean }> {
+    const cleanKey = params.apiKey.trim();
+    if (!cleanKey) {
+      throw new Error('API Key OMOcaptcha tidak boleh kosong.');
+    }
+    const det = this.detectExecutable(params.executablePath);
+    if (!det.executablePath) {
+      throw new Error(
+        'Binary Camoufox belum terpasang di mesin ini. Klik "DOWNLOAD CAMOUFOX" terlebih dahulu.'
+      );
+    }
+    if (isFirefoxProfileLocked(params.profileDir)) {
+      throw new Error(
+        'Master Camoufox Profile sedang terbuka. Tutup jendela Setup Camoufox dulu sebelum menyuntikkan API key.'
+      );
+    }
+
+    const targetUrl = `https://omocaptcha.com/?api_key=${encodeURIComponent(cleanKey)}`;
+    const child = spawn(
+      det.executablePath,
+      ['-no-remote', '-new-instance', '-headless', '-profile', params.profileDir, targetUrl],
+      {
+        env: { ...process.env, MOZ_HEADLESS: '1' },
+        stdio: 'ignore',
+        windowsHide: true,
+      }
+    );
+
+    const checkKeyOnDisk = (): boolean => {
+      const sd = path.join(params.profileDir, 'storage', 'default');
+      if (!fs.existsSync(sd)) return false;
+      try {
+        for (const entry of fs.readdirSync(sd)) {
+          if (!entry.startsWith('moz-extension+++')) continue;
+          const idbDir = path.join(sd, entry, 'idb');
+          if (!fs.existsSync(idbDir)) continue;
+          for (const f of fs.readdirSync(idbDir)) {
+            if (!f.endsWith('.sqlite') && !f.endsWith('.sqlite-wal')) continue;
+            try {
+              const buf = fs.readFileSync(path.join(idbDir, f));
+              if (buf.includes(Buffer.from(cleanKey, 'utf8'))) {
+                return true;
+              }
+            } catch {
+              // ignore locked file
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+      return false;
+    };
+
+    const maxWaitMs = Math.max(5000, Math.min(20_000, params.timeoutMs ?? 9500));
+    const deadline = Date.now() + maxWaitMs;
+    let verified = false;
+    try {
+      await new Promise((r) => setTimeout(r, 3000));
+      while (Date.now() < deadline) {
+        if (checkKeyOnDisk()) {
+          verified = true;
+          await new Promise((r) => setTimeout(r, 700));
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 600));
+      }
+    } finally {
+      if (process.platform === 'win32' && child.pid) {
+        await execTaskkillSilent(['/PID', String(child.pid)]);
+        await new Promise((r) => setTimeout(r, 900));
+        if (isFirefoxProfileLocked(params.profileDir)) {
+          await execTaskkillSilent(['/T', '/F', '/PID', String(child.pid)]);
+        }
+      } else {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+      }
+      const unlockDeadline = Date.now() + 3500;
+      while (Date.now() < unlockDeadline && isFirefoxProfileLocked(params.profileDir)) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+
+    if (!verified) {
+      verified = checkKeyOnDisk();
+    }
+    return { ok: true, verified };
   }
 }

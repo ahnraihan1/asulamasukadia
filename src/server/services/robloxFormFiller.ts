@@ -757,14 +757,14 @@ export async function runRobloxAutofillInMarionette(
         // 1x klik tunggal (native Marionette atau fallback JS click) tanpa double-submit
         const v1BtnId = await session.findElement('#signup-button');
         if (v1BtnId) {
-          await session.clickElement(v1BtnId).catch(() => {});
+          await session.clickElement(v1BtnId).catch(() => { });
         } else {
           await session
             .executeScript(
               `var b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');
                if(b && !b.disabled){ b.click(); }`
             )
-            .catch(() => {});
+            .catch(() => { });
         }
         // Watchdog: verifikasi tombol Sign Up bereaksi (disabled/hilang atau captcha muncul)
         for (let wd = 0; wd < 5; wd++) {
@@ -883,7 +883,7 @@ export async function runRobloxAutofillInMarionette(
                 `var b=document.querySelector('button[aria-label="Continue"], form[data-testid="signup-form-v2"] button[type="submit"]');
                  if(b && !b.disabled && b.form && typeof b.form.requestSubmit==='function'){ try{b.form.requestSubmit(b);}catch(_){} }`
               )
-              .catch(() => {});
+              .catch(() => { });
           }
         }
         if (continueClicked) break;
@@ -968,7 +968,7 @@ export async function runRobloxAutofillInMarionette(
                   `var b=document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
                    if(b && !b.disabled){ b.click(); }`
                 )
-                .catch(() => {});
+                .catch(() => { });
             }
             // Watchdog tenang (1800ms): tombol harus disabled/aria-busy/hilang, captcha muncul, atau fatal error Step 2
             for (let wd = 0; wd < 4; wd++) {
@@ -1268,6 +1268,15 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     }, 1500);
     return;
   }
+
+  // Cegah eksekusi ganda bila ekstensi native RAGE Camoufox & Violentmonkey sama-sama aktif
+  try {
+    var rootEl = document.documentElement;
+    if (rootEl) {
+      if (rootEl.dataset && rootEl.dataset.rageAutofillBooted === '1') return;
+      if (rootEl.dataset) rootEl.dataset.rageAutofillBooted = '1';
+    }
+  } catch (_e) {}
 
   function resolveWorkerId() {
     try {

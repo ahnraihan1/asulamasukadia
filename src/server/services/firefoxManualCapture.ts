@@ -27,7 +27,10 @@ import {
   win32HelperDaemon,
   WindowRect,
 } from './windowTiling.js';
-import { serializeFirefoxPrefLine } from './camoufoxService.js';
+import {
+  getBundledCamoufoxExtensionsDir,
+  serializeFirefoxPrefLine,
+} from './camoufoxService.js';
 
 export interface OpenedFirefoxHandle {
   pid: number | null;
@@ -1577,7 +1580,205 @@ export interface MasterCamoufoxProfileStatus {
   compatibleExtStorageCount: number;
   incompatibleSourceDetected: boolean;
   extensionStorageReady: boolean;
+  bundledExtensionsReady: boolean;
+  builtInAutofillReady: boolean;
+  omoApiKeyConfigured: boolean;
+  omoApiKeyHint?: string | null;
   updatedAt: string | null;
+}
+
+const BUNDLED_OMO_ID = 'omocaptcha@gmail.com';
+const BUNDLED_VM_ID = '{aecec67f-0d10-4fa7-b7c7-609a2db280cf}';
+const BUNDLED_OMO_ORIGINS = [
+  '<all_urls>',
+  '*://*.arkoselabs.com/*',
+  '*://*.funcaptcha.com/*',
+  '*://*.roblox.com/*',
+  '*://*.google.com/*',
+  '*://*.recaptcha.net/*',
+  '*://*.hcaptcha.com/*',
+  '*://*.captcha-delivery.com/*',
+  '*://*.omocaptcha.com/*',
+];
+
+/**
+ * Memastikan file `cookies.sqlite` dengan skema minimal Firefox v17 tersedia pada profil Camoufox
+ * baru (sangat berguna di VPS baru yang sama sekali belum pernah memasang Mozilla Firefox standar)
+ * agar cookie loopback `rage_worker_id` selalu dapat ditulis dan dikirim ke server lokal RAGE.
+ */
+function ensureMinimalCookiesSqliteExists(profileDir: string): void {
+  const cookiesPath = path.join(profileDir, 'cookies.sqlite');
+  if (fs.existsSync(cookiesPath)) return;
+  try {
+    const cdb = new DatabaseSync(cookiesPath);
+    try {
+      cdb.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA user_version = 17;
+        CREATE TABLE IF NOT EXISTS moz_cookies (
+          id INTEGER PRIMARY KEY,
+          originAttributes TEXT NOT NULL DEFAULT '',
+          name TEXT,
+          value TEXT,
+          host TEXT,
+          path TEXT,
+          expiry INTEGER,
+          lastAccessed INTEGER,
+          creationTime INTEGER,
+          isSecure INTEGER,
+          isHttpOnly INTEGER,
+          inBrowserElement INTEGER DEFAULT 0,
+          sameSite INTEGER DEFAULT 0,
+          schemeMap INTEGER DEFAULT 0
+        );
+      `);
+    } finally {
+      cdb.close();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Menyuntikkan 2 file ekstensi resmi bertanda tangan AMO (`omocaptcha@gmail.com.xpi` &
+ * Violentmonkey `{aecec67f-0d10-4fa7-b7c7-609a2db280cf}.xpi`) dari `assets/camoufox_extensions/`
+ * ke `<profileDir>/extensions/`, sekaligus memberikan izin host `<all_urls>` Manifest V3
+ * untuk OMOcaptcha pada `extension-preferences.json` agar langsung aktif 0-klik.
+ */
+export function injectBundledCamoufoxExtensionsIntoProfile(profileDir: string): number {
+  const bundledDir = getBundledCamoufoxExtensionsDir();
+  if (!fs.existsSync(bundledDir)) return 0;
+
+  const targetExtDir = path.join(profileDir, 'extensions');
+  fs.mkdirSync(targetExtDir, { recursive: true, mode: 0o700 });
+
+  let injectedCount = 0;
+  try {
+    for (const file of fs.readdirSync(bundledDir)) {
+      if (!file.toLowerCase().endsWith('.xpi')) continue;
+      const srcFile = path.join(bundledDir, file);
+      const dstFile = path.join(targetExtDir, file);
+      if (!fs.existsSync(dstFile)) {
+        try {
+          fs.copyFileSync(srcFile, dstFile);
+          injectedCount++;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // Berikan izin host Manifest V3 (<all_urls>) otomatis untuk OMOcaptcha & private browsing untuk keduanya
+  const extPrefPath = path.join(profileDir, 'extension-preferences.json');
+  try {
+    let prefsObj: Record<
+      string,
+      { permissions?: string[]; origins?: string[]; data_collection?: string[] }
+    > = {};
+    if (fs.existsSync(extPrefPath)) {
+      try {
+        prefsObj = JSON.parse(fs.readFileSync(extPrefPath, 'utf8'));
+      } catch {
+        prefsObj = {};
+      }
+    }
+    const existingOmo = prefsObj[BUNDLED_OMO_ID] ?? {};
+    const omoPerms = new Set(existingOmo.permissions ?? []);
+    omoPerms.add('internal:privateBrowsingAllowed');
+    omoPerms.add('<all_urls>');
+    const omoOrigins = new Set(existingOmo.origins ?? []);
+    for (const orig of BUNDLED_OMO_ORIGINS) omoOrigins.add(orig);
+    prefsObj[BUNDLED_OMO_ID] = {
+      permissions: [...omoPerms],
+      origins: [...omoOrigins],
+      data_collection: existingOmo.data_collection ?? [],
+    };
+
+    const existingVm = prefsObj[BUNDLED_VM_ID] ?? {};
+    const vmPerms = new Set(existingVm.permissions ?? []);
+    vmPerms.add('internal:privateBrowsingAllowed');
+    prefsObj[BUNDLED_VM_ID] = {
+      permissions: [...vmPerms],
+      origins: existingVm.origins ?? [],
+      data_collection: existingVm.data_collection ?? [],
+    };
+    fs.writeFileSync(extPrefPath, JSON.stringify(prefsObj), 'utf8');
+  } catch {
+    // ignore
+  }
+
+  ensureMinimalCookiesSqliteExists(profileDir);
+  return injectedCount;
+}
+
+function hasBundledXpisReady(profileDir: string): boolean {
+  const extDir = path.join(profileDir, 'extensions');
+  if (
+    fs.existsSync(path.join(extDir, `${BUNDLED_OMO_ID}.xpi`)) &&
+    fs.existsSync(path.join(extDir, `${BUNDLED_VM_ID}.xpi`))
+  ) {
+    return true;
+  }
+  const bundledDir = getBundledCamoufoxExtensionsDir();
+  return (
+    fs.existsSync(path.join(bundledDir, `${BUNDLED_OMO_ID}.xpi`)) &&
+    fs.existsSync(path.join(bundledDir, `${BUNDLED_VM_ID}.xpi`))
+  );
+}
+
+/**
+ * Memeriksa apakah profil Master Camoufox sudah memiliki API Key OMOcaptcha asli (bukan kosong /
+ * bukan placeholder `YOUR_CLIEN_KEY`) di dalam IndexedDB native Camoufox (`user_version <= 416`).
+ */
+export function hasOmoApiKeyInCamoufoxProfile(profileDir: string): boolean {
+  const sd = path.join(profileDir, 'storage', 'default');
+  if (!fs.existsSync(sd)) return false;
+  if (
+    inspectProfileExtensionIdbCompatibility(profileDir, CAMOUFOX_MAX_IDB_USER_VERSION)
+      .incompatibleCount > 0
+  ) {
+    return false;
+  }
+  try {
+    for (const entry of fs.readdirSync(sd)) {
+      if (!entry.startsWith('moz-extension+++')) continue;
+      const idbDir = path.join(sd, entry, 'idb');
+      if (!fs.existsSync(idbDir)) continue;
+      for (const f of fs.readdirSync(idbDir)) {
+        if (!f.endsWith('.sqlite')) continue;
+        const found = openSqliteCopyReadonly(
+          path.join(idbDir, f),
+          (sdb) => {
+            const rows = sdb
+              .prepare('SELECT key, data FROM object_data')
+              .all() as Array<{ key: Uint8Array; data: Uint8Array }>;
+            for (const row of rows) {
+              // Key "api_key" dalam encoding IDB Firefox (byte + 1) menjadi "bqj`lfz"
+              const keyStr = Buffer.from(row.key).toString('latin1');
+              if (keyStr.includes('bqj`lfz') || keyStr.includes('api_key')) {
+                const rawVal = Buffer.from(row.data)
+                  .toString('latin1')
+                  .replace(/[^\x20-\x7e]/g, '');
+                if (rawVal.length >= 8 && !rawVal.includes('YOUR_CLIEN_KEY')) {
+                  return true;
+                }
+              }
+            }
+            return false;
+          },
+          false
+        );
+        if (found) return true;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return false;
 }
 
 /**
@@ -1681,6 +1882,7 @@ export function createOrSyncMasterCamoufoxProfile(params: {
   }
 
   stripIncompatibleCamoufoxExtensionStorage(masterCamDir, CAMOUFOX_MAX_IDB_USER_VERSION);
+  injectBundledCamoufoxExtensionsIntoProfile(masterCamDir);
   sanitizeFirefoxProfileForMaster(masterCamDir);
   purgePoisonedRoblox301Cache(masterCamDir);
 
@@ -1790,6 +1992,9 @@ export function getMasterCamoufoxProfileStatus(
       compatibleExtStorageCount: 0,
       incompatibleSourceDetected,
       extensionStorageReady: false,
+      bundledExtensionsReady: hasBundledXpisReady(masterProfileDir),
+      builtInAutofillReady: true,
+      omoApiKeyConfigured: false,
       updatedAt: null,
     };
   }
@@ -1800,9 +2005,10 @@ export function getMasterCamoufoxProfileStatus(
     masterProfileDir,
     CAMOUFOX_MAX_IDB_USER_VERSION
   );
+  const omoInIdb = hasOmoApiKeyInCamoufoxProfile(masterProfileDir);
   const extensionStorageReady =
     compatSelf.incompatibleCount === 0 &&
-    (stats.extensionCount === 0 || compatibleExtStorageCount > 0);
+    (stats.extensionCount === 0 || compatibleExtStorageCount > 0 || omoInIdb);
 
   return {
     exists: true,
@@ -1813,6 +2019,9 @@ export function getMasterCamoufoxProfileStatus(
     compatibleExtStorageCount,
     incompatibleSourceDetected,
     extensionStorageReady,
+    bundledExtensionsReady: hasBundledXpisReady(masterProfileDir),
+    builtInAutofillReady: true,
+    omoApiKeyConfigured: omoInIdb,
     updatedAt,
   };
 }

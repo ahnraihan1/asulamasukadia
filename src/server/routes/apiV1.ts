@@ -734,6 +734,33 @@ apiV1Router.post(
   })
 );
 
+apiV1Router.post(
+  '/registration/camoufox/omo-api-key',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler(async (req, res) => {
+    const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    const sourceProfilePath =
+      typeof req.body?.sourceProfilePath === 'string' && req.body.sourceProfilePath.trim()
+        ? req.body.sourceProfilePath.trim()
+        : undefined;
+    const result = await BrowserAssistService.saveAndInjectCamoufoxOmoApiKey({
+      apiKey,
+      sourceProfilePath,
+    });
+    db.logActivity({
+      userId: req.user?.id ?? null,
+      action: 'SET_CAMOUFOX_OMO_KEY',
+      entityType: 'CAMOUFOX',
+      details: { verified: result.verified },
+    });
+    res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
 apiV1Router.get(
   '/registration/chrome-extension-info',
   requireAuth,
@@ -2081,6 +2108,7 @@ const vaultHubCommandSchema = z.object({
     'SYNC_MASTER_PROFILE',
     'INSTALL_CAMOUFOX',
     'OPEN_CAMOUFOX_MASTER_SETUP',
+    'SET_CAMOUFOX_OMO_KEY',
     'RESET_PROFILES',
     'GET_STATE',
   ]),

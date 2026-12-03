@@ -18,6 +18,7 @@ export type RemoteWorkerCommandAction =
   | 'SYNC_MASTER_PROFILE'
   | 'INSTALL_CAMOUFOX'
   | 'OPEN_CAMOUFOX_MASTER_SETUP'
+  | 'SET_CAMOUFOX_OMO_KEY'
   | 'RESET_PROFILES'
   | 'GET_STATE';
 
@@ -1218,6 +1219,23 @@ export class VaultHubSyncService {
             value: BrowserAssistService.getFirefoxProfileInfo(src),
           };
           return { commandId: cmd.commandId, ok: true, data: status };
+        }
+        case 'SET_CAMOUFOX_OMO_KEY': {
+          const apiKey = typeof cmd.payload.apiKey === 'string' ? cmd.payload.apiKey.trim() : '';
+          const src =
+            typeof cmd.payload.sourceProfilePath === 'string' &&
+            cmd.payload.sourceProfilePath.trim()
+              ? cmd.payload.sourceProfilePath
+              : undefined;
+          const result = await BrowserAssistService.saveAndInjectCamoufoxOmoApiKey({
+            apiKey,
+            sourceProfilePath: src,
+          });
+          this.cachedFirefoxProfileInfo = {
+            at: Date.now(),
+            value: BrowserAssistService.getFirefoxProfileInfo(src),
+          };
+          return { commandId: cmd.commandId, ok: true, data: result };
         }
         case 'RESET_PROFILES': {
           const res = BrowserAssistService.resetAllWorkerProfiles();

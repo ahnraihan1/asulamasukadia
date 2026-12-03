@@ -165,6 +165,10 @@ export interface MasterCamoufoxProfileStatus {
   compatibleExtStorageCount: number;
   incompatibleSourceDetected: boolean;
   extensionStorageReady: boolean;
+  bundledExtensionsReady?: boolean;
+  builtInAutofillReady?: boolean;
+  omoApiKeyConfigured?: boolean;
+  omoApiKeyHint?: string | null;
   updatedAt: string | null;
 }
 

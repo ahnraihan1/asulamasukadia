@@ -112,6 +112,8 @@ export function App() {
   );
   const [installingCamoufox, setInstallingCamoufox] = useState(false);
   const [openingCamoufoxSetup, setOpeningCamoufoxSetup] = useState(false);
+  const [camoufoxOmoApiKey, setCamoufoxOmoApiKey] = useState('');
+  const [injectingCamoufoxOmoKey, setInjectingCamoufoxOmoKey] = useState(false);
   const [syncingMasterProfile, setSyncingMasterProfile] = useState(false);
   const [resettingWorkerProfiles, setResettingWorkerProfiles] = useState(false);
   const [chromeExtInfo, setChromeExtInfo] = useState<ChromeExtensionInfo | null>(null);
@@ -748,6 +750,7 @@ export function App() {
         | 'RESET_PROFILES'
         | 'INSTALL_CAMOUFOX'
         | 'OPEN_CAMOUFOX_MASTER_SETUP'
+        | 'SET_CAMOUFOX_OMO_KEY'
         | 'GET_STATE',
       payload: Record<string, unknown> = {}
     ): Promise<{ commandId: string; ok: boolean; data?: T; node: RemoteWorkerNode | null }> => {
@@ -1599,6 +1602,64 @@ export function App() {
       );
     } finally {
       setInstallingCamoufox(false);
+    }
+  };
+
+  const handleInjectCamoufoxOmoApiKey = async () => {
+    if (injectingCamoufoxOmoKey) return;
+    const cleanKey = camoufoxOmoApiKey.trim();
+    const alreadyConfigured = Boolean(
+      effectiveFirefoxProfileInfo?.camoufox?.masterProfile?.omoApiKeyConfigured
+    );
+    if (!cleanKey && !alreadyConfigured) {
+      showToast('error', 'Tempel API Key OMOcaptcha terlebih dahulu.');
+      return;
+    }
+    setInjectingCamoufoxOmoKey(true);
+    try {
+      if (isControllingRemote && selectedRemoteNode) {
+        const res = await dispatchRemoteVpsCommand<{
+          status: CamoufoxStatus;
+          verified: boolean;
+        }>(selectedRemoteNode.nodeId, 'SET_CAMOUFOX_OMO_KEY', {
+          apiKey: cleanKey || undefined,
+          sourceProfilePath: effectiveCustomFirefoxPath.trim() || undefined,
+        });
+        setCamoufoxOmoApiKey('');
+        showToast(
+          'success',
+          res.data?.verified
+            ? `[${selectedRemoteNode.vpsLabel}] API Key OMOcaptcha terenkripsi & ter-inject ke Camoufox (Headless)!`
+            : `[${selectedRemoteNode.vpsLabel}] API Key OMOcaptcha tersimpan & diterapkan ke Master Camoufox.`
+        );
+        return;
+      }
+
+      const res = await api.request<{ status: CamoufoxStatus; verified: boolean }>(
+        '/registration/camoufox/omo-api-key',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            apiKey: cleanKey || undefined,
+            sourceProfilePath: customFirefoxProfilePath.trim() || undefined,
+          }),
+        }
+      );
+      setFirefoxProfileInfo((prev) => (prev ? { ...prev, camoufox: res.data.status } : prev));
+      setCamoufoxOmoApiKey('');
+      showToast(
+        'success',
+        res.data.verified
+          ? 'API Key OMOcaptcha terenkripsi & berhasil di-inject otomatis ke Camoufox! Semua worker langsung siap.'
+          : 'API Key OMOcaptcha tersimpan & diterapkan ke Master Camoufox.'
+      );
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Gagal menyuntikkan API Key OMOcaptcha'
+      );
+    } finally {
+      setInjectingCamoufoxOmoKey(false);
     }
   };
 
@@ -2907,6 +2968,10 @@ export function App() {
           openingCamoufoxSetup={openingCamoufoxSetup}
           onOpenCamoufoxMasterSetup={() => void handleOpenCamoufoxMasterSetup()}
           onRefreshCamoufoxStatus={() => void handleRefreshCamoufoxStatus()}
+          camoufoxOmoApiKey={camoufoxOmoApiKey}
+          setCamoufoxOmoApiKey={setCamoufoxOmoApiKey}
+          injectingCamoufoxOmoKey={injectingCamoufoxOmoKey}
+          onInjectCamoufoxOmoApiKey={() => void handleInjectCamoufoxOmoApiKey()}
           syncingMasterProfile={syncingMasterProfile}
           onSyncMasterProfile={() => void handleSyncMasterFirefoxProfile()}
           chromeExtInfo={chromeExtInfo}

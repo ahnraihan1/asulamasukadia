@@ -20,6 +20,7 @@ import { VaultHubSyncService } from '../src/server/services/vaultHubSyncService.
 import http from 'node:http';
 import {
   CamoufoxService,
+  ensureCamoufoxRageAutofillAddon,
   resolveProxyExitIp,
   serializeFirefoxPrefLine,
 } from '../src/server/services/camoufoxService.js';
@@ -45,6 +46,7 @@ import {
   getMasterFirefoxProfileStatus,
   hasRecentRobloxHomeVisit,
   hasRecentRobloxHomeVisitAsync,
+  injectBundledCamoufoxExtensionsIntoProfile,
   purgePoisonedRoblox301Cache,
   readRoblosecurityIfChangedAsync,
   setWorkerLoopbackCookieInSqlite,
@@ -4575,6 +4577,34 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
           expect(fs.existsSync(workerNativeDb)).toBe(true);
           expect(readSqliteUserVersionFast(workerNativeDb)).toBe(CAMOUFOX_MAX_IDB_USER_VERSION);
           expect(fs.existsSync(path.join(syncedFromCamMaster.profileDir, 'compatibility.ini'))).toBe(false);
+
+          // 3b) Bundled 2 signed XPIs (OMOcaptcha + Violentmonkey) & built-in native RAGE Autofill addon
+          const blankCamProf = path.join(tmpRootBase, 'blank_cam_prof');
+          fs.mkdirSync(blankCamProf, { recursive: true });
+          const injectedCount = injectBundledCamoufoxExtensionsIntoProfile(blankCamProf);
+          expect(injectedCount).toBeGreaterThanOrEqual(2);
+          expect(
+            fs.existsSync(path.join(blankCamProf, 'extensions', 'omocaptcha@gmail.com.xpi'))
+          ).toBe(true);
+          expect(
+            fs.existsSync(
+              path.join(blankCamProf, 'extensions', '{aecec67f-0d10-4fa7-b7c7-609a2db280cf}.xpi')
+            )
+          ).toBe(true);
+          const extPrefs = JSON.parse(
+            fs.readFileSync(path.join(blankCamProf, 'extension-preferences.json'), 'utf8')
+          ) as Record<string, { origins?: string[]; permissions?: string[] }>;
+          expect(extPrefs['omocaptcha@gmail.com']?.origins).toContain('<all_urls>');
+          expect(setWorkerLoopbackCookieInSqlite(blankCamProf, 4)).toBe(true);
+
+          const nativeAddonDir = ensureCamoufoxRageAutofillAddon('http://127.0.0.1:4000');
+          expect(fs.existsSync(path.join(nativeAddonDir, 'manifest.json'))).toBe(true);
+          expect(fs.readFileSync(path.join(nativeAddonDir, 'background.js'), 'utf8')).toContain(
+            "credentials: 'include'"
+          );
+          const nativeContentJs = fs.readFileSync(path.join(nativeAddonDir, 'content.js'), 'utf8');
+          expect(nativeContentJs).toContain('rageAutofillBooted');
+          expect(nativeContentJs).toContain('manual-autofill-json');
         } finally {
           fs.rmSync(tmpRootBase, { recursive: true, force: true });
         }

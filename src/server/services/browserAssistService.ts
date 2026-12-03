@@ -36,6 +36,7 @@ import {
   createOrSyncMasterFirefoxProfile,
   getMasterCamoufoxProfileStatus,
   getMasterFirefoxProfileStatus,
+  hasOmoApiKeyInCamoufoxProfile,
   hasRecentRobloxHomeVisitAsync,
   MasterCamoufoxProfileStatus,
   MasterFirefoxProfileStatus,
@@ -650,17 +651,50 @@ export class BrowserAssistService {
     };
   }
 
+  private static getSavedCamoufoxOmoKeyRaw(): string | null {
+    try {
+      const row = db.raw
+        .prepare(`SELECT value_json FROM system_settings WHERE key = 'camoufox_omo_api_key'`)
+        .get() as { value_json?: string } | undefined;
+      if (!row?.value_json) return null;
+      const parsed = JSON.parse(row.value_json) as {
+        encryptedApiKey?: ReturnType<typeof CredentialVault.encryptSecret> | null;
+      };
+      if (!parsed.encryptedApiKey) return null;
+      const dec = CredentialVault.decryptSecret(parsed.encryptedApiKey).trim();
+      return dec || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private static getSavedCamoufoxOmoKeyMeta(): { configured: boolean; hint: string | null } {
+    const raw = this.getSavedCamoufoxOmoKeyRaw();
+    if (!raw) return { configured: false, hint: null };
+    const hint =
+      raw.length > 8 ? `${raw.slice(0, 4)}••••${raw.slice(-4)}` : `${raw.slice(0, 2)}••••`;
+    return { configured: true, hint };
+  }
+
   public static getCamoufoxStatus(): CamoufoxStatus {
+    const master = getMasterCamoufoxProfileStatus(this.getProfilesRootDir());
+    const keyMeta = this.getSavedCamoufoxOmoKeyMeta();
     return {
       ...CamoufoxService.getStatus(),
-      masterProfile: getMasterCamoufoxProfileStatus(this.getProfilesRootDir()),
+      masterProfile: {
+        ...master,
+        omoApiKeyConfigured: Boolean(master.omoApiKeyConfigured || keyMeta.configured),
+        omoApiKeyHint: keyMeta.hint,
+      },
     };
   }
 
   public static startCamoufoxInstall(replace = false): CamoufoxStatus {
+    const st = CamoufoxService.startInstallInBackground(replace);
+    const full = this.getCamoufoxStatus();
     return {
-      ...CamoufoxService.startInstallInBackground(replace),
-      masterProfile: getMasterCamoufoxProfileStatus(this.getProfilesRootDir()),
+      ...st,
+      masterProfile: full.masterProfile,
     };
   }
 
@@ -674,9 +708,61 @@ export class BrowserAssistService {
   }
 
   /**
+   * Menyimpan API Key OMOcaptcha secara terenkripsi di database lokal (AES-256-GCM)
+   * lalu langsung menyuntikkannya secara headless ke `data/master_camoufox_profile`
+   * agar seluruh worker Camoufox (Headed & Headless) langsung menyelesaikan FunCaptcha otomatis.
+   */
+  public static async saveAndInjectCamoufoxOmoApiKey(params: {
+    apiKey?: string;
+    sourceProfilePath?: string;
+  }): Promise<{ status: CamoufoxStatus; verified: boolean }> {
+    const cleanInput = (params.apiKey || '').trim();
+    const effectiveKey = cleanInput || this.getSavedCamoufoxOmoKeyRaw() || '';
+    if (!effectiveKey) {
+      throw new Error('Masukkan API Key OMOcaptcha terlebih dahulu.');
+    }
+
+    if (cleanInput) {
+      const now = new Date().toISOString();
+      const payload = JSON.stringify({
+        encryptedApiKey: CredentialVault.encryptSecret(cleanInput),
+        updatedAt: now,
+      });
+      db.raw
+        .prepare(
+          `INSERT INTO system_settings (key, value_json, updated_at)
+           VALUES ('camoufox_omo_api_key', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+        )
+        .run(payload, now);
+    }
+
+    const masterCamDir = getMasterCamoufoxProfileDir(this.getProfilesRootDir());
+    if (isFirefoxProfileLocked(masterCamDir)) {
+      throw new Error(
+        'Master Camoufox Profile sedang terbuka. Tutup jendela Setup Camoufox dulu lalu coba lagi.'
+      );
+    }
+
+    createOrSyncMasterCamoufoxProfile({
+      sourceProfilePath: params.sourceProfilePath,
+      profilesRootDir: this.getProfilesRootDir(),
+    });
+
+    const inj = await CamoufoxService.injectOmoCaptchaApiKeyHeadless({
+      profileDir: masterCamDir,
+      apiKey: effectiveKey,
+    });
+
+    return {
+      status: this.getCamoufoxStatus(),
+      verified: inj.verified,
+    };
+  }
+
+  /**
    * Membuka 1 jendela Camoufox normal (visible, tanpa proxy) langsung pada `data/master_camoufox_profile`
-   * menuju URL userscript RAGE & `about:addons` agar operator cukup 1x klik Install Userscript di Violentmonkey
-   * dan memasukkan API key OMOcaptcha — lalu ditutup agar seluruh worker Camoufox (Headed/Headless) mewarisinya.
+   * menuju URL userscript RAGE & `about:addons` agar operator dapat meninjau atau menambahkan ekstensi lain.
    */
   public static openMasterCamoufoxForSetup(params: {
     sourceProfilePath?: string;
@@ -705,6 +791,10 @@ export class BrowserAssistService {
       {
         detached: true,
         stdio: 'ignore',
+        env: {
+          ...process.env,
+          CAMOU_CONFIG_1: JSON.stringify({ allowAddonNewtab: true }),
+        },
       }
     );
     child.unref();
@@ -2144,6 +2234,18 @@ export class BrowserAssistService {
           });
         } catch {
           // non-fatal fallback
+        }
+      }
+      // Jika API key OMOcaptcha sudah disimpan di DB namun belum tertanam di Master Camoufox, suntik otomatis headless
+      const savedOmoKey = this.getSavedCamoufoxOmoKeyRaw();
+      if (savedOmoKey && !hasOmoApiKeyInCamoufoxProfile(camMasterDir)) {
+        try {
+          await CamoufoxService.injectOmoCaptchaApiKeyHeadless({
+            profileDir: camMasterDir,
+            apiKey: savedOmoKey,
+          });
+        } catch {
+          // non-fatal
         }
       }
     }
