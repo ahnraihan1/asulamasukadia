@@ -132,9 +132,11 @@ export function openFirefoxNormally(params: {
   const winProcName: 'firefox.exe' | 'camoufox.exe' = isCamoufox ? 'camoufox.exe' : 'firefox.exe';
 
   if (isolated) {
-    const jitteredRect = applyWindowRectAccountJitter(params.tileRect ?? null);
-    if (!params.headless) {
-      patchFirefoxXulstoreRect(params.profileDir, jitteredRect);
+    const targetTileRect = isCamoufox
+      ? (params.tileRect ?? null)
+      : applyWindowRectAccountJitter(params.tileRect ?? null);
+    if (!params.headless && targetTileRect) {
+      patchFirefoxXulstoreRect(params.profileDir, targetTileRect);
     }
     const cliArgs = [
       '-no-remote',
@@ -150,12 +152,12 @@ export function openFirefoxNormally(params: {
       ...(spawnEnv ? { env: spawnEnv } : {}),
     });
     child.unref();
-    if (params.tileRect && !params.headless) {
+    if (targetTileRect && !params.headless) {
       void applyWin32WindowRect({
         processName: winProcName,
         matchToken: isWorkerCopy ? path.basename(params.profileDir) : undefined,
         spawnedPid: child.pid ?? null,
-        rect: jitteredRect,
+        rect: targetTileRect,
       });
     }
     return {

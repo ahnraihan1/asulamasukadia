@@ -16,6 +16,7 @@ import {
 import { buildManualUserscriptSource } from './robloxFormFiller.js';
 import type { MasterCamoufoxProfileStatus } from './firefoxManualCapture.js';
 import { isFirefoxProfileLocked } from './firefoxMarionetteDriver.js';
+import type { WindowRect } from './windowTiling.js';
 
 export interface CamoufoxStatus {
   installed: boolean;
@@ -677,6 +678,7 @@ export class CamoufoxService {
     useGeoIp?: boolean;
     headless?: boolean;
     workerId?: number;
+    tileRect?: WindowRect | null;
   }): Promise<CamoufoxManualLaunchBundle> {
     const det = this.detectExecutable(params.executablePath);
     if (!det.executablePath) {
@@ -694,6 +696,11 @@ export class CamoufoxService {
     const headless = Boolean(params.headless);
     const geoipRequested = Boolean(params.useGeoIp && params.proxyServer);
     const proxyArg = params.proxyServer ? { server: params.proxyServer } : undefined;
+    const effectiveTile = !headless && params.tileRect ? params.tileRect : null;
+    const tileW = effectiveTile ? Math.max(320, Math.round(effectiveTile.width)) : null;
+    const tileH = effectiveTile ? Math.max(240, Math.round(effectiveTile.height)) : null;
+    const tileX = effectiveTile ? Math.max(0, Math.round(effectiveTile.x)) : null;
+    const tileY = effectiveTile ? Math.max(0, Math.round(effectiveTile.y)) : null;
 
     const autofillAddonDir = ensureCamoufoxRageAutofillAddon(
       'http://127.0.0.1:4000',
@@ -702,9 +709,11 @@ export class CamoufoxService {
 
     const invokeLaunchOptions = async (
       geoipValue: boolean | string,
-      constrainSmallScreen = false
+      constrainSmallScreen = false,
+      applyTileWindow = true
     ): Promise<Record<string, any>> => {
       const useGeo = Boolean(geoipValue);
+      const useTile = Boolean(applyTileWindow && tileW && tileH);
       const opts: Record<string, any> = {
         os: targetOs,
         executable_path: det.executablePath!,
@@ -715,11 +724,28 @@ export class CamoufoxService {
         block_webrtc: true,
         enable_cache: true,
         i_know_what_im_doing: true,
+        // Kunci ukuran & posisi C++ Camoufox agar selaras dengan koordinat Auto-Grid multi-worker
+        ...(useTile
+          ? {
+              window: [tileW!, tileH!],
+              config: {
+                'window.screenX': tileX ?? 0,
+                'window.screenY': tileY ?? 0,
+              },
+            }
+          : {}),
         // Tetap kirim proxy agar launchOptions tidak menjalankan probe IPv6 host (!proxy),
         // sementara geoip diisi string IP segar (bukan true) agar tidak pernah menyentuh publicIPCache.
         ...(proxyArg ? { proxy: proxyArg } : {}),
         ...(useGeo ? { geoip: geoipValue } : { geoip: false }),
-        ...(constrainSmallScreen ? { screen: { maxWidth: 1280, maxHeight: 720 } } : {}),
+        ...(constrainSmallScreen
+          ? {
+              screen: {
+                maxWidth: Math.max(1280, tileW ?? 1280),
+                maxHeight: Math.max(720, tileH ?? 720),
+              },
+            }
+          : {}),
       };
       return withTimeout(
         launchOptions(opts),
@@ -736,11 +762,15 @@ export class CamoufoxService {
       geoipValue: boolean | string
     ): Promise<Record<string, any>> => {
       try {
-        return await invokeLaunchOptions(geoipValue, false);
+        return await invokeLaunchOptions(geoipValue, false, true);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (!headless && /monitor has|needs .* pixels/i.test(msg)) {
-          return invokeLaunchOptions(geoipValue, true);
+        if (!headless && /monitor has|needs .* pixels|window/i.test(msg)) {
+          try {
+            return await invokeLaunchOptions(geoipValue, true, true);
+          } catch {
+            return invokeLaunchOptions(geoipValue, true, false);
+          }
         }
         throw err;
       }

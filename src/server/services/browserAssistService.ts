@@ -3276,6 +3276,7 @@ export class BrowserAssistService {
           useGeoIp: camoufoxUseGeoIp,
           headless: camoufoxHeadless,
           workerId,
+          tileRect: camoufoxHeadless ? null : (params.tileRect ?? null),
         });
       } catch (err) {
         return this.updateStatus(candidate.id, {
@@ -3357,7 +3358,7 @@ export class BrowserAssistService {
       params.onDeadline?.(timeoutSec > 0 ? deadline : null);
 
       this.updateStatus(candidate.id, {
-        message: `Worker #${workerId}: Firefox terbuka (${candidate.candidate_username}). Batas waktu ${
+        message: `Worker #${workerId}: ${isCamoufox ? 'Camoufox' : 'Firefox'} terbuka (${candidate.candidate_username}). Batas waktu ${
           timeoutSec > 0 ? `${timeoutSec} detik` : 'tanpa batas'
         } — otomatis tutup saat masuk roblox.com/home...`,
       });
