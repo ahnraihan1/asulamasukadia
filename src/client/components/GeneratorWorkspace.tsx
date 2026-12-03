@@ -90,6 +90,10 @@ interface GeneratorWorkspaceProps {
   setCamoufoxUseGeoIp: (v: boolean) => void;
   camoufoxHeadless: boolean;
   setCamoufoxHeadless: (v: boolean) => void;
+  chromeFingerprintUseGeoIp: boolean;
+  setChromeFingerprintUseGeoIp: (v: boolean) => void;
+  chromeFingerprintHeadless: boolean;
+  setChromeFingerprintHeadless: (v: boolean) => void;
   installingCamoufox: boolean;
   onInstallCamoufox: (replace?: boolean) => void;
   openingCamoufoxSetup: boolean;
@@ -200,6 +204,10 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setCamoufoxUseGeoIp,
     camoufoxHeadless,
     setCamoufoxHeadless,
+    chromeFingerprintUseGeoIp,
+    setChromeFingerprintUseGeoIp,
+    chromeFingerprintHeadless,
+    setChromeFingerprintHeadless,
     installingCamoufox,
     onInstallCamoufox,
     openingCamoufoxSetup,
@@ -601,9 +609,12 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   <div className="truncate font-mono text-[11px] text-zinc-400">
                     {browserVariant === 'CAMOUFOX_MANUAL'
                       ? `CAMOUFOX (${camoufoxHeadless ? 'Headless' : 'Headed'} • GeoIP ${camoufoxUseGeoIp ? 'ON' : 'OFF'})`
-                      : browserVariant}{' '}
+                      : browserVariant === 'CHROME_FINGERPRINT'
+                        ? `CHROME FP (${chromeFingerprintHeadless ? 'Headless' : 'Headed'} • GeoIP ${chromeFingerprintUseGeoIp ? 'ON' : 'OFF'})`
+                        : browserVariant}{' '}
                     &bull;{' '}
-                    {browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless
+                    {(browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless) ||
+                    (browserVariant === 'CHROME_FINGERPRINT' && chromeFingerprintHeadless)
                       ? 'Background'
                       : autoSplitWindow
                         ? describeWindowSplitPreview(workerCount, windowSplitMode)
@@ -646,6 +657,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     <option value="CAMOUFOX_MANUAL">
                       Camoufox — Anti-Detect C++ + GeoIP (Fitur sama Firefox Utama, Headed/Headless)
                     </option>
+                    <option value="CHROME_FINGERPRINT">
+                      Chrome Fingerprint — 1 Akun 1 Fingerprint + GeoIP (Headed/Headless)
+                    </option>
                     <option value="FIREFOX_MAIN">
                       Mozilla Firefox — Browser &amp; Profil Utama Saya (Tanpa Reset)
                     </option>
@@ -686,7 +700,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     </label>
                   </div>
 
-                  {autoSplitWindow && !(browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless) && (
+                  {autoSplitWindow &&
+                    !(browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless) &&
+                    !(browserVariant === 'CHROME_FINGERPRINT' && chromeFingerprintHeadless) && (
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-zinc-800/60">
                       <select
                         value={windowSplitMode}
@@ -702,7 +718,8 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       </span>
                     </div>
                   )}
-                  {browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless && (
+                  {((browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless) ||
+                    (browserVariant === 'CHROME_FINGERPRINT' && chromeFingerprintHeadless)) && (
                     <div className="pt-1 border-t border-zinc-800/60 font-mono text-[10px] text-amber-300/90">
                       Mode Headless aktif: Auto-Split Layar dilewati karena browser berjalan tanpa jendela (background).
                     </div>
@@ -747,8 +764,107 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   </button>
                 </div>
 
-                {/* Chrome Extension Auto-Sync Panel */}
+                {/* Chrome Fingerprint Engine, GeoIP & Headed/Headless Panel */}
+                {browserVariant === 'CHROME_FINGERPRINT' && (
+                  <div className="rounded-xl border border-cyan-500/35 bg-cyan-950/20 p-3.5 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Chrome className="h-4 w-4 text-cyan-300 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-cyan-200">
+                            Chrome Fingerprint Engine (1 Akun = 1 Fingerprint Konsisten)
+                          </div>
+                          <div className="font-mono text-[10px] text-zinc-400 truncate">
+                            {chromeExtInfo?.runtime?.chromeInstalled
+                              ? `Google Chrome ${chromeExtInfo.runtime.chromeVersion || 'siap'} • ${chromeExtInfo.runtime.chromeExecutablePath}`
+                              : chromeExtInfo?.runtime?.edgeInstalled
+                                ? 'Microsoft Edge terdeteksi (siap dipakai sebagai fallback Chromium)'
+                                : chromeExtInfo?.runtime?.playwrightChromiumInstalled
+                                  ? 'Chromium Playwright terpasang & siap'
+                                  : 'Pastikan Google Chrome / Edge / Playwright Chromium terpasang di mesin ini.'}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
+                          chromeExtInfo?.runtime?.ready !== false
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                        }`}
+                      >
+                        {chromeExtInfo?.runtime?.ready !== false ? 'SIAP' : 'CEK CHROME'}
+                      </span>
+                    </div>
+
+                    {/* Mode Tampilan: Headed vs Headless */}
+                    <div className="space-y-1.5 border-t border-cyan-500/20 pt-2.5">
+                      <div className="font-mono text-[11px] text-zinc-300">
+                        Mode Tampilan Chrome Fingerprint
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setChromeFingerprintHeadless(false)}
+                          className={`rounded-lg border px-2.5 py-2 text-left font-mono text-[11px] transition cursor-pointer ${
+                            !chromeFingerprintHeadless
+                              ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200 font-semibold'
+                              : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
+                          }`}
+                        >
+                          <div>Headed (Tampil di Layar)</div>
+                          <div className="text-[10px] font-normal text-zinc-400 mt-0.5">
+                            Auto-split layar + bisa klik CAPTCHA manual
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setChromeFingerprintHeadless(true)}
+                          className={`rounded-lg border px-2.5 py-2 text-left font-mono text-[11px] transition cursor-pointer ${
+                            chromeFingerprintHeadless
+                              ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-100 font-semibold'
+                              : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
+                          }`}
+                        >
+                          <div>Headless (Background)</div>
+                          <div className="text-[10px] font-normal text-zinc-400 mt-0.5">
+                            Tanpa jendela • hemat RAM/CPU VPS
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* GeoIP Toggle */}
+                    <div className="border-t border-cyan-500/20 pt-2.5 space-y-1">
+                      <label className="flex items-start gap-2 font-mono text-[11px] text-cyan-100 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={chromeFingerprintUseGeoIp}
+                          onChange={(e) => setChromeFingerprintUseGeoIp(e.target.checked)}
+                          className="mt-0.5 accent-cyan-400"
+                        />
+                        <span>
+                          <strong>Aktifkan GeoIP Otomatis</strong> (Timezone, Locale &amp;
+                          Accept-Language otomatis selaras IP Proxy)
+                        </span>
+                      </label>
+                      {chromeFingerprintUseGeoIp && !useProxy && (
+                        <div className="pl-5 font-mono text-[10px] text-amber-300">
+                          Tips: Aktifkan Proxy di kartu #3 agar GeoIP mengikuti IP negara proxy tiap
+                          worker.
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-lg border border-cyan-500/20 bg-zinc-950/55 px-2.5 py-2 font-mono text-[10px] text-zinc-300 leading-relaxed">
+                      • <strong>1 Akun = 1 Fingerprint Unik</strong>: UA + Client Hints (<code>sec-ch-ua</code>), WebGL GPU per-OS, Canvas &amp; AudioContext noise deterministik, CPU/RAM, layar, &amp; <code>navigator.webdriver</code> bersih.
+                      <br />• <strong>Autofill + Cookie Capture Otomatis</strong>: Form diisi otomatis (multi-bahasa) &amp; <code>.ROBLOSECURITY</code> langsung diambil begitu selesai daftar.
+                    </div>
+                  </div>
+                )}
+
+                {/* Chrome Extension Auto-Sync & Drop-in Custom Folder Panel */}
                 {(browserVariant === 'CHROME' ||
+                  browserVariant === 'CHROME_FINGERPRINT' ||
                   browserVariant === 'EDGE' ||
                   browserVariant === 'CHROMIUM' ||
                   browserVariant === 'ROTATE') && (
@@ -756,7 +872,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-emerald-300 flex items-center gap-1.5">
                         <Zap className="h-3.5 w-3.5" />
-                        Ekstensi Chrome Worker Otomatis
+                        Ekstensi Chrome Worker &amp; Folder Drop-in Custom
                       </span>
                       <button
                         type="button"
@@ -767,18 +883,25 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                         {syncingChromeExt ? 'MENYINKRONKAN...' : 'SYNC EKSTENSI'}
                       </button>
                     </div>
-                    <div className="text-[11px] text-zinc-300 font-mono">
+                    <div className="text-[11px] text-zinc-300 font-mono space-y-1">
                       {chromeExtInfo && chromeExtInfo.extensions.length > 0 ? (
-                        <span>
+                        <div>
                           Terdeteksi <strong>{chromeExtInfo.extensions.length} ekstensi</strong>:{' '}
-                          {chromeExtInfo.extensions.map((e) => `${e.name} (${e.version})`).join(', ')}
-                        </span>
+                          {chromeExtInfo.extensions
+                            .map((e) => `${e.name} (${e.version}${e.source === 'CUSTOM_DIR' ? ' • Drop-in' : ''})`)
+                            .join(', ')}
+                        </div>
                       ) : (
-                        <span className="text-amber-300">
-                          Belum ada ekstensi di Chrome utama atau{' '}
-                          <code>{chromeExtInfo?.customExtensionsDir || 'data/chrome_extensions'}</code>.
-                        </span>
+                        <div className="text-amber-300">
+                          Belum ada ekstensi di Chrome utama atau folder drop-in custom.
+                        </div>
                       )}
+                      <div className="text-[10px] text-zinc-400">
+                        Folder Drop-in Chrome (taruh folder ekstensi berisi <code>manifest.json</code>):{' '}
+                        <code className="text-emerald-300">
+                          {chromeExtInfo?.customExtensionsDir || 'data/chrome_extensions'}
+                        </code>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1088,6 +1211,34 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                           </span>
                         )}
                       </div>
+                    </div>
+
+                    {/* Drop-in Custom Firefox/Camoufox Extensions (.xpi) */}
+                    <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                        <span className="font-semibold text-zinc-200">
+                          Folder Drop-in Ekstensi Custom (<code>.xpi</code>)
+                        </span>
+                        <span className="text-emerald-300 text-[10px]">
+                          {firefoxProfileInfo?.customExtensions?.extensions.length ?? 0} file .xpi aktif
+                        </span>
+                      </div>
+                      <div className="font-mono text-[10px] text-zinc-400">
+                        Taruh file <code>.xpi</code> tambahan di{' '}
+                        <code className="text-cyan-300">
+                          {firefoxProfileInfo?.customExtensions?.dir || 'data/firefox_extensions'}
+                        </code>{' '}
+                        — otomatis dipasang ke semua worker Firefox &amp; Camoufox.
+                      </div>
+                      {firefoxProfileInfo?.customExtensions &&
+                        firefoxProfileInfo.customExtensions.extensions.length > 0 && (
+                          <div className="font-mono text-[10px] text-emerald-300">
+                            Terdeteksi:{' '}
+                            {firefoxProfileInfo.customExtensions.extensions
+                              .map((e) => `${e.name} (${e.version})`)
+                              .join(', ')}
+                          </div>
+                        )}
                     </div>
 
                     {/* Firefox Manual / Camoufox Autofill Tools (Userscript + Draggable Bookmarklet) */}
@@ -1471,7 +1622,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     ? `MULAI FIREFOX UTAMA & AUTOFILL (${workerCount} WORKER)`
                     : browserVariant === 'CAMOUFOX_MANUAL'
                       ? `MULAI CAMOUFOX ${camoufoxHeadless ? 'HEADLESS' : 'MANUAL'} (${workerCount} WORKER)`
-                      : `MULAI ${browserVariant} & AUTOFILL (${workerCount} WORKER)`}
+                      : browserVariant === 'CHROME_FINGERPRINT'
+                        ? `MULAI CHROME FINGERPRINT ${chromeFingerprintHeadless ? 'HEADLESS' : 'HEADED'} (${workerCount} WORKER)`
+                        : `MULAI ${browserVariant} & AUTOFILL (${workerCount} WORKER)`}
               </span>
             </button>
 

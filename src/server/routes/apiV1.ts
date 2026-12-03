@@ -614,6 +614,7 @@ const batchStartSchema = z.object({
   browserVariant: z
     .enum([
       'CHROME',
+      'CHROME_FINGERPRINT',
       'EDGE',
       'FIREFOX',
       'FIREFOX_MAIN',
@@ -629,6 +630,8 @@ const batchStartSchema = z.object({
   useMasterWarmProfile: z.boolean().optional().default(true),
   camoufoxUseGeoIp: z.boolean().optional().default(true),
   camoufoxHeadless: z.boolean().optional().default(false),
+  chromeFingerprintUseGeoIp: z.boolean().optional().default(true),
+  chromeFingerprintHeadless: z.boolean().optional().default(false),
   useProxy: z.boolean().optional().default(false),
   proxyList: z.array(z.string()).optional().default([]),
   proxyDataSaver: z.boolean().optional().default(true),

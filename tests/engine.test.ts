@@ -25,6 +25,14 @@ import {
   serializeFirefoxPrefLine,
 } from '../src/server/services/camoufoxService.js';
 import {
+  buildChromeClientHintsHeaders,
+  buildChromeFingerprintInitScript,
+  detectChromeRuntimeStatus,
+  generateChromeFingerprintProfile,
+  lookupGeoIpInLocalMmdb,
+  mapCountryToLocaleInfo,
+} from '../src/server/services/chromeFingerprintService.js';
+import {
   applyWindowRectAccountJitter,
   buildFirefoxDataSaverPrefs,
   buildFirefoxDisableWebAuthnPrefs,
@@ -47,8 +55,11 @@ import {
   hasRecentRobloxHomeVisit,
   hasRecentRobloxHomeVisitAsync,
   injectBundledCamoufoxExtensionsIntoProfile,
+  injectCustomFirefoxExtensionsIntoProfile,
+  listCustomFirefoxExtensions,
   purgePoisonedRoblox301Cache,
   readRoblosecurityIfChangedAsync,
+  readXpiManifestMetadata,
   setWorkerLoopbackCookieInSqlite,
 } from '../src/server/services/firefoxManualCapture.js';
 import {
@@ -4908,6 +4919,247 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(await hasRecentRobloxHomeVisitAsync(tmpProf, nowMs - 1000)).toBe(true);
       } finally {
         fs.rmSync(tmpProf, { recursive: true, force: true });
+      }
+    });
+
+    it('supports CHROME_FINGERPRINT (1-account-1-fingerprint + GeoIP + JS spoof) and drop-in custom extensions for Chrome & Firefox/Camoufox', async () => {
+      // 1) 1 akun = 1 fingerprint konsisten + GeoIP mapping
+      const thGeo = mapCountryToLocaleInfo('TH', 'Asia/Bangkok', 'MMDB', '1.2.3.4');
+      expect(thGeo.locale).toBe('th-TH');
+      expect(thGeo.timezone).toBe('Asia/Bangkok');
+      expect(thGeo.acceptLanguage).toContain('th-TH');
+
+      const fp1 = generateChromeFingerprintProfile({
+        geo: thGeo,
+        osKey: 'Windows',
+        chromeVersion: '136.0.7103.93',
+        tileRect: { x: 0, y: 0, width: 960, height: 1000 },
+        headless: false,
+      });
+      const fp2 = generateChromeFingerprintProfile({
+        geo: mapCountryToLocaleInfo('BR', 'America/Sao_Paulo', 'HTTP_PROXY', '5.6.7.8'),
+        osKey: 'Windows',
+        chromeVersion: '136.0.7103.93',
+        headless: true,
+      });
+
+      expect(fp1.id).not.toBe(fp2.id);
+      expect(fp1.noiseSeed).not.toBe(fp2.noiseSeed);
+      expect(fp1.userAgent).toContain('Chrome/136.0.0.0');
+      expect(fp1.userAgent).not.toContain('HeadlessChrome');
+      expect(fp1.navPlatform).toBe('Win32');
+      expect(fp1.chPlatform).toBe('Windows');
+      expect(fp1.webglRenderer).toContain('Direct3D11');
+      expect(fp1.screen.width).toBeGreaterThanOrEqual(960);
+      expect(fp1.screen.height).toBeGreaterThanOrEqual(1000);
+      expect(fp1.locale).toBe('th-TH');
+      expect(fp1.timezone).toBe('Asia/Bangkok');
+      expect(fp2.locale).toBe('pt-BR');
+      expect(fp2.timezone).toBe('America/Sao_Paulo');
+
+      const chHeaders = buildChromeClientHintsHeaders(fp1);
+      expect(chHeaders['sec-ch-ua']).toContain('"Google Chrome";v="136"');
+      expect(chHeaders['sec-ch-ua-platform']).toBe('"Windows"');
+      expect(chHeaders['Accept-Language']).toBe(fp1.acceptLanguage);
+
+      // Verifikasi offline MMDB lookup bila database GeoIP AIO sudah tersedia di mesin lokal
+      const mmdbRes = await lookupGeoIpInLocalMmdb('8.8.8.8');
+      if (mmdbRes) {
+        expect(mmdbRes.countryCode).toBe('US');
+        expect(mmdbRes.timezone.length).toBeGreaterThan(3);
+      }
+
+      // 2) Verifikasi eksekusi buildChromeFingerprintInitScript di mock environment browser
+      const initScript = buildChromeFingerprintInitScript(fp1);
+      expect(() => new Function(initScript)).not.toThrow();
+
+      const mockNavProto: Record<string, any> = { webdriver: true };
+      const mockNav: Record<string, any> = Object.create(mockNavProto);
+      const mockScrProto: Record<string, any> = {};
+      const mockScr: Record<string, any> = Object.create(mockScrProto);
+      const mockWin: Record<string, any> = {};
+      class MockWebGL {
+        getParameter(p: number) {
+          return p;
+        }
+      }
+      class MockCanvas2D {
+        getImageData() {
+          return { data: new Uint8ClampedArray([100, 100, 100, 255, 120, 120, 120, 255]) };
+        }
+      }
+      class MockAnalyser {
+        getFloatFrequencyData(arr: Float32Array) {
+          arr.fill(-50);
+        }
+      }
+      const runInit = new Function(
+        'navigator',
+        'screen',
+        'window',
+        'WebGLRenderingContext',
+        'WebGL2RenderingContext',
+        'CanvasRenderingContext2D',
+        'AnalyserNode',
+        'AudioBuffer',
+        initScript
+      );
+      runInit(mockNav, mockScr, mockWin, MockWebGL, undefined, MockCanvas2D, MockAnalyser, undefined);
+
+      expect(mockNav.webdriver).toBe(false);
+      expect(mockNav.platform).toBe('Win32');
+      expect(mockNav.hardwareConcurrency).toBe(fp1.hardwareConcurrency);
+      expect(mockNav.deviceMemory).toBe(fp1.deviceMemory);
+      expect(mockNav.languages).toEqual(fp1.languages);
+      expect(mockNav.userAgentData.platform).toBe('Windows');
+      const hiEntropy = await mockNav.userAgentData.getHighEntropyValues(['uaFullVersion', 'bitness']);
+      expect(hiEntropy.uaFullVersion).toBe('136.0.0.0');
+      expect(hiEntropy.bitness).toBe('64');
+      expect(mockScr.width).toBe(fp1.screen.width);
+      expect(mockScr.height).toBe(fp1.screen.height);
+      expect(mockWin.chrome).toBeDefined();
+
+      const gl = new MockWebGL();
+      expect(gl.getParameter(37445)).toBe(fp1.webglVendor);
+      expect(gl.getParameter(37446)).toBe(fp1.webglRenderer);
+      const c2d = new MockCanvas2D();
+      const imgData = c2d.getImageData();
+      expect(Math.abs(imgData.data[0] - 100)).toBe(1);
+
+      // 3) Drop-in custom .xpi Firefox/Camoufox: pembacaan ZIP manifest.json + injeksi ke profil
+      const buildMinimalStoredZip = (fileName: string, contentStr: string): Buffer => {
+        const nameBuf = Buffer.from(fileName, 'utf8');
+        const dataBuf = Buffer.from(contentStr, 'utf8');
+        const lh = Buffer.alloc(30 + nameBuf.length);
+        lh.writeUInt32LE(0x04034b50, 0);
+        lh.writeUInt16LE(20, 4);
+        lh.writeUInt16LE(0, 8); // STORE
+        lh.writeUInt32LE(dataBuf.length, 18);
+        lh.writeUInt32LE(dataBuf.length, 22);
+        lh.writeUInt16LE(nameBuf.length, 26);
+        nameBuf.copy(lh, 30);
+
+        const cdOff = lh.length + dataBuf.length;
+        const cd = Buffer.alloc(46 + nameBuf.length);
+        cd.writeUInt32LE(0x02014b50, 0);
+        cd.writeUInt16LE(20, 4);
+        cd.writeUInt16LE(20, 6);
+        cd.writeUInt16LE(0, 10); // STORE
+        cd.writeUInt32LE(dataBuf.length, 20);
+        cd.writeUInt32LE(dataBuf.length, 24);
+        cd.writeUInt16LE(nameBuf.length, 28);
+        cd.writeUInt32LE(0, 42); // local header offset
+        nameBuf.copy(cd, 46);
+
+        const eocd = Buffer.alloc(22);
+        eocd.writeUInt32LE(0x06054b50, 0);
+        eocd.writeUInt16LE(1, 8);
+        eocd.writeUInt16LE(1, 10);
+        eocd.writeUInt32LE(cd.length, 12);
+        eocd.writeUInt32LE(cdOff, 16);
+
+        return Buffer.concat([lh, dataBuf, cd, eocd]);
+      };
+
+      const tmpCustomDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-ff-custom-xpi-'));
+      const tmpTargetProf = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-ff-target-prof-'));
+      const customChromeExtName = `_test_nested_ext_${Date.now()}`;
+      const customChromeExtRoot = path.join(
+        BrowserAssistService.getChromeExtensionsCustomDir(),
+        customChromeExtName
+      );
+      const fpProfileDir = BrowserAssistService.prepareWorkerProfileDir(
+        'CHROME_FINGERPRINT',
+        98,
+        true,
+        true
+      );
+      try {
+        const fakeXpiPath = path.join(tmpCustomDir, 'bebas_nama_file.xpi');
+        fs.writeFileSync(
+          fakeXpiPath,
+          buildMinimalStoredZip(
+            'manifest.json',
+            JSON.stringify({
+              manifest_version: 3,
+              name: 'Custom Drop-In Helper',
+              version: '2.1.0',
+              host_permissions: ['<all_urls>'],
+              browser_specific_settings: {
+                gecko: { id: 'custom-dropin@test.local' },
+              },
+            })
+          )
+        );
+
+        const meta = readXpiManifestMetadata(fakeXpiPath);
+        expect(meta.id).toBe('custom-dropin@test.local');
+        expect(meta.name).toBe('Custom Drop-In Helper');
+        expect(meta.version).toBe('2.1.0');
+        expect(meta.hostPermissions).toContain('<all_urls>');
+
+        const listed = listCustomFirefoxExtensions(tmpCustomDir);
+        expect(listed.extensions).toHaveLength(1);
+        expect(listed.extensions[0].id).toBe('custom-dropin@test.local');
+
+        const injectedCount = injectCustomFirefoxExtensionsIntoProfile(tmpTargetProf, tmpCustomDir);
+        expect(injectedCount).toBe(1);
+        expect(
+          fs.existsSync(path.join(tmpTargetProf, 'extensions', 'custom-dropin@test.local.xpi'))
+        ).toBe(true);
+        const extPrefs = JSON.parse(
+          fs.readFileSync(path.join(tmpTargetProf, 'extension-preferences.json'), 'utf8')
+        ) as Record<string, { permissions?: string[]; origins?: string[] }>;
+        expect(extPrefs['custom-dropin@test.local']?.permissions).toContain(
+          'internal:privateBrowsingAllowed'
+        );
+        expect(extPrefs['custom-dropin@test.local']?.origins).toContain('<all_urls>');
+
+        // 4) Drop-in custom Chrome extension (termasuk 1-level nested folder hasil ekstrak zip)
+        const nestedDir = path.join(customChromeExtRoot, 'unpacked');
+        fs.mkdirSync(nestedDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(nestedDir, 'manifest.json'),
+          JSON.stringify({ manifest_version: 3, name: 'Test Nested Chrome Ext', version: '1.2.3' }),
+          'utf8'
+        );
+        const chrExtInfo = BrowserAssistService.detectChromeExtensions();
+        expect(
+          chrExtInfo.extensions.some(
+            (e) => e.source === 'CUSTOM_DIR' && e.name === 'Test Nested Chrome Ext' && e.version === '1.2.3'
+          )
+        ).toBe(true);
+        expect(chrExtInfo.runtime).toBeDefined();
+        expect(typeof detectChromeRuntimeStatus().ready).toBe('boolean');
+
+        // 5) CHROME_FINGERPRINT variant resolution & profile directory isolation
+        expect(BrowserAssistService.resolveWorkerBrowserVariant('CHROME_FINGERPRINT', 1)).toBe(
+          'CHROME_FINGERPRINT'
+        );
+        expect(path.basename(fpProfileDir)).toBe('chrome_fingerprint_worker_profile_98');
+
+        // 6) REST API exposes custom extension folders & runtime cleanly
+        const app = createApp();
+        const agent = request.agent(app);
+        const loginRes = await agent
+          .post('/api/v1/auth/login')
+          .send({ username: 'admin', password: 'Admin@RobloxEngine2026!' });
+        expect(loginRes.status).toBe(200);
+
+        const ffInfoRes = await agent.get('/api/v1/registration/firefox-profile-info');
+        expect(ffInfoRes.status).toBe(200);
+        expect(ffInfoRes.body.data.customExtensions).toBeDefined();
+        expect(ffInfoRes.body.data.customExtensions.dir).toContain('firefox_extensions');
+
+        const chrInfoRes = await agent.get('/api/v1/registration/chrome-extension-info');
+        expect(chrInfoRes.status).toBe(200);
+        expect(chrInfoRes.body.data.customExtensionsDir).toContain('chrome_extensions');
+        expect(chrInfoRes.body.data.runtime).toBeDefined();
+      } finally {
+        fs.rmSync(tmpCustomDir, { recursive: true, force: true });
+        fs.rmSync(tmpTargetProf, { recursive: true, force: true });
+        fs.rmSync(customChromeExtRoot, { recursive: true, force: true });
+        fs.rmSync(fpProfileDir, { recursive: true, force: true });
       }
     });
   });

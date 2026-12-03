@@ -110,6 +110,12 @@ export function App() {
   const [camoufoxHeadless, setCamoufoxHeadless] = useState<boolean>(
     () => Boolean(savedCfg.camoufoxHeadless)
   );
+  const [chromeFingerprintUseGeoIp, setChromeFingerprintUseGeoIp] = useState<boolean>(
+    () => savedCfg.chromeFingerprintUseGeoIp ?? true
+  );
+  const [chromeFingerprintHeadless, setChromeFingerprintHeadless] = useState<boolean>(
+    () => Boolean(savedCfg.chromeFingerprintHeadless)
+  );
   const [installingCamoufox, setInstallingCamoufox] = useState(false);
   const [openingCamoufoxSetup, setOpeningCamoufoxSetup] = useState(false);
   const [camoufoxOmoApiKey, setCamoufoxOmoApiKey] = useState('');
@@ -1316,6 +1322,8 @@ export function App() {
           useMasterWarmProfile,
           camoufoxUseGeoIp,
           camoufoxHeadless,
+          chromeFingerprintUseGeoIp,
+          chromeFingerprintHeadless,
           useProxy,
           proxyText,
           proxyDataSaver,
@@ -1347,6 +1355,8 @@ export function App() {
     useMasterWarmProfile,
     camoufoxUseGeoIp,
     camoufoxHeadless,
+    chromeFingerprintUseGeoIp,
+    chromeFingerprintHeadless,
     useProxy,
     proxyText,
     proxyDataSaver,
@@ -2184,6 +2194,8 @@ export function App() {
             useMasterWarmProfile,
             camoufoxUseGeoIp,
             camoufoxHeadless,
+            chromeFingerprintUseGeoIp,
+            chromeFingerprintHeadless,
             useProxy: effectiveUseProxy,
             proxyList,
             proxyDataSaver,
@@ -2237,6 +2249,8 @@ export function App() {
           useMasterWarmProfile,
           camoufoxUseGeoIp,
           camoufoxHeadless,
+          chromeFingerprintUseGeoIp,
+          chromeFingerprintHeadless,
           useProxy,
           proxyList,
           proxyDataSaver,
@@ -2961,6 +2975,10 @@ export function App() {
           setCamoufoxUseGeoIp={setCamoufoxUseGeoIp}
           camoufoxHeadless={camoufoxHeadless}
           setCamoufoxHeadless={setCamoufoxHeadless}
+          chromeFingerprintUseGeoIp={chromeFingerprintUseGeoIp}
+          setChromeFingerprintUseGeoIp={setChromeFingerprintUseGeoIp}
+          chromeFingerprintHeadless={chromeFingerprintHeadless}
+          setChromeFingerprintHeadless={setChromeFingerprintHeadless}
           installingCamoufox={
             installingCamoufox || Boolean(effectiveFirefoxProfileInfo?.camoufox?.installing)
           }

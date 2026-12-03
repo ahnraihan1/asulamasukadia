@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import {
   applyWindowRectAccountJitter,
   buildFirefoxDataSaverPrefs,
@@ -1490,6 +1491,7 @@ export function createOrSyncMasterFirefoxProfile(params: {
   });
 
   const removed = sanitizeFirefoxProfileForMaster(masterProfileDir);
+  injectCustomFirefoxExtensionsIntoProfile(masterProfileDir);
   purgePoisonedRoblox301Cache(masterProfileDir);
   const stats = inspectFirefoxProfileStats(masterProfileDir);
   const nowIso = new Date().toISOString();
@@ -1641,6 +1643,260 @@ function ensureMinimalCookiesSqliteExists(profileDir: string): void {
  * ke `<profileDir>/extensions/`, sekaligus memberikan izin host `<all_urls>` Manifest V3
  * untuk OMOcaptcha pada `extension-preferences.json` agar langsung aktif 0-klik.
  */
+export interface CustomFirefoxExtensionEntry {
+  fileName: string;
+  id: string;
+  name: string;
+  version: string;
+  path: string;
+  hostPermissions: string[];
+}
+
+export interface CustomFirefoxExtensionsInfo {
+  dir: string;
+  extensions: CustomFirefoxExtensionEntry[];
+}
+
+const FIREFOX_CUSTOM_EXT_README = `========================================================
+  data/firefox_extensions - Drop-in Ekstensi Firefox/Camoufox
+========================================================
+Taruh file ekstensi .xpi Firefox tambahan di folder ini.
+Setiap kali worker Firefox Utama atau Camoufox dijalankan,
+semua file .xpi di folder ini akan otomatis dipasang ke
+profil worker dengan ID resmi dari manifest.json.
+
+Catatan:
+- Ekstensi resmi bertanda tangan AMO (addons.mozilla.org)
+  otomatis aktif di Mozilla Firefox & Camoufox.
+- Anda bisa menamai file bebas (mis. ublock.xpi); RAGE akan
+  otomatis membaca ID gecko resmi di dalam manifest.json.
+`;
+
+export function getCustomFirefoxExtensionsDir(overrideDir?: string): string {
+  const dir = overrideDir
+    ? path.resolve(overrideDir)
+    : path.resolve(process.cwd(), 'data', 'firefox_extensions');
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  const readmePath = path.join(dir, 'README.txt');
+  if (!fs.existsSync(readmePath)) {
+    try {
+      fs.writeFileSync(readmePath, FIREFOX_CUSTOM_EXT_README, 'utf8');
+    } catch {
+      // ignore non-fatal README write error
+    }
+  }
+  return dir;
+}
+
+/**
+ * Membaca `manifest.json` dari dalam arsip ZIP `.xpi` tanpa dependensi eksternal
+ * untuk mengekstrak ID resmi (`browser_specific_settings.gecko.id` / `applications.gecko.id`),
+ * nama, versi, serta `host_permissions` Manifest V3.
+ */
+export function readXpiManifestMetadata(xpiPath: string): {
+  id: string;
+  name: string;
+  version: string;
+  hostPermissions: string[];
+} {
+  const fallbackId = path.basename(xpiPath, path.extname(xpiPath));
+  const fallback = {
+    id: fallbackId,
+    name: fallbackId,
+    version: 'custom',
+    hostPermissions: [] as string[],
+  };
+  try {
+    const buf = fs.readFileSync(xpiPath);
+    if (buf.length < 22) return fallback;
+
+    // Cari End of Central Directory (PK\x05\x06) dari belakang
+    const minOff = Math.max(0, buf.length - 65557);
+    let eocdOff = -1;
+    for (let i = buf.length - 22; i >= minOff; i--) {
+      if (buf.readUInt32LE(i) === 0x06054b50) {
+        eocdOff = i;
+        break;
+      }
+    }
+    if (eocdOff === -1) return fallback;
+
+    const totalEntries = buf.readUInt16LE(eocdOff + 10);
+    const cdOffset = buf.readUInt32LE(eocdOff + 16);
+    let pos = cdOffset;
+
+    for (let idx = 0; idx < totalEntries && pos + 46 <= buf.length; idx++) {
+      if (buf.readUInt32LE(pos) !== 0x02014b50) break;
+      const method = buf.readUInt16LE(pos + 10);
+      const compSize = buf.readUInt32LE(pos + 20);
+      const nameLen = buf.readUInt16LE(pos + 28);
+      const extraLen = buf.readUInt16LE(pos + 30);
+      const commentLen = buf.readUInt16LE(pos + 32);
+      const localOff = buf.readUInt32LE(pos + 42);
+      const entryName = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+      pos += 46 + nameLen + extraLen + commentLen;
+
+      if (entryName.replace(/^\/+/, '').toLowerCase() !== 'manifest.json') continue;
+      if (localOff + 30 > buf.length || buf.readUInt32LE(localOff) !== 0x04034b50) break;
+
+      const lhNameLen = buf.readUInt16LE(localOff + 26);
+      const lhExtraLen = buf.readUInt16LE(localOff + 28);
+      const dataStart = localOff + 30 + lhNameLen + lhExtraLen;
+      const dataEnd = dataStart + compSize;
+      if (dataEnd > buf.length) break;
+
+      const raw = buf.subarray(dataStart, dataEnd);
+      let jsonStr: string | null = null;
+      if (method === 0) {
+        jsonStr = raw.toString('utf8');
+      } else if (method === 8) {
+        jsonStr = zlib.inflateRawSync(raw).toString('utf8');
+      }
+      if (!jsonStr) break;
+
+      const cleaned = jsonStr.replace(/^\uFEFF/, '');
+      const mf = JSON.parse(cleaned) as {
+        name?: string;
+        version?: string;
+        host_permissions?: unknown;
+        browser_specific_settings?: { gecko?: { id?: string } };
+        applications?: { gecko?: { id?: string } };
+      };
+      const geckoId =
+        mf.browser_specific_settings?.gecko?.id?.trim() ||
+        mf.applications?.gecko?.id?.trim() ||
+        fallbackId;
+      const rawName = typeof mf.name === 'string' && mf.name.trim() && !mf.name.startsWith('__MSG_')
+        ? mf.name.trim()
+        : geckoId;
+      const hostPermissions = Array.isArray(mf.host_permissions)
+        ? mf.host_permissions.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+        : [];
+      return {
+        id: geckoId,
+        name: rawName,
+        version: typeof mf.version === 'string' && mf.version.trim() ? mf.version.trim() : 'custom',
+        hostPermissions,
+      };
+    }
+  } catch {
+    // fallback to basename if archive cannot be parsed
+  }
+  return fallback;
+}
+
+export function listCustomFirefoxExtensions(customDir?: string): CustomFirefoxExtensionsInfo {
+  const dir = getCustomFirefoxExtensionsDir(customDir);
+  const extensions: CustomFirefoxExtensionEntry[] = [];
+  try {
+    for (const fileName of fs.readdirSync(dir).sort()) {
+      if (!fileName.toLowerCase().endsWith('.xpi')) continue;
+      const fullPath = path.join(dir, fileName);
+      try {
+        if (!fs.statSync(fullPath).isFile()) continue;
+      } catch {
+        continue;
+      }
+      const meta = readXpiManifestMetadata(fullPath);
+      extensions.push({
+        fileName,
+        id: meta.id,
+        name: meta.name,
+        version: meta.version,
+        path: fullPath,
+        hostPermissions: meta.hostPermissions,
+      });
+    }
+  } catch {
+    // ignore unreadable directory
+  }
+  return { dir, extensions };
+}
+
+/**
+ * Menyalin seluruh file `.xpi` drop-in dari `data/firefox_extensions/` ke `<profileDir>/extensions/<id>.xpi`
+ * serta memberikan izin private browsing & host_permissions MV3 di `extension-preferences.json`.
+ */
+export function injectCustomFirefoxExtensionsIntoProfile(
+  profileDir: string,
+  customDir?: string
+): number {
+  const info = listCustomFirefoxExtensions(customDir);
+  if (info.extensions.length === 0) return 0;
+
+  const targetExtDir = path.join(profileDir, 'extensions');
+  fs.mkdirSync(targetExtDir, { recursive: true, mode: 0o700 });
+
+  let applied = 0;
+  for (const ext of info.extensions) {
+    const safeId = ext.id.replace(/[<>:"/\\|?*]/g, '_');
+    const dstFile = path.join(targetExtDir, `${safeId}.xpi`);
+    try {
+      let needCopy = true;
+      if (fs.existsSync(dstFile)) {
+        const sSrc = fs.statSync(ext.path);
+        const sDst = fs.statSync(dstFile);
+        if (sSrc.size === sDst.size && Math.abs(sSrc.mtimeMs - sDst.mtimeMs) < 2000) {
+          needCopy = false;
+        }
+      }
+      if (needCopy) {
+        fs.copyFileSync(ext.path, dstFile);
+        const sSrc = fs.statSync(ext.path);
+        fs.utimesSync(dstFile, sSrc.atime, sSrc.mtime);
+      }
+      applied++;
+    } catch {
+      // ignore locked file
+    }
+  }
+
+  const extPrefPath = path.join(profileDir, 'extension-preferences.json');
+  try {
+    let prefsObj: Record<
+      string,
+      { permissions?: string[]; origins?: string[]; data_collection?: string[] }
+    > = {};
+    if (fs.existsSync(extPrefPath)) {
+      try {
+        prefsObj = JSON.parse(fs.readFileSync(extPrefPath, 'utf8'));
+      } catch {
+        prefsObj = {};
+      }
+    }
+    let changed = false;
+    for (const ext of info.extensions) {
+      const existing = prefsObj[ext.id] ?? {};
+      const perms = new Set(existing.permissions ?? []);
+      const origins = new Set(existing.origins ?? []);
+      const prevPermCount = perms.size;
+      const prevOrigCount = origins.size;
+      perms.add('internal:privateBrowsingAllowed');
+      for (const hp of ext.hostPermissions) {
+        origins.add(hp);
+        if (hp === '<all_urls>') perms.add('<all_urls>');
+      }
+      if (perms.size !== prevPermCount || origins.size !== prevOrigCount || !prefsObj[ext.id]) {
+        prefsObj[ext.id] = {
+          permissions: [...perms],
+          origins: [...origins],
+          data_collection: existing.data_collection ?? [],
+        };
+        changed = true;
+      }
+    }
+    if (changed) {
+      fs.writeFileSync(extPrefPath, JSON.stringify(prefsObj), 'utf8');
+    }
+  } catch {
+    // ignore non-fatal pref update
+  }
+
+  return applied;
+}
+
 export function injectBundledCamoufoxExtensionsIntoProfile(profileDir: string): number {
   const bundledDir = getBundledCamoufoxExtensionsDir();
   if (!fs.existsSync(bundledDir)) return 0;
@@ -1707,7 +1963,8 @@ export function injectBundledCamoufoxExtensionsIntoProfile(profileDir: string): 
   }
 
   ensureMinimalCookiesSqliteExists(profileDir);
-  return injectedCount;
+  const customInjected = injectCustomFirefoxExtensionsIntoProfile(profileDir);
+  return injectedCount + customInjected;
 }
 
 function hasBundledXpisReady(profileDir: string): boolean {

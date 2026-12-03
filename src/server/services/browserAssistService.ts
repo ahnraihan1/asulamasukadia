@@ -34,10 +34,13 @@ import {
   closeFirefoxManualInstance,
   createOrSyncMasterCamoufoxProfile,
   createOrSyncMasterFirefoxProfile,
+  CustomFirefoxExtensionsInfo,
   getMasterCamoufoxProfileStatus,
   getMasterFirefoxProfileStatus,
   hasOmoApiKeyInCamoufoxProfile,
   hasRecentRobloxHomeVisitAsync,
+  injectCustomFirefoxExtensionsIntoProfile,
+  listCustomFirefoxExtensions,
   MasterCamoufoxProfileStatus,
   MasterFirefoxProfileStatus,
   openFirefoxNormally,
@@ -73,6 +76,15 @@ import {
   runRobloxAutofillInPlaywright,
 } from './robloxFormFiller.js';
 import { CamoufoxService, CamoufoxStatus } from './camoufoxService.js';
+import {
+  buildChromeClientHintsHeaders,
+  buildChromeFingerprintInitScript,
+  ChromeFingerprintProfile,
+  ChromeRuntimeStatus,
+  detectChromeRuntimeStatus,
+  generateChromeFingerprintProfile,
+  resolveGeoIpProfileForProxy,
+} from './chromeFingerprintService.js';
 
 export interface DetectedChromeExtension {
   id: string;
@@ -87,6 +99,7 @@ export interface ChromeExtensionInfo {
   sourceProfileDir: string | null;
   customExtensionsDir: string;
   extensions: DetectedChromeExtension[];
+  runtime?: ChromeRuntimeStatus;
 }
 
 const CHROME_BUILTIN_EXTENSION_IDS = new Set([
@@ -135,6 +148,7 @@ function resolveChromeExtensionName(
 
 export type BrowserVariant =
   | 'CHROME'
+  | 'CHROME_FINGERPRINT'
   | 'EDGE'
   | 'FIREFOX'
   | 'FIREFOX_MAIN'
@@ -186,6 +200,8 @@ export interface BatchRegistrationConfig {
   useMasterWarmProfile?: boolean;
   camoufoxUseGeoIp?: boolean;
   camoufoxHeadless?: boolean;
+  chromeFingerprintUseGeoIp?: boolean;
+  chromeFingerprintHeadless?: boolean;
   useProxy: boolean;
   proxyList: string[];
   proxyDataSaver?: boolean;
@@ -640,14 +656,20 @@ export class BrowserAssistService {
 
   public static getFirefoxProfileInfo(
     customPath?: string
-  ): FirefoxProfileInfo & { masterProfile: MasterFirefoxProfileStatus; camoufox: CamoufoxStatus } {
+  ): FirefoxProfileInfo & {
+    masterProfile: MasterFirefoxProfileStatus;
+    camoufox: CamoufoxStatus;
+    customExtensions: CustomFirefoxExtensionsInfo;
+  } {
     const base = detectFirefoxProfiles(customPath);
     const masterProfile = getMasterFirefoxProfileStatus(this.getProfilesRootDir());
     const camoufox = this.getCamoufoxStatus();
+    const customExtensions = listCustomFirefoxExtensions();
     return {
       ...base,
       masterProfile,
       camoufox,
+      customExtensions,
     };
   }
 
@@ -1008,7 +1030,15 @@ export class BrowserAssistService {
   public static resolveWorkerBrowserVariant(
     requested: BrowserVariant,
     workerId: number
-  ): 'CHROME' | 'EDGE' | 'FIREFOX' | 'FIREFOX_MAIN' | 'FIREFOX_MANUAL' | 'CAMOUFOX_MANUAL' | 'CHROMIUM' {
+  ):
+    | 'CHROME'
+    | 'CHROME_FINGERPRINT'
+    | 'EDGE'
+    | 'FIREFOX'
+    | 'FIREFOX_MAIN'
+    | 'FIREFOX_MANUAL'
+    | 'CAMOUFOX_MANUAL'
+    | 'CHROMIUM' {
     if (requested !== 'ROTATE') {
       return requested;
     }
@@ -1021,7 +1051,7 @@ export class BrowserAssistService {
   }
 
   public static prepareWorkerProfileDir(
-    variant: 'CHROME' | 'EDGE' | 'FIREFOX' | 'FIREFOX_MAIN' | 'CHROMIUM',
+    variant: 'CHROME' | 'CHROME_FINGERPRINT' | 'EDGE' | 'FIREFOX' | 'FIREFOX_MAIN' | 'CHROMIUM',
     workerId: number,
     clearBeforeRun: boolean,
     preserveCache = false
@@ -1149,6 +1179,27 @@ export class BrowserAssistService {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
+    const readmePath = path.join(dir, 'README.txt');
+    if (!fs.existsSync(readmePath)) {
+      try {
+        fs.writeFileSync(
+          readmePath,
+          `========================================================
+  data/chrome_extensions - Drop-in Ekstensi Chrome/Chromium
+========================================================
+Taruh folder ekstensi Chrome unpacked (berisi manifest.json)
+di dalam folder ini, misalnya:
+  data/chrome_extensions/ekstensi_anda/manifest.json
+
+Setiap worker Chrome Fingerprint / Chrome / Edge / Chromium
+akan otomatis memuat semua ekstensi yang ada di sini.
+`,
+          'utf8'
+        );
+      } catch {
+        // ignore non-fatal README write error
+      }
+    }
     return dir;
   }
 
@@ -1206,26 +1257,52 @@ export class BrowserAssistService {
     }
 
     if (fs.existsSync(customExtensionsDir)) {
+      const tryPushCustomExtDir = (extId: string, extDir: string): boolean => {
+        const mfPath = path.join(extDir, 'manifest.json');
+        if (!fs.existsSync(mfPath)) return false;
+        try {
+          const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as {
+            name?: string;
+            version?: string;
+            default_locale?: string;
+          };
+          extensions.push({
+            id: extId,
+            name: resolveChromeExtensionName(extDir, mf.name || extId, mf.default_locale),
+            version: mf.version || 'custom',
+            path: extDir,
+            source: 'CUSTOM_DIR',
+          });
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
       try {
         for (const folder of fs.readdirSync(customExtensionsDir)) {
           const full = path.join(customExtensionsDir, folder);
-          const mfPath = path.join(full, 'manifest.json');
-          if (!fs.existsSync(mfPath)) continue;
           try {
-            const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as {
-              name?: string;
-              version?: string;
-              default_locale?: string;
-            };
-            extensions.push({
-              id: folder,
-              name: resolveChromeExtensionName(full, mf.name || folder, mf.default_locale),
-              version: mf.version || 'custom',
-              path: full,
-              source: 'CUSTOM_DIR',
-            });
+            if (!fs.statSync(full).isDirectory()) continue;
           } catch {
-            // ignore
+            continue;
+          }
+          if (tryPushCustomExtDir(folder, full)) continue;
+          // Dukung juga 1 tingkat subfolder (mis. hasil ekstrak zip -> data/chrome_extensions/ext/ext/manifest.json)
+          try {
+            for (const sub of fs.readdirSync(full)) {
+              const subFull = path.join(full, sub);
+              try {
+                if (!fs.statSync(subFull).isDirectory()) continue;
+              } catch {
+                continue;
+              }
+              if (tryPushCustomExtDir(`${folder}/${sub}`, subFull)) {
+                break;
+              }
+            }
+          } catch {
+            // ignore nested scan error
           }
         }
       } catch {
@@ -1238,6 +1315,7 @@ export class BrowserAssistService {
       sourceProfileDir: defProf,
       customExtensionsDir,
       extensions,
+      runtime: detectChromeRuntimeStatus(),
     };
   }
 
@@ -1364,8 +1442,11 @@ export class BrowserAssistService {
     const maxW = Math.max(1, workerCount);
     let syncedWorkers = 0;
     for (let w = 1; w <= maxW; w++) {
-      const dir = path.join(root, `chrome_worker_profile_${w}`);
-      this.syncChromeExtensionsToWorkerProfile(dir, true);
+      this.syncChromeExtensionsToWorkerProfile(path.join(root, `chrome_worker_profile_${w}`), true);
+      this.syncChromeExtensionsToWorkerProfile(
+        path.join(root, `chrome_fingerprint_worker_profile_${w}`),
+        true
+      );
       syncedWorkers++;
     }
     return { syncedWorkers, info };
@@ -1958,22 +2039,27 @@ export class BrowserAssistService {
    * (Google Chrome, Microsoft Edge, Mozilla Firefox, or Chromium).
    */
   private static async launchIsolatedWorkerContext(params: {
-    variant: 'CHROME' | 'EDGE' | 'FIREFOX' | 'CHROMIUM';
+    variant: 'CHROME' | 'CHROME_FINGERPRINT' | 'EDGE' | 'FIREFOX' | 'CHROMIUM';
     workerId: number;
     clearProfile: boolean;
     proxy?: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
     tileRect?: WindowRect | null;
+    chromeFingerprintUseGeoIp?: boolean;
+    chromeFingerprintHeadless?: boolean;
   }): Promise<{
     context: BrowserContext;
     effectiveVariant: string;
     profileDir: string;
     bridge: LocalProxyBridge | null;
+    fingerprintProfile?: ChromeFingerprintProfile | null;
   }> {
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = params.proxyBlockHeavyMedia ?? false;
-    const tileRect = params.tileRect ?? null;
+    const isChromeFingerprint = params.variant === 'CHROME_FINGERPRINT';
+    const useHeadless = isChromeFingerprint && Boolean(params.chromeFingerprintHeadless);
+    const tileRect = useHeadless ? null : (params.tileRect ?? null);
     let bridge: LocalProxyBridge | null = null;
     let proxyOption: { server: string; username?: string; password?: string } | undefined;
 
@@ -1982,6 +2068,17 @@ export class BrowserAssistService {
         dataSaver,
         blockHeavyMedia,
       });
+      if (isChromeFingerprint && bridge && !this.stopRequested) {
+        const precheck = await bridge.precheckRobloxAccess({
+          maxRotations: 8,
+          timeoutMs: 6500,
+        });
+        if (!precheck.ok) {
+          throw new Error(
+            `Pre-check proxy gagal (${precheck.reason || 'IP China / proxy mati'}) setelah ${precheck.rotated + 1} IP — batal buka Chrome Fingerprint.`
+          );
+        }
+      }
       proxyOption = bridge
         ? { server: bridge.url }
         : {
@@ -1989,6 +2086,23 @@ export class BrowserAssistService {
             username: params.proxy.username,
             password: params.proxy.password,
           };
+    }
+
+    let fingerprintProfile: ChromeFingerprintProfile | null = null;
+    if (isChromeFingerprint) {
+      let geo = null;
+      if ((params.chromeFingerprintUseGeoIp ?? true) && proxyOption?.server) {
+        try {
+          geo = await resolveGeoIpProfileForProxy(proxyOption.server, 5500);
+        } catch {
+          geo = null;
+        }
+      }
+      fingerprintProfile = generateChromeFingerprintProfile({
+        geo,
+        tileRect,
+        headless: useHeadless,
+      });
     }
 
     const profileDir = this.prepareWorkerProfileDir(
@@ -2018,8 +2132,15 @@ export class BrowserAssistService {
       }
     }
 
+    const chromeExtInfo = this.syncChromeExtensionsToWorkerProfile(profileDir);
+    const customExtPaths = chromeExtInfo.extensions
+      .filter((e) => e.source === 'CUSTOM_DIR')
+      .map((e) => e.path);
+    const allExtPaths = chromeExtInfo.extensions.map((e) => e.path);
+    const pwChromiumInstalled = Boolean(chromeExtInfo.runtime?.playwrightChromiumInstalled);
+
     const channelOrder: Array<{
-      channel?: 'chrome' | 'msedge';
+      channel?: 'chrome' | 'msedge' | 'chromium';
       label: string;
     }> =
       params.variant === 'EDGE'
@@ -2034,17 +2155,32 @@ export class BrowserAssistService {
               { channel: 'chrome', label: 'CHROME (Fallback)' },
               { channel: 'msedge', label: 'EDGE (Fallback)' },
             ]
-          : [
-              { channel: 'chrome', label: 'CHROME' },
-              { channel: 'msedge', label: 'EDGE (Fallback)' },
-              { channel: undefined, label: 'CHROMIUM (Fallback)' },
-            ];
-
-    const chromeExtInfo = this.syncChromeExtensionsToWorkerProfile(profileDir);
-    const customExtPaths = chromeExtInfo.extensions
-      .filter((e) => e.source === 'CUSTOM_DIR')
-      .map((e) => e.path);
-    const allExtPaths = chromeExtInfo.extensions.map((e) => e.path);
+          : isChromeFingerprint
+            ? customExtPaths.length > 0 && useHeadless && pwChromiumInstalled
+              ? [
+                  { channel: 'chromium', label: 'CHROME_FINGERPRINT (Headless Chromium)' },
+                  { channel: 'chrome', label: 'CHROME_FINGERPRINT (Chrome)' },
+                  { channel: 'msedge', label: 'CHROME_FINGERPRINT (Edge)' },
+                ]
+              : [
+                  {
+                    channel: 'chrome',
+                    label: `CHROME_FINGERPRINT (${useHeadless ? 'Headless' : 'Headed'})`,
+                  },
+                  {
+                    channel: 'msedge',
+                    label: `CHROME_FINGERPRINT (Edge ${useHeadless ? 'Headless' : 'Headed'})`,
+                  },
+                  {
+                    channel: undefined,
+                    label: `CHROME_FINGERPRINT (Chromium ${useHeadless ? 'Headless' : 'Headed'})`,
+                  },
+                ]
+            : [
+                { channel: 'chrome', label: 'CHROME' },
+                { channel: 'msedge', label: 'EDGE (Fallback)' },
+                { channel: undefined, label: 'CHROMIUM (Fallback)' },
+              ];
 
     const baseChromiumArgs = [
       '--no-first-run',
@@ -2055,11 +2191,23 @@ export class BrowserAssistService {
       '--enforce-webrtc-ip-permission-check',
       '--disable-quic',
     ];
-    const jitteredTileRect = applyWindowRectAccountJitter(tileRect);
-    baseChromiumArgs.push(
-      `--window-position=${Math.round(jitteredTileRect.x)},${Math.round(jitteredTileRect.y)}`,
-      `--window-size=${Math.round(jitteredTileRect.width)},${Math.round(jitteredTileRect.height)}`
-    );
+    if (isChromeFingerprint) {
+      baseChromiumArgs.push('--disable-blink-features=AutomationControlled');
+      if (fingerprintProfile?.locale) {
+        baseChromiumArgs.push(`--lang=${fingerprintProfile.locale}`);
+      }
+    }
+    if (!useHeadless) {
+      const jitteredTileRect = applyWindowRectAccountJitter(tileRect);
+      baseChromiumArgs.push(
+        `--window-position=${Math.round(jitteredTileRect.x)},${Math.round(jitteredTileRect.y)}`,
+        `--window-size=${Math.round(jitteredTileRect.width)},${Math.round(jitteredTileRect.height)}`
+      );
+    } else if (fingerprintProfile) {
+      baseChromiumArgs.push(
+        `--window-size=${fingerprintProfile.viewport.width},${fingerprintProfile.viewport.height}`
+      );
+    }
     if (dataSaver) {
       baseChromiumArgs.push(
         '--disable-background-networking',
@@ -2081,17 +2229,31 @@ export class BrowserAssistService {
           channelArgs.push(`--load-extension=${loadPaths.join(',')}`);
         }
         const ctx = await chromium.launchPersistentContext(profileDir, {
-          headless: false,
+          headless: useHeadless,
           channel: item.channel,
           proxy: proxyOption,
-          viewport: null,
+          viewport: useHeadless && fingerprintProfile ? fingerprintProfile.viewport : null,
+          ...(useHeadless && fingerprintProfile ? { screen: fingerprintProfile.screen } : {}),
+          ...(fingerprintProfile
+            ? {
+                userAgent: fingerprintProfile.userAgent,
+                locale: fingerprintProfile.locale,
+                timezoneId: fingerprintProfile.timezone,
+                deviceScaleFactor: 1,
+                extraHTTPHeaders: buildChromeClientHintsHeaders(fingerprintProfile),
+              }
+            : {}),
           ignoreDefaultArgs: [
+            ...(isChromeFingerprint ? ['--enable-automation'] : []),
             '--disable-extensions',
             '--disable-component-extensions-with-background-pages',
           ],
           args: channelArgs,
         });
-        if (tileRect) {
+        if (fingerprintProfile) {
+          await ctx.addInitScript(buildChromeFingerprintInitScript(fingerprintProfile));
+        }
+        if (tileRect && !useHeadless) {
           void applyWin32WindowRect({
             processName:
               item.channel === 'msedge'
@@ -2103,7 +2265,13 @@ export class BrowserAssistService {
             rect: tileRect,
           });
         }
-        return { context: ctx, effectiveVariant: item.label, profileDir, bridge };
+        return {
+          context: ctx,
+          effectiveVariant: item.label,
+          profileDir,
+          bridge,
+          fingerprintProfile,
+        };
       } catch (err) {
         lastErr = err;
       }
@@ -2205,6 +2373,8 @@ export class BrowserAssistService {
     const useMasterWarmProfile = config.useMasterWarmProfile ?? true;
     const camoufoxUseGeoIp = config.camoufoxUseGeoIp ?? true;
     const camoufoxHeadless = Boolean(config.camoufoxHeadless);
+    const chromeFingerprintUseGeoIp = config.chromeFingerprintUseGeoIp ?? true;
+    const chromeFingerprintHeadless = Boolean(config.chromeFingerprintHeadless);
     const isFirefoxMainOrManual =
       browserVariant === 'FIREFOX_MANUAL' ||
       browserVariant === 'CAMOUFOX_MANUAL' ||
@@ -2333,6 +2503,8 @@ export class BrowserAssistService {
         useMasterWarmProfile,
         camoufoxUseGeoIp,
         camoufoxHeadless,
+        chromeFingerprintUseGeoIp,
+        chromeFingerprintHeadless,
         proxyDataSaver: config.proxyDataSaver ?? true,
         proxyBlockHeavyMedia: config.proxyBlockHeavyMedia ?? false,
         autoSplitWindow,
@@ -2492,9 +2664,11 @@ export class BrowserAssistService {
         workerSlot.message =
           resolvedVariant === 'CAMOUFOX_MANUAL'
             ? `Camoufox (${camoufoxHeadless ? 'Headless' : 'Headed'}${camoufoxUseGeoIp && assignedProxy ? ' + GeoIP' : ''}) dibuka untuk ${nextCandidate.candidateUsername}...`
-            : resolvedVariant === 'FIREFOX_MANUAL'
-              ? `Firefox dibuka biasa. Klik bookmark RAGE AUTOFILL di halaman Roblox (atau salin manual), selesaikan CAPTCHA (${nextCandidate.candidateUsername})...`
-              : `Mengisi form & menunggu pendaftaran ${nextCandidate.candidateUsername}...`;
+            : resolvedVariant === 'CHROME_FINGERPRINT'
+              ? `Chrome Fingerprint (${chromeFingerprintHeadless ? 'Headless' : 'Headed'}${chromeFingerprintUseGeoIp && assignedProxy ? ' + GeoIP' : ''}) dibuka untuk ${nextCandidate.candidateUsername}...`
+              : resolvedVariant === 'FIREFOX_MANUAL'
+                ? `Firefox dibuka biasa. Klik bookmark RAGE AUTOFILL di halaman Roblox (atau salin manual), selesaikan CAPTCHA (${nextCandidate.candidateUsername})...`
+                : `Mengisi form & menunggu pendaftaran ${nextCandidate.candidateUsername}...`;
         this.batchState.updatedAt = new Date().toISOString();
 
         const result = await this.executeSingleWorkerRegistration({
@@ -2503,7 +2677,11 @@ export class BrowserAssistService {
           performedById: performedById ?? null,
           workerId: workerSlot.workerId,
           totalWorkers: workerCount,
-          tileRect: camoufoxHeadless && resolvedVariant === 'CAMOUFOX_MANUAL' ? null : tileRect,
+          tileRect:
+            (camoufoxHeadless && resolvedVariant === 'CAMOUFOX_MANUAL') ||
+            (chromeFingerprintHeadless && resolvedVariant === 'CHROME_FINGERPRINT')
+              ? null
+              : tileRect,
           variant: resolvedVariant,
           clearProfile: resolvedVariant === 'FIREFOX_MAIN' ? false : clearProfileBeforeRun,
           customFirefoxProfilePath: config.customFirefoxProfilePath,
@@ -2511,6 +2689,8 @@ export class BrowserAssistService {
           useMasterWarmProfile,
           camoufoxUseGeoIp,
           camoufoxHeadless,
+          chromeFingerprintUseGeoIp,
+          chromeFingerprintHeadless,
           proxy: assignedProxy,
           proxyDataSaver: config.proxyDataSaver ?? true,
           proxyBlockHeavyMedia: config.proxyBlockHeavyMedia ?? false,
@@ -2819,6 +2999,7 @@ export class BrowserAssistService {
     tileRect?: WindowRect | null;
     variant:
       | 'CHROME'
+      | 'CHROME_FINGERPRINT'
       | 'EDGE'
       | 'FIREFOX'
       | 'FIREFOX_MAIN'
@@ -2831,6 +3012,8 @@ export class BrowserAssistService {
     useMasterWarmProfile?: boolean;
     camoufoxUseGeoIp?: boolean;
     camoufoxHeadless?: boolean;
+    chromeFingerprintUseGeoIp?: boolean;
+    chromeFingerprintHeadless?: boolean;
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
@@ -2886,6 +3069,8 @@ export class BrowserAssistService {
         proxyDataSaver: dataSaver,
         proxyBlockHeavyMedia: blockHeavyMedia,
         tileRect: params.tileRect ?? null,
+        chromeFingerprintUseGeoIp: params.chromeFingerprintUseGeoIp,
+        chromeFingerprintHeadless: params.chromeFingerprintHeadless,
       });
       context = launched.context;
       this.activeContexts.set(candidate.id, context);
@@ -2916,6 +3101,20 @@ export class BrowserAssistService {
         timeout: 45000,
       });
 
+      // Deteksi redirect China (roblox.cn) langsung setelah goto
+      try {
+        const landedHost = new URL(page.url()).hostname;
+        if (/(?:^|\.)roblox\.cn$/i.test(landedHost)) {
+          await context.close().catch(() => {});
+          return this.updateStatus(candidate.id, {
+            status: 'ERROR',
+            message: `Worker #${workerId} [${launched.effectiveVariant}]: IP China terdeteksi (redirect ke ${landedHost}) — rotasi proxy.`,
+          });
+        }
+      } catch {
+        // ignore invalid URL
+      }
+
       const fillPayload = this.normalizeSignupPayload({
         birthMonth: params.birthMonth,
         birthDay: params.birthDay,
@@ -2926,14 +3125,17 @@ export class BrowserAssistService {
       });
       const autofillRes = await runRobloxAutofillInPlaywright(page, fillPayload).catch(() => null);
       const effectiveFillUsername = autofillRes?.finalUsername || candidate.candidate_username;
+      const fpHint = launched.fingerprintProfile
+        ? ` [FP:${launched.fingerprintProfile.id} • ${launched.fingerprintProfile.countryCode}/${launched.fingerprintProfile.timezone}]`
+        : '';
 
       this.updateStatus(candidate.id, {
         browserVariant: launched.effectiveVariant,
         profileDir: launched.profileDir,
         status: 'FORM_FILLED_WAITING_HUMAN',
         message: autofillRes?.ok
-          ? `Worker #${workerId} [${launched.effectiveVariant}]: Formulir (${effectiveFillUsername}) terisi otomatis. Menunggu pendaftaran selesai...`
-          : `Worker #${workerId} [${launched.effectiveVariant}]: Browser siap (${effectiveFillUsername}). Menunggu pendaftaran selesai...`,
+          ? `Worker #${workerId} [${launched.effectiveVariant}]${fpHint}: Formulir (${effectiveFillUsername}) terisi otomatis. Menunggu pendaftaran selesai...`
+          : `Worker #${workerId} [${launched.effectiveVariant}]${fpHint}: Browser siap (${effectiveFillUsername}). Menunggu pendaftaran selesai...`,
       });
 
       // 5. Wait for registration completion (.ROBLOSECURITY cookie issued) without touching the DOM
@@ -3254,8 +3456,11 @@ export class BrowserAssistService {
         setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
         initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
       }
+      // Suntikkan ekstensi .xpi drop-in dari data/firefox_extensions/ ke profil worker sebelum dibuka
+      injectCustomFirefoxExtensionsIntoProfile(profileDirToUse);
       await new Promise<void>((r) => setImmediate(r));
     } else {
+      injectCustomFirefoxExtensionsIntoProfile(profileDirToUse);
       initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
     }
 

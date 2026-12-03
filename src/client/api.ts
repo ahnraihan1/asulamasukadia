@@ -148,6 +148,7 @@ export interface AssistedSessionStatus {
 
 export type BrowserVariant =
   | 'CHROME'
+  | 'CHROME_FINGERPRINT'
   | 'EDGE'
   | 'FIREFOX'
   | 'FIREFOX_MAIN'
@@ -202,6 +203,15 @@ export interface MasterFirefoxProfileStatus {
   };
 }
 
+export interface ChromeRuntimeStatus {
+  chromeInstalled: boolean;
+  chromeExecutablePath: string | null;
+  chromeVersion: string | null;
+  edgeInstalled: boolean;
+  playwrightChromiumInstalled: boolean;
+  ready: boolean;
+}
+
 export interface ChromeExtensionInfo {
   userDataDir: string | null;
   sourceProfileDir: string | null;
@@ -212,6 +222,18 @@ export interface ChromeExtensionInfo {
     version: string;
     path: string;
     source: 'CHROME_PROFILE' | 'CUSTOM_DIR';
+  }>;
+  runtime?: ChromeRuntimeStatus;
+}
+
+export interface CustomFirefoxExtensionsInfo {
+  dir: string;
+  extensions: Array<{
+    fileName: string;
+    id: string;
+    name: string;
+    version: string;
+    path: string;
   }>;
 }
 
@@ -228,6 +250,7 @@ export interface FirefoxProfileInfo {
   }>;
   masterProfile?: MasterFirefoxProfileStatus;
   camoufox?: CamoufoxStatus;
+  customExtensions?: CustomFirefoxExtensionsInfo;
 }
 
 export interface WorkerSlotStatus {
