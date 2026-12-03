@@ -56,12 +56,14 @@ import {
   hasEmbeddedStickySession,
   isBlockedByDataSaver,
   isDataImpulseProxy,
+  isDecorativeRobloxMediaUrl,
   isEvomiGatewayHost,
   isHProxyGatewayHost,
   LocalProxyBridge,
   ProxyBridgeOptions,
   replaceEmbeddedStickySession,
   resolveHProxyStickyPort,
+  TRANSPARENT_1X1_GIF_BUFFER,
 } from './localProxyBridge.js';
 import {
   applyWin32WindowRect,
@@ -71,6 +73,7 @@ import {
   WindowSplitMode,
 } from './windowTiling.js';
 import {
+  buildStripDecorativeBgInitScript,
   RobloxSignupFormPayload,
   runRobloxAutofillInMarionette,
   runRobloxAutofillInPlaywright,
@@ -3076,9 +3079,19 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       this.activeContexts.set(candidate.id, context);
 
       if (dataSaver || blockHeavyMedia) {
+        await context.addInitScript(buildStripDecorativeBgInitScript());
         await context.route('**/*', (route) => {
           try {
-            const host = new URL(route.request().url()).hostname;
+            const reqUrl = route.request().url();
+            const resType = route.request().resourceType();
+            if (isDecorativeRobloxMediaUrl(reqUrl, resType)) {
+              return route.fulfill({
+                status: 200,
+                contentType: 'image/gif',
+                body: TRANSPARENT_1X1_GIF_BUFFER,
+              });
+            }
+            const host = new URL(reqUrl).hostname;
             if (isBlockedByDataSaver(host, { dataSaver, blockHeavyMedia })) {
               return route.abort();
             }
@@ -3484,6 +3497,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           headless: camoufoxHeadless,
           workerId,
           tileRect: camoufoxHeadless ? null : (params.tileRect ?? null),
+          stripDecorativeMedia: dataSaver || blockHeavyMedia,
         });
       } catch (err) {
         return this.updateStatus(candidate.id, {

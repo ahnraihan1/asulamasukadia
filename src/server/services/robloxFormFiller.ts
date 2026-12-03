@@ -1178,6 +1178,37 @@ if(!w){alert('Izinkan popup untuk roblox.com agar Bookmarklet dapat mengambil da
   return 'javascript:' + encodeURIComponent(code.replace(/\s*\r?\n\s*/g, ' '));
 }
 
+export const ROBLOX_STRIP_DECORATIVE_BG_CSS = [
+  'html, body, #container-main { background-color: #111216 !important; background-image: none !important; }',
+  'main, .content, .rollercoaster-background, .login-signup-background, [class*="rollercoaster"], [class*="signup-bg"], [class*="landing-bg"], [class*="background-image"], [class*="BackgroundImage"], [data-testid*="background"], [data-testid*="rollercoaster"] { background-image: none !important; }',
+  '.app-store-container, [class*="app-store"], [class*="device-badges"], img[src*="images.rbxcdn.com"], img[src*="tr.rbxcdn.com"] { display: none !important; }',
+].join('\n');
+
+/**
+ * Skrip ringan `document_start` untuk menghilangkan gambar latar kolase game & badge App Store
+ * di halaman `CreateAccount` Roblox agar browser tidak mengunduh background ~1 MB (hemat kuota proxy).
+ * Hanya berjalan di top window CreateAccount; tidak menyentuh font, form, atau iframe CAPTCHA.
+ */
+export function buildStripDecorativeBgInitScript(): string {
+  const cssJson = JSON.stringify(ROBLOX_STRIP_DECORATIVE_BG_CSS);
+  return `(function(){
+  try {
+    if (window.top !== window.self) return;
+    if (!/(?:^|\\.)roblox\\.com$/i.test(location.hostname)) return;
+    if (!/createaccount/i.test(location.pathname)) return;
+    var inject = function() {
+      if (document.getElementById('rage-strip-bg-style')) return;
+      var st = document.createElement('style');
+      st.id = 'rage-strip-bg-style';
+      st.textContent = ${cssJson};
+      (document.head || document.documentElement).appendChild(st);
+    };
+    if (document.head || document.documentElement) inject();
+    else document.addEventListener('DOMContentLoaded', inject, { once: true });
+  } catch (_e) {}
+})();`;
+}
+
 /**
  * Menghasilkan Userscript (Tampermonkey / Violentmonkey) untuk pengisian otomatis 0-klik
  * di Firefox biasa (`FIREFOX_MANUAL`) tanpa otomasi WebDriver/Marionette.
@@ -1328,6 +1359,16 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     if (rootEl) {
       if (rootEl.dataset && rootEl.dataset.rageAutofillBooted === '1') return;
       if (rootEl.dataset) rootEl.dataset.rageAutofillBooted = '1';
+    }
+  } catch (_e) {}
+
+  // Hemat kuota proxy: hilangkan gambar latar kolase game & badge store di CreateAccount sejak document_start
+  try {
+    if (/createaccount/i.test(location.pathname) && !document.getElementById('rage-strip-bg-style')) {
+      var bgStyle = document.createElement('style');
+      bgStyle.id = 'rage-strip-bg-style';
+      bgStyle.textContent = ${JSON.stringify(ROBLOX_STRIP_DECORATIVE_BG_CSS)};
+      (document.head || document.documentElement).appendChild(bgStyle);
     }
   } catch (_e) {}
 

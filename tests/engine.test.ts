@@ -64,8 +64,10 @@ import {
 } from '../src/server/services/firefoxManualCapture.js';
 import {
   isBlockedByDataSaver,
+  isDecorativeRobloxMediaUrl,
   LocalProxyBridge,
   resolveHProxyStickyPort,
+  TRANSPARENT_1X1_GIF_BUFFER,
 } from '../src/server/services/localProxyBridge.js';
 import {
   computeGridDimensions,
@@ -75,6 +77,7 @@ import {
 import {
   ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN,
   buildManualUserscriptSource,
+  buildStripDecorativeBgInitScript,
   renderManualAutofillBridgeHtml,
 } from '../src/server/services/robloxFormFiller.js';
 import { formatCredentialLines, parseCredentialLine } from '../src/client/components/types.js';
@@ -5155,6 +5158,39 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(chrInfoRes.status).toBe(200);
         expect(chrInfoRes.body.data.customExtensionsDir).toContain('chrome_extensions');
         expect(chrInfoRes.body.data.runtime).toBeDefined();
+
+        // 7) 0-byte decorative background image blocker (aman font & CAPTCHA)
+        expect(
+          isDecorativeRobloxMediaUrl('https://images.rbxcdn.com/abcdef-bg.jpg', 'image')
+        ).toBe(true);
+        expect(
+          isDecorativeRobloxMediaUrl('https://static.rbxcdn.com/img/badge.png', 'image')
+        ).toBe(true);
+        expect(
+          isDecorativeRobloxMediaUrl('https://static.rbxcdn.com/fonts/builder.woff2', 'font')
+        ).toBe(false);
+        expect(
+          isDecorativeRobloxMediaUrl('https://roblox-api.arkoselabs.com/fc/img.jpg', 'image')
+        ).toBe(false);
+        expect(
+          isDecorativeRobloxMediaUrl('https://client.px-cloud.net/px.png', 'image')
+        ).toBe(false);
+        expect(TRANSPARENT_1X1_GIF_BUFFER.length).toBeGreaterThan(20);
+        expect(() => new Function(buildStripDecorativeBgInitScript())).not.toThrow();
+
+        const camAddonBg = ensureCamoufoxRageAutofillAddon('http://127.0.0.1:4000', 9, true);
+        try {
+          const mf = JSON.parse(
+            fs.readFileSync(path.join(camAddonBg, 'manifest.json'), 'utf8')
+          ) as { permissions?: string[] };
+          expect(mf.permissions).toContain('webRequest');
+          expect(mf.permissions).toContain('webRequestBlocking');
+          const bgCode = fs.readFileSync(path.join(camAddonBg, 'background.js'), 'utf8');
+          expect(bgCode).toContain('STRIP_DECORATIVE_MEDIA = true');
+          expect(bgCode).toContain('*://images.rbxcdn.com/*');
+        } finally {
+          fs.rmSync(camAddonBg, { recursive: true, force: true });
+        }
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });

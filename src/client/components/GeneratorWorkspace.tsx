@@ -1414,7 +1414,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     </span>
                   </div>
                   <p className="pl-5 text-[11px] text-zinc-400 leading-relaxed">
-                    Blokir Google SafeBrowsing, Telemetry Mozilla, domain `/home` (catalog/groups/assetdelivery), bypass API solver (OMOcaptcha/YesCaptcha), &amp; cache JS/CSS/font (CAPTCHA tetap aman).
+                    Hilangkan background gambar kolase CreateAccount &amp; badge store (0-byte), blokir Google SafeBrowsing, Telemetry Mozilla, domain `/home` (catalog/groups/assetdelivery), bypass API solver (OMOcaptcha/YesCaptcha), &amp; cache JS/CSS/font (CAPTCHA tetap aman).
                   </p>
 
                   <label className="flex items-center gap-2 pl-5 text-xs text-zinc-200 cursor-pointer">

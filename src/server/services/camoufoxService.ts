@@ -87,7 +87,8 @@ export function getCamoufoxAutofillAddonDir(workerId?: number): string {
  */
 export function ensureCamoufoxRageAutofillAddon(
   apiBaseUrl = 'http://127.0.0.1:4000',
-  workerId?: number
+  workerId?: number,
+  stripDecorativeMedia = true
 ): string {
   const validWorkerId =
     workerId && Number.isInteger(workerId) && workerId > 0 ? workerId : null;
@@ -109,7 +110,7 @@ export function ensureCamoufoxRageAutofillAddon(
           strict_min_version: '102.0',
         },
       },
-      permissions: ['<all_urls>', 'cookies'],
+      permissions: ['<all_urls>', 'cookies', 'webRequest', 'webRequestBlocking'],
       background: {
         scripts: ['background.js'],
       },
@@ -151,6 +152,34 @@ export function ensureCamoufoxRageAutofillAddon(
   const backgroundJs = [
     "'use strict';",
     `const PINNED_WORKER_ID = ${validWorkerId !== null ? String(validWorkerId) : 'null'};`,
+    `const STRIP_DECORATIVE_MEDIA = ${stripDecorativeMedia ? 'true' : 'false'};`,
+    "const TRANSPARENT_GIF_URL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';",
+    'if (STRIP_DECORATIVE_MEDIA && browser.webRequest && browser.webRequest.onBeforeRequest) {',
+    '  try {',
+    '    browser.webRequest.onBeforeRequest.addListener(',
+    '      () => ({ redirectUrl: TRANSPARENT_GIF_URL }),',
+    '      {',
+    '        urls: [',
+    "          '*://images.rbxcdn.com/*',",
+    "          '*://static.rbxcdn.com/*',",
+    "          '*://tr.rbxcdn.com/*',",
+    "          '*://t0.rbxcdn.com/*',",
+    "          '*://t1.rbxcdn.com/*',",
+    "          '*://t2.rbxcdn.com/*',",
+    "          '*://t3.rbxcdn.com/*',",
+    "          '*://t4.rbxcdn.com/*',",
+    "          '*://t5.rbxcdn.com/*',",
+    "          '*://t6.rbxcdn.com/*',",
+    "          '*://t7.rbxcdn.com/*',",
+    "          '*://t8.rbxcdn.com/*',",
+    "          '*://t9.rbxcdn.com/*',",
+    '        ],',
+    "        types: ['image', 'media'],",
+    '      },',
+    "      ['blocking']",
+    '    );',
+    '  } catch (_e) {}',
+    '}',
     'async function resolveWorkerIdBg() {',
     '  if (PINNED_WORKER_ID) return PINNED_WORKER_ID;',
     '  try {',
@@ -688,6 +717,7 @@ export class CamoufoxService {
     headless?: boolean;
     workerId?: number;
     tileRect?: WindowRect | null;
+    stripDecorativeMedia?: boolean;
   }): Promise<CamoufoxManualLaunchBundle> {
     const det = this.detectExecutable(params.executablePath);
     if (!det.executablePath) {
@@ -713,7 +743,8 @@ export class CamoufoxService {
 
     const autofillAddonDir = ensureCamoufoxRageAutofillAddon(
       `http://127.0.0.1:${env.PORT || 4000}`,
-      params.workerId
+      params.workerId,
+      params.stripDecorativeMedia ?? true
     );
 
     const invokeLaunchOptions = async (

@@ -139,6 +139,40 @@ export const HEAVY_MEDIA_BLOCKED_EXACT = new Set<string>([
   'tr.rbxcdn.com',
 ]);
 
+export const TRANSPARENT_1X1_GIF_DATA_URL =
+  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+export const TRANSPARENT_1X1_GIF_BUFFER = Buffer.from(
+  'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+  'base64'
+);
+
+/**
+ * Memeriksa apakah sebuah URL media/gambar berasal dari CDN gambar dekoratif Roblox
+ * (kolase background CreateAccount, badge App Store, thumbnail game/avatar di `images.rbxcdn.com`,
+ * `tr.rbxcdn.com`, `t0..t9.rbxcdn.com`) agar bisa diganti lokal 0-byte (GIF transparan 1x1)
+ * tanpa menyentuh font, JS, CSS, atau domain CAPTCHA (`arkoselabs`, `funcaptcha`, `px-*`).
+ */
+export function isDecorativeRobloxMediaUrl(urlStr: string, resourceType?: string): boolean {
+  if (resourceType && resourceType !== 'image' && resourceType !== 'media') {
+    return false;
+  }
+  try {
+    const h = new URL(urlStr).hostname.trim().toLowerCase();
+    if (
+      h === 'images.rbxcdn.com' ||
+      h === 'static.rbxcdn.com' ||
+      h === 'tr.rbxcdn.com' ||
+      /^t\d+\.rbxcdn\.com$/i.test(h)
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 export function isRobloxChinaHost(hostname: string): boolean {
   const h = hostname.trim().toLowerCase();
   return h === 'roblox.cn' || h.endsWith('.roblox.cn');
