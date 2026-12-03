@@ -4597,14 +4597,17 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
           expect(extPrefs['omocaptcha@gmail.com']?.origins).toContain('<all_urls>');
           expect(setWorkerLoopbackCookieInSqlite(blankCamProf, 4)).toBe(true);
 
-          const nativeAddonDir = ensureCamoufoxRageAutofillAddon('http://127.0.0.1:4000');
+          const nativeAddonDir = ensureCamoufoxRageAutofillAddon('http://127.0.0.1:4000', 7);
+          expect(path.basename(nativeAddonDir)).toBe('rage-autofill-w7');
           expect(fs.existsSync(path.join(nativeAddonDir, 'manifest.json'))).toBe(true);
-          expect(fs.readFileSync(path.join(nativeAddonDir, 'background.js'), 'utf8')).toContain(
-            "credentials: 'include'"
-          );
+          const nativeBgJs = fs.readFileSync(path.join(nativeAddonDir, 'background.js'), 'utf8');
+          expect(nativeBgJs).toContain("credentials: 'include'");
+          expect(nativeBgJs).toContain('const PINNED_WORKER_ID = 7;');
           const nativeContentJs = fs.readFileSync(path.join(nativeAddonDir, 'content.js'), 'utf8');
+          expect(nativeContentJs).toContain("window.sessionStorage.setItem('rage_worker_id', '7')");
           expect(nativeContentJs).toContain('rageAutofillBooted');
           expect(nativeContentJs).toContain('manual-autofill-json');
+          fs.rmSync(nativeAddonDir, { recursive: true, force: true });
         } finally {
           fs.rmSync(tmpRootBase, { recursive: true, force: true });
         }

@@ -68,25 +68,37 @@ export function getBundledCamoufoxExtensionsDir(): string {
   return path.resolve(process.cwd(), 'assets', 'camoufox_extensions');
 }
 
-export function getCamoufoxAutofillAddonDir(): string {
-  return path.resolve(process.cwd(), 'data', 'camoufox_addons', 'rage-autofill');
+export function getCamoufoxAutofillAddonDir(workerId?: number): string {
+  const folder =
+    workerId && Number.isInteger(workerId) && workerId > 0
+      ? `rage-autofill-w${workerId}`
+      : 'rage-autofill';
+  return path.resolve(process.cwd(), 'data', 'camoufox_addons', folder);
 }
 
 /**
- * Menghasilkan/memperbarui ekstensi WebExtension unpacked bawaan (`data/camoufox_addons/rage-autofill/`)
+ * Menghasilkan/memperbarui ekstensi WebExtension unpacked bawaan (`data/camoufox_addons/rage-autofill-w<N>/`)
  * dari `buildManualUserscriptSource()` agar seluruh worker Camoufox (Headed maupun Headless)
  * langsung memiliki RAGE Autofill 0-Klik aktif secara native lewat `CAMOU_CONFIG.addons`
- * tanpa perlu klik "Install" manual di Violentmonkey dan selalu sinkron dengan versi kode terbaru.
+ * dengan `workerId` tertanam langsung (kebal terhadap Total Cookie Protection / `cookieBehavior=5`
+ * yang sebelumnya membuat `fetch()` dari background script mengirim `Cookie: ""` pada multi-worker).
  */
-export function ensureCamoufoxRageAutofillAddon(apiBaseUrl = 'http://127.0.0.1:4000'): string {
-  const addonDir = getCamoufoxAutofillAddonDir();
+export function ensureCamoufoxRageAutofillAddon(
+  apiBaseUrl = 'http://127.0.0.1:4000',
+  workerId?: number
+): string {
+  const validWorkerId =
+    workerId && Number.isInteger(workerId) && workerId > 0 ? workerId : null;
+  const addonDir = getCamoufoxAutofillAddonDir(validWorkerId ?? undefined);
   const cleanBase = apiBaseUrl.replace(/\/+$/, '');
   const userscriptBody = buildManualUserscriptSource(cleanBase);
 
   const manifestJson = JSON.stringify(
     {
       manifest_version: 2,
-      name: 'RAGE Autofill (Camoufox Built-in)',
+      name: validWorkerId
+        ? `RAGE Autofill Worker #${validWorkerId} (Camoufox Built-in)`
+        : 'RAGE Autofill (Camoufox Built-in)',
       version: '1.5.8',
       description: 'Autofill & kontrol worker Roblox CreateAccount 0-Klik bawaan RAGE untuk Camoufox',
       browser_specific_settings: {
@@ -95,7 +107,7 @@ export function ensureCamoufoxRageAutofillAddon(apiBaseUrl = 'http://127.0.0.1:4
           strict_min_version: '102.0',
         },
       },
-      permissions: ['<all_urls>'],
+      permissions: ['<all_urls>', 'cookies'],
       background: {
         scripts: ['background.js'],
       },
@@ -128,19 +140,56 @@ export function ensureCamoufoxRageAutofillAddon(apiBaseUrl = 'http://127.0.0.1:4
 
   const backgroundJs = [
     "'use strict';",
+    `const PINNED_WORKER_ID = ${validWorkerId !== null ? String(validWorkerId) : 'null'};`,
+    'async function resolveWorkerIdBg() {',
+    '  if (PINNED_WORKER_ID) return PINNED_WORKER_ID;',
+    '  try {',
+    "    const ck = (await browser.cookies.get({ url: 'http://127.0.0.1/', name: 'rage_worker_id' })) ||",
+    "               (await browser.cookies.get({ url: 'http://localhost/', name: 'rage_worker_id' }));",
+    '    const n = ck && Number(ck.value);',
+    '    if (Number.isInteger(n) && n > 0) return n;',
+    '  } catch (_e) {}',
+    '  return null;',
+    '}',
     'browser.runtime.onMessage.addListener((msg) => {',
     "  if (!msg || msg.type !== 'RAGE_GM_XHR') return;",
-    '  const init = {',
-    "    method: msg.method || 'GET',",
-    '    headers: msg.headers || {},',
-    "    credentials: 'include',",
-    '  };',
-    "  if (msg.data !== undefined && init.method !== 'GET' && init.method !== 'HEAD') {",
-    "    init.body = typeof msg.data === 'string' ? msg.data : String(msg.data);",
-    '  }',
-    '  return fetch(msg.url, init)',
-    '    .then(async (r) => ({ ok: true, status: r.status, responseText: await r.text() }))',
-    '    .catch((err) => ({ ok: false, status: 0, error: String(err) }));',
+    '  return (async () => {',
+    '    try {',
+    '      let targetUrl = String(msg.url || "");',
+    '      let bodyData = msg.data;',
+    '      const wid = await resolveWorkerIdBg();',
+    '      if (wid && targetUrl.includes("/api/v1/registration/")) {',
+    '        try {',
+    '          const u = new URL(targetUrl);',
+    '          if (!u.searchParams.get("workerId")) {',
+    '            u.searchParams.set("workerId", String(wid));',
+    '            targetUrl = u.toString();',
+    '          }',
+    '        } catch (_e) {}',
+    '        if (typeof bodyData === "string" && bodyData.trim().startsWith("{")) {',
+    '          try {',
+    '            const parsedBody = JSON.parse(bodyData);',
+    '            if (!parsedBody.workerId || Number(parsedBody.workerId) <= 0) {',
+    '              parsedBody.workerId = wid;',
+    '              bodyData = JSON.stringify(parsedBody);',
+    '            }',
+    '          } catch (_e) {}',
+    '        }',
+    '      }',
+    '      const init = {',
+    "        method: msg.method || 'GET',",
+    '        headers: msg.headers || {},',
+    "        credentials: 'include',",
+    '      };',
+    "      if (bodyData !== undefined && init.method !== 'GET' && init.method !== 'HEAD') {",
+    "        init.body = typeof bodyData === 'string' ? bodyData : String(bodyData);",
+    '      }',
+    '      const r = await fetch(targetUrl, init);',
+    '      return { ok: true, status: r.status, responseText: await r.text() };',
+    '    } catch (err) {',
+    '      return { ok: false, status: 0, error: String(err) };',
+    '    }',
+    '  })();',
     '});',
     '',
   ].join('\n');
@@ -148,6 +197,11 @@ export function ensureCamoufoxRageAutofillAddon(apiBaseUrl = 'http://127.0.0.1:4
   const contentJs = [
     '(function() {',
     "  'use strict';",
+    ...(validWorkerId !== null
+      ? [
+          `  try { if (window.top === window.self) window.sessionStorage.setItem('rage_worker_id', '${validWorkerId}'); } catch (_e) {}`,
+        ]
+      : []),
     '  var rageGmXhr = function(opts) {',
     '    try {',
     '      browser.runtime.sendMessage({',
@@ -622,6 +676,7 @@ export class CamoufoxService {
     proxyServer?: string | null;
     useGeoIp?: boolean;
     headless?: boolean;
+    workerId?: number;
   }): Promise<CamoufoxManualLaunchBundle> {
     const det = this.detectExecutable(params.executablePath);
     if (!det.executablePath) {
@@ -640,7 +695,10 @@ export class CamoufoxService {
     const geoipRequested = Boolean(params.useGeoIp && params.proxyServer);
     const proxyArg = params.proxyServer ? { server: params.proxyServer } : undefined;
 
-    const autofillAddonDir = ensureCamoufoxRageAutofillAddon('http://127.0.0.1:4000');
+    const autofillAddonDir = ensureCamoufoxRageAutofillAddon(
+      'http://127.0.0.1:4000',
+      params.workerId
+    );
 
     const invokeLaunchOptions = async (
       geoipValue: boolean | string,

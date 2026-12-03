@@ -3275,6 +3275,7 @@ export class BrowserAssistService {
           proxyServer: effectiveProxyUrl,
           useGeoIp: camoufoxUseGeoIp,
           headless: camoufoxHeadless,
+          workerId,
         });
       } catch (err) {
         return this.updateStatus(candidate.id, {
