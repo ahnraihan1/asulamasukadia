@@ -91,6 +91,7 @@ interface GeneratorWorkspaceProps {
   chromeExtInfo: ChromeExtensionInfo | null;
   syncingChromeExt: boolean;
   onSyncChromeExtensions: () => void;
+  resettingWorkerProfiles?: boolean;
   onResetWorkerProfiles: () => void;
   manualBookmarkletHref: string;
   manualUserscriptUrl: string;
@@ -187,6 +188,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     chromeExtInfo,
     syncingChromeExt,
     onSyncChromeExtensions,
+    resettingWorkerProfiles,
     onResetWorkerProfiles,
     manualBookmarkletHref,
     manualUserscriptUrl,
@@ -691,11 +693,16 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
 
                   <button
                     type="button"
+                    disabled={Boolean(resettingWorkerProfiles)}
                     onClick={onResetWorkerProfiles}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-[11px] text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
                   >
-                    <Trash2 className="h-3.5 w-3.5 text-zinc-400" />
-                    <span>Bersihkan Profil Worker</span>
+                    {resettingWorkerProfiles ? (
+                      <RefreshCw className="h-3.5 w-3.5 text-emerald-400 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5 text-zinc-400" />
+                    )}
+                    <span>{resettingWorkerProfiles ? 'Membersihkan...' : 'Bersihkan Profil Worker'}</span>
                   </button>
                 </div>
 

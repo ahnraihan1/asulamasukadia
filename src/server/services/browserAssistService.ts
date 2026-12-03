@@ -1184,21 +1184,47 @@ export class BrowserAssistService {
     return { syncedWorkers, info };
   }
 
-  public static resetAllWorkerProfiles(): { clearedFolders: number; rootPath: string } {
+  public static resetAllWorkerProfiles(): {
+    clearedFolders: number;
+    skippedLockedFolders: number;
+    rootPath: string;
+  } {
     const root = this.getProfilesRootDir();
     let clearedFolders = 0;
+    let skippedLockedFolders = 0;
+    const trashParent = path.resolve(root, '..', 'worker_profiles_trash');
+    const trashBatchDir = path.join(trashParent, `purge_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
+    let movedToTrash = false;
+
     if (fs.existsSync(root)) {
       for (const entry of fs.readdirSync(root)) {
         const full = path.join(root, entry);
         try {
-          fs.rmSync(full, { recursive: true, force: true });
+          if (!movedToTrash) {
+            fs.mkdirSync(trashBatchDir, { recursive: true, mode: 0o700 });
+          }
+          // Rename instan (<1 ms pada NTFS) agar server tidak freeze menghapus puluhan ribu file cache2
+          fs.renameSync(full, path.join(trashBatchDir, entry));
+          movedToTrash = true;
           clearedFolders++;
         } catch {
-          // ignore if currently open
+          try {
+            fs.rmSync(full, { recursive: true, force: true });
+            clearedFolders++;
+          } catch {
+            skippedLockedFolders++;
+          }
         }
       }
     }
-    return { clearedFolders, rootPath: root };
+
+    if (movedToTrash || fs.existsSync(trashParent)) {
+      void fs.promises
+        .rm(trashParent, { recursive: true, force: true, maxRetries: 2, retryDelay: 250 })
+        .catch(() => {});
+    }
+
+    return { clearedFolders, skippedLockedFolders, rootPath: root };
   }
 
   public static saveProxyConfig(params: { useProxy: boolean; proxyText: string }): {

@@ -104,6 +104,7 @@ export function App() {
     () => savedCfg.useMasterWarmProfile ?? true
   );
   const [syncingMasterProfile, setSyncingMasterProfile] = useState(false);
+  const [resettingWorkerProfiles, setResettingWorkerProfiles] = useState(false);
   const [chromeExtInfo, setChromeExtInfo] = useState<ChromeExtensionInfo | null>(null);
   const [syncingChromeExt, setSyncingChromeExt] = useState(false);
   const [manualBookmarkletHref, setManualBookmarkletHref] = useState('');
@@ -1592,29 +1593,43 @@ export function App() {
   };
 
   const handleResetWorkerProfiles = async () => {
+    if (resettingWorkerProfiles) return;
+    setResettingWorkerProfiles(true);
     try {
       if (isControllingRemote && selectedRemoteNode) {
-        const r = await dispatchRemoteVpsCommand<{ clearedFolders: number }>(
-          selectedRemoteNode.nodeId,
-          'RESET_PROFILES',
-          {}
-        );
+        const r = await dispatchRemoteVpsCommand<{
+          clearedFolders: number;
+          skippedLockedFolders?: number;
+        }>(selectedRemoteNode.nodeId, 'RESET_PROFILES', {});
+        const cleared = r.data?.clearedFolders ?? 0;
+        const skipped = r.data?.skippedLockedFolders ?? 0;
         showToast(
-          'success',
-          `[${selectedRemoteNode.vpsLabel}] Berhasil membersihkan ${r.data?.clearedFolders ?? 0} folder profil worker sementara!`
+          skipped > 0 && cleared === 0 ? 'error' : 'success',
+          skipped > 0
+            ? `[${selectedRemoteNode.vpsLabel}] ${cleared} folder dibersihkan, ${skipped} dilewati karena Firefox masih terbuka.`
+            : `[${selectedRemoteNode.vpsLabel}] Berhasil membersihkan ${cleared} folder profil worker sementara!`
         );
         return;
       }
 
-      const r = await api.request<{ clearedFolders: number }>('/registration/reset-profiles', {
+      const r = await api.request<{
+        clearedFolders: number;
+        skippedLockedFolders?: number;
+      }>('/registration/reset-profiles', {
         method: 'POST',
       });
+      const cleared = r.data?.clearedFolders ?? 0;
+      const skipped = r.data?.skippedLockedFolders ?? 0;
       showToast(
-        'success',
-        `Berhasil membersihkan ${r.data.clearedFolders} folder profil worker sementara!`
+        skipped > 0 && cleared === 0 ? 'error' : 'success',
+        skipped > 0
+          ? `${cleared} folder profil dibersihkan, ${skipped} dilewati karena Firefox masih terbuka.`
+          : `Berhasil membersihkan ${cleared} folder profil worker sementara!`
       );
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : 'Gagal reset profil');
+    } finally {
+      setResettingWorkerProfiles(false);
     }
   };
 
@@ -2665,6 +2680,7 @@ export function App() {
           chromeExtInfo={chromeExtInfo}
           syncingChromeExt={syncingChromeExt}
           onSyncChromeExtensions={() => void handleSyncChromeExtensions()}
+          resettingWorkerProfiles={resettingWorkerProfiles}
           onResetWorkerProfiles={() => void handleResetWorkerProfiles()}
           manualBookmarkletHref={manualBookmarkletHref}
           manualUserscriptUrl={manualUserscriptUrl}
