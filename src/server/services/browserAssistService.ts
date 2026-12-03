@@ -66,6 +66,7 @@ import {
   runRobloxAutofillInMarionette,
   runRobloxAutofillInPlaywright,
 } from './robloxFormFiller.js';
+import { CamoufoxService, CamoufoxStatus } from './camoufoxService.js';
 
 export interface DetectedChromeExtension {
   id: string;
@@ -132,6 +133,7 @@ export type BrowserVariant =
   | 'FIREFOX'
   | 'FIREFOX_MAIN'
   | 'FIREFOX_MANUAL'
+  | 'CAMOUFOX_MANUAL'
   | 'CHROMIUM'
   | 'ROTATE';
 
@@ -176,6 +178,8 @@ export interface BatchRegistrationConfig {
   clearProfileBeforeRun: boolean;
   customFirefoxProfilePath?: string;
   useMasterWarmProfile?: boolean;
+  camoufoxUseGeoIp?: boolean;
+  camoufoxHeadless?: boolean;
   useProxy: boolean;
   proxyList: string[];
   proxyDataSaver?: boolean;
@@ -630,13 +634,23 @@ export class BrowserAssistService {
 
   public static getFirefoxProfileInfo(
     customPath?: string
-  ): FirefoxProfileInfo & { masterProfile: MasterFirefoxProfileStatus } {
+  ): FirefoxProfileInfo & { masterProfile: MasterFirefoxProfileStatus; camoufox: CamoufoxStatus } {
     const base = detectFirefoxProfiles(customPath);
     const masterProfile = getMasterFirefoxProfileStatus(this.getProfilesRootDir());
+    const camoufox = CamoufoxService.getStatus();
     return {
       ...base,
       masterProfile,
+      camoufox,
     };
+  }
+
+  public static getCamoufoxStatus(): CamoufoxStatus {
+    return CamoufoxService.getStatus();
+  }
+
+  public static startCamoufoxInstall(replace = false): CamoufoxStatus {
+    return CamoufoxService.startInstallInBackground(replace);
   }
 
   public static syncMasterFirefoxProfile(
@@ -832,7 +846,7 @@ export class BrowserAssistService {
   public static resolveWorkerBrowserVariant(
     requested: BrowserVariant,
     workerId: number
-  ): 'CHROME' | 'EDGE' | 'FIREFOX' | 'FIREFOX_MAIN' | 'FIREFOX_MANUAL' | 'CHROMIUM' {
+  ): 'CHROME' | 'EDGE' | 'FIREFOX' | 'FIREFOX_MAIN' | 'FIREFOX_MANUAL' | 'CAMOUFOX_MANUAL' | 'CHROMIUM' {
     if (requested !== 'ROTATE') {
       return requested;
     }
@@ -2027,10 +2041,24 @@ export class BrowserAssistService {
 
     const firefoxInfo = detectFirefoxProfiles(config.customFirefoxProfilePath);
     const useMasterWarmProfile = config.useMasterWarmProfile ?? true;
+    const camoufoxUseGeoIp = config.camoufoxUseGeoIp ?? true;
+    const camoufoxHeadless = Boolean(config.camoufoxHeadless);
     const isFirefoxMainOrManual =
       browserVariant === 'FIREFOX_MANUAL' ||
+      browserVariant === 'CAMOUFOX_MANUAL' ||
       browserVariant === 'FIREFOX_MAIN' ||
       browserVariant === 'ROTATE';
+
+    if (browserVariant === 'CAMOUFOX_MANUAL') {
+      const cfStatus = CamoufoxService.getStatus();
+      if (!cfStatus.installed) {
+        throw new Error(
+          cfStatus.installing
+            ? 'Camoufox masih sedang diunduh (~1,27 GB). Tunggu hingga selesai lalu klik Mulai lagi.'
+            : 'Binary Camoufox belum terpasang di VPS ini. Klik tombol "DOWNLOAD CAMOUFOX" di panel Browser terlebih dahulu.'
+        );
+      }
+    }
 
     if (isFirefoxMainOrManual && useMasterWarmProfile) {
       const masterDir = getMasterFirefoxProfileDir(this.getProfilesRootDir());
@@ -2064,7 +2092,9 @@ export class BrowserAssistService {
           ? firefoxInfo.mainProfileDir || '%APPDATA%\\Mozilla\\Firefox\\Profiles (Utama)'
           : resolvedVar === 'FIREFOX_MANUAL'
             ? `data/worker_profiles/firefox_main_sync_worker_${wId}`
-            : `data/worker_profiles/${resolvedVar.toLowerCase()}_worker_profile_${wId}`;
+            : resolvedVar === 'CAMOUFOX_MANUAL'
+              ? `data/worker_profiles/camoufox_sync_worker_${wId}`
+              : `data/worker_profiles/${resolvedVar.toLowerCase()}_worker_profile_${wId}`;
       return {
         workerId: wId,
         browserVariant: resolvedVar,
@@ -2111,6 +2141,8 @@ export class BrowserAssistService {
         browserVariant,
         clearProfileBeforeRun,
         useMasterWarmProfile,
+        camoufoxUseGeoIp,
+        camoufoxHeadless,
         proxyDataSaver: config.proxyDataSaver ?? true,
         proxyBlockHeavyMedia: config.proxyBlockHeavyMedia ?? false,
         autoSplitWindow,
@@ -2268,9 +2300,11 @@ export class BrowserAssistService {
         }`;
         workerSlot.state = 'WAITING_REGISTRATION';
         workerSlot.message =
-          resolvedVariant === 'FIREFOX_MANUAL'
-            ? `Firefox dibuka biasa. Klik bookmark RAGE AUTOFILL di halaman Roblox (atau salin manual), selesaikan CAPTCHA (${nextCandidate.candidateUsername})...`
-            : `Mengisi form & menunggu pendaftaran ${nextCandidate.candidateUsername}...`;
+          resolvedVariant === 'CAMOUFOX_MANUAL'
+            ? `Camoufox (${camoufoxHeadless ? 'Headless' : 'Headed'}${camoufoxUseGeoIp && assignedProxy ? ' + GeoIP' : ''}) dibuka untuk ${nextCandidate.candidateUsername}...`
+            : resolvedVariant === 'FIREFOX_MANUAL'
+              ? `Firefox dibuka biasa. Klik bookmark RAGE AUTOFILL di halaman Roblox (atau salin manual), selesaikan CAPTCHA (${nextCandidate.candidateUsername})...`
+              : `Mengisi form & menunggu pendaftaran ${nextCandidate.candidateUsername}...`;
         this.batchState.updatedAt = new Date().toISOString();
 
         const result = await this.executeSingleWorkerRegistration({
@@ -2279,12 +2313,14 @@ export class BrowserAssistService {
           performedById: performedById ?? null,
           workerId: workerSlot.workerId,
           totalWorkers: workerCount,
-          tileRect,
+          tileRect: camoufoxHeadless && resolvedVariant === 'CAMOUFOX_MANUAL' ? null : tileRect,
           variant: resolvedVariant,
           clearProfile: resolvedVariant === 'FIREFOX_MAIN' ? false : clearProfileBeforeRun,
           customFirefoxProfilePath: config.customFirefoxProfilePath,
           cachedFirefoxInfo: firefoxInfo,
           useMasterWarmProfile,
+          camoufoxUseGeoIp,
+          camoufoxHeadless,
           proxy: assignedProxy,
           proxyDataSaver: config.proxyDataSaver ?? true,
           proxyBlockHeavyMedia: config.proxyBlockHeavyMedia ?? false,
@@ -2591,11 +2627,20 @@ export class BrowserAssistService {
     workerId: number;
     totalWorkers?: number;
     tileRect?: WindowRect | null;
-    variant: 'CHROME' | 'EDGE' | 'FIREFOX' | 'FIREFOX_MAIN' | 'FIREFOX_MANUAL' | 'CHROMIUM';
+    variant:
+      | 'CHROME'
+      | 'EDGE'
+      | 'FIREFOX'
+      | 'FIREFOX_MAIN'
+      | 'FIREFOX_MANUAL'
+      | 'CAMOUFOX_MANUAL'
+      | 'CHROMIUM';
     clearProfile: boolean;
     customFirefoxProfilePath?: string;
     cachedFirefoxInfo?: FirefoxProfileInfo;
     useMasterWarmProfile?: boolean;
+    camoufoxUseGeoIp?: boolean;
+    camoufoxHeadless?: boolean;
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
@@ -2608,8 +2653,11 @@ export class BrowserAssistService {
   }): Promise<AssistedSessionStatus> {
     const { candidate, password, performedById, workerId, variant, clearProfile, proxy } = params;
 
-    if (variant === 'FIREFOX_MANUAL') {
-      return this.executeFirefoxManualRegistration(params);
+    if (variant === 'FIREFOX_MANUAL' || variant === 'CAMOUFOX_MANUAL') {
+      return this.executeFirefoxManualRegistration({
+        ...params,
+        variant,
+      });
     }
 
     const installedFirefoxExe = detectInstalledFirefoxExecutable();
@@ -2619,7 +2667,10 @@ export class BrowserAssistService {
         installedFirefoxExe &&
         !fs.existsSync(firefox.executablePath()))
     ) {
-      return this.executeFirefoxMarionetteRegistration(params);
+      return this.executeFirefoxMarionetteRegistration({
+        ...params,
+        variant,
+      });
     }
 
     let context: BrowserContext | null = null;
@@ -2848,9 +2899,12 @@ export class BrowserAssistService {
     workerId: number;
     totalWorkers?: number;
     tileRect?: WindowRect | null;
+    variant?: 'FIREFOX_MANUAL' | 'CAMOUFOX_MANUAL';
     customFirefoxProfilePath?: string;
     cachedFirefoxInfo?: FirefoxProfileInfo;
     useMasterWarmProfile?: boolean;
+    camoufoxUseGeoIp?: boolean;
+    camoufoxHeadless?: boolean;
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
@@ -2862,7 +2916,15 @@ export class BrowserAssistService {
     gender: 'MALE' | 'FEMALE' | 'RANDOM';
   }): Promise<AssistedSessionStatus> {
     const { candidate, password, performedById, workerId } = params;
-    const label = 'FIREFOX UTAMA (Manual, tanpa otomasi)';
+    const isCamoufox = params.variant === 'CAMOUFOX_MANUAL';
+    const camoufoxHeadless = isCamoufox && Boolean(params.camoufoxHeadless);
+    const camoufoxUseGeoIp = isCamoufox && (params.camoufoxUseGeoIp ?? true);
+    const procName: 'firefox.exe' | 'camoufox.exe' = isCamoufox ? 'camoufox.exe' : 'firefox.exe';
+    const label = isCamoufox
+      ? camoufoxHeadless
+        ? 'CAMOUFOX (Anti-Detect Headless)'
+        : 'CAMOUFOX (Anti-Detect Manual)'
+      : 'FIREFOX UTAMA (Manual, tanpa otomasi)';
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = params.proxyBlockHeavyMedia ?? false;
     const preferMaster = params.useMasterWarmProfile ?? true;
@@ -2871,14 +2933,27 @@ export class BrowserAssistService {
     const masterDir = getMasterFirefoxProfileDir(this.getProfilesRootDir());
     const hasMaster = preferMaster && hasValidMasterFirefoxProfile(masterDir);
 
-    if (!info.executablePath || (!hasMaster && !info.mainProfileDir)) {
+    let resolvedExecPath: string | null = info.executablePath;
+    if (isCamoufox) {
+      const cfDet = CamoufoxService.detectExecutable();
+      resolvedExecPath = cfDet.executablePath;
+      if (!resolvedExecPath) {
+        return this.updateStatus(candidate.id, {
+          status: 'ERROR',
+          message:
+            'Binary Camoufox belum terpasang di VPS ini. Klik tombol "DOWNLOAD CAMOUFOX" di panel Browser terlebih dahulu.',
+        });
+      }
+    } else if (!resolvedExecPath || (!hasMaster && !info.mainProfileDir)) {
       return this.updateStatus(candidate.id, {
         status: 'ERROR',
         message: 'Mozilla Firefox atau profil utamanya tidak ditemukan.',
       });
     }
 
+    const workerFolderPrefix = isCamoufox ? 'camoufox_sync_worker' : 'firefox_main_sync_worker';
     const useSyncWorkerProfile =
+      isCamoufox ||
       hasMaster ||
       Boolean(params.proxy) ||
       info.isMainProfileLocked ||
@@ -2886,17 +2961,18 @@ export class BrowserAssistService {
       (params.totalWorkers ?? 1) > 1;
     const predictedSyncDir = path.join(
       this.getProfilesRootDir(),
-      `firefox_main_sync_worker_${workerId}`
+      `${workerFolderPrefix}_${workerId}`
     );
 
     if (useSyncWorkerProfile && isFirefoxProfileLocked(predictedSyncDir)) {
       await closeFirefoxManualInstance({
         profileDir: predictedSyncDir,
         usedIsolatedInstance: true,
+        processName: procName,
       });
     }
 
-    let profileDirToUse = info.mainProfileDir || masterDir;
+    let profileDirToUse = isCamoufox ? predictedSyncDir : info.mainProfileDir || masterDir;
 
     let localBridge: LocalProxyBridge | null = null;
     if (params.proxy) {
@@ -2926,7 +3002,7 @@ export class BrowserAssistService {
         if (!precheck.ok) {
           return this.updateStatus(candidate.id, {
             status: 'ERROR',
-            message: `Worker #${workerId}: Pre-check gagal (${precheck.reason || 'IP China / proxy mati'}) setelah ${precheck.rotated + 1} IP — batal buka Firefox!`,
+            message: `Worker #${workerId}: Pre-check gagal (${precheck.reason || 'IP China / proxy mati'}) setelah ${precheck.rotated + 1} IP — batal buka ${isCamoufox ? 'Camoufox' : 'Firefox'}!`,
           });
         }
       }
@@ -2936,27 +3012,39 @@ export class BrowserAssistService {
     // Bila fastReset dari Master Profile yang sudah steril berhasil, skip pembersihan 8 SQLite redundant!
     let initBaselineCookie: string | null = null;
     if (useSyncWorkerProfile) {
-      const prep = prepareMainFirefoxProfileForWorker({
-        workerId,
-        profilesRootDir: this.getProfilesRootDir(),
-        customProfilePath: params.customFirefoxProfilePath,
-        forceCopy: true,
-        useMasterProfile: preferMaster,
-        fastReset: true,
-      });
-      profileDirToUse = prep.profileDir;
-      if (prep.usedMasterProfile && prep.fastResetApplied) {
-        // Master Profile seharusnya steril; tetap verifikasi tidak ada sisa .ROBLOSECURITY, storage.sqlite origin, atau cache anti-bot sebelum launch
-        clearRobloxOriginFromStorageSqlite(profileDirToUse);
-        await purgePoisonedRoblox301CacheAsync(profileDirToUse);
-        let residualCookie = readRoblosecurityFromProfile(profileDirToUse);
-        if (residualCookie) {
-          clearRobloxAuthCookiesInSqlite(profileDirToUse);
-          residualCookie = readRoblosecurityFromProfile(profileDirToUse);
+      if (hasMaster || info.mainProfileDir) {
+        const prep = prepareMainFirefoxProfileForWorker({
+          workerId,
+          profilesRootDir: this.getProfilesRootDir(),
+          customProfilePath: params.customFirefoxProfilePath,
+          forceCopy: true,
+          useMasterProfile: preferMaster,
+          fastReset: true,
+          workerFolderPrefix,
+        });
+        profileDirToUse = prep.profileDir;
+        if (prep.usedMasterProfile && prep.fastResetApplied) {
+          // Master Profile seharusnya steril; tetap verifikasi tidak ada sisa .ROBLOSECURITY, storage.sqlite origin, atau cache anti-bot sebelum launch
+          clearRobloxOriginFromStorageSqlite(profileDirToUse);
+          await purgePoisonedRoblox301CacheAsync(profileDirToUse);
+          let residualCookie = readRoblosecurityFromProfile(profileDirToUse);
+          if (residualCookie) {
+            clearRobloxAuthCookiesInSqlite(profileDirToUse);
+            residualCookie = readRoblosecurityFromProfile(profileDirToUse);
+          }
+          setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
+          initBaselineCookie = residualCookie;
+        } else {
+          await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
+          setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
+          initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
         }
-        setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
-        initBaselineCookie = residualCookie;
       } else {
+        // Fallback khusus Camoufox bila VPS belum memiliki profil Firefox standar sama sekali
+        if (!fs.existsSync(predictedSyncDir)) {
+          fs.mkdirSync(predictedSyncDir, { recursive: true, mode: 0o700 });
+        }
+        profileDirToUse = predictedSyncDir;
         await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
         setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
         initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
@@ -2964,6 +3052,39 @@ export class BrowserAssistService {
       await new Promise<void>((r) => setImmediate(r));
     } else {
       initBaselineCookie = readRoblosecurityFromProfile(profileDirToUse);
+    }
+
+    // Untuk Camoufox, hasilkan identitas perangkat C++ unik + GeoIP (di luar launch gate agar paralel cepat)
+    const effectiveProxyUrl = localBridge ? localBridge.url : params.proxy ? params.proxy.server : null;
+    let camoufoxBundle: Awaited<ReturnType<typeof CamoufoxService.buildManualLaunchBundle>> | null = null;
+    if (isCamoufox) {
+      this.updateStatus(candidate.id, {
+        candidateId: candidate.id,
+        candidateUsername: candidate.candidate_username,
+        workerId,
+        browserVariant: label,
+        status: 'LAUNCHING',
+        message: `Worker #${workerId}: Menyiapkan identitas C++ Camoufox${camoufoxUseGeoIp && effectiveProxyUrl ? ' + GeoIP proxy' : ''}${camoufoxHeadless ? ' (Headless)' : ''}...`,
+      });
+      try {
+        camoufoxBundle = await CamoufoxService.buildManualLaunchBundle({
+          executablePath: resolvedExecPath!,
+          proxyServer: effectiveProxyUrl,
+          useGeoIp: camoufoxUseGeoIp,
+          headless: camoufoxHeadless,
+        });
+      } catch (err) {
+        return this.updateStatus(candidate.id, {
+          status: 'ERROR',
+          message: `Worker #${workerId}: Gagal membangun konfigurasi Camoufox (${err instanceof Error ? err.message : String(err)})`,
+        });
+      }
+      if (this.stopRequested) {
+        return this.updateStatus(candidate.id, {
+          status: 'CANCELED',
+          message: `Worker #${workerId}: Dihentikan sebelum membuka Camoufox.`,
+        });
+      }
     }
 
     const preparedSession = await this.withBrowserLaunchGate(async () => {
@@ -2989,7 +3110,9 @@ export class BrowserAssistService {
         browserVariant: label,
         profileDir: profileDirToUse,
         status: 'FORM_FILLED_WAITING_HUMAN',
-        message: `Worker #${workerId}: Membuka Firefox biasa (${candidate.candidate_username})...`,
+        message: isCamoufox
+          ? `Worker #${workerId}: Membuka Camoufox${camoufoxHeadless ? ' Headless' : ''}${camoufoxBundle?.geoipApplied ? ' + GeoIP' : ''} (${candidate.candidate_username})...`
+          : `Worker #${workerId}: Membuka Firefox biasa (${candidate.candidate_username})...`,
       });
 
       const sessionStart = Date.now();
@@ -2997,13 +3120,17 @@ export class BrowserAssistService {
       this.manualErrorSignals.delete(workerId);
 
       const handle = openFirefoxNormally({
-        executablePath: info.executablePath!,
+        executablePath: camoufoxBundle?.executablePath || resolvedExecPath!,
         profileDir: profileDirToUse,
         url: RegistrationService.OFFICIAL_ROBLOX_SIGNUP_URL,
-        proxyServer: localBridge ? localBridge.url : params.proxy ? params.proxy.server : null,
+        proxyServer: effectiveProxyUrl,
         forceIsolatedInstance: useSyncWorkerProfile,
         dataSaver,
-        tileRect: params.tileRect ?? null,
+        tileRect: camoufoxHeadless ? null : (params.tileRect ?? null),
+        headless: camoufoxHeadless,
+        isCamoufox,
+        extraEnv: camoufoxBundle?.env,
+        extraUserPrefs: camoufoxBundle?.extraPrefs,
       });
       return {
         handle,
@@ -3162,6 +3289,7 @@ export class BrowserAssistService {
           spawnedPid: launchedHandle.pid,
           usedIsolatedInstance: launchedHandle.usedIsolatedInstance,
           wasMainProfileLockedBeforeLaunch: launchedHandle.wasMainProfileLockedBeforeLaunch,
+          processName: procName,
         });
         await new Promise((r) => setTimeout(r, 200));
         await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
@@ -3175,7 +3303,7 @@ export class BrowserAssistService {
             ? `Worker #${workerId}: Fast-abort (${fastErrorReason}) — langsung ganti IP & akun baru!`
             : timedOut
               ? `Worker #${workerId}: Batas waktu ${timeoutSec} detik habis (${candidate.candidate_username}) — browser ditutup.`
-              : `Worker #${workerId}: Firefox ditutup / dihentikan sebelum selesai (${candidate.candidate_username}).`,
+              : `Worker #${workerId}: ${isCamoufox ? 'Camoufox' : 'Firefox'} ditutup / dihentikan sebelum selesai (${candidate.candidate_username}).`,
         });
       }
 
@@ -3192,7 +3320,9 @@ export class BrowserAssistService {
         category: 'STANDARD',
         verificationStatus: 'VERIFIED',
         notes: `Registered manually via ${label} Worker #${workerId}`,
-        tags: ['firefox-manual', `worker-${workerId}`],
+        tags: isCamoufox
+          ? ['camoufox-manual', camoufoxHeadless ? 'headless' : 'headed', `worker-${workerId}`]
+          : ['firefox-manual', `worker-${workerId}`],
         performedById,
       });
 
@@ -3204,6 +3334,7 @@ export class BrowserAssistService {
         spawnedPid: launchedHandle.pid,
         usedIsolatedInstance: launchedHandle.usedIsolatedInstance,
         wasMainProfileLockedBeforeLaunch: launchedHandle.wasMainProfileLockedBeforeLaunch,
+        processName: procName,
       });
       await new Promise((r) => setTimeout(r, 200));
       await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
@@ -3223,6 +3354,7 @@ export class BrowserAssistService {
           spawnedPid: launchedHandle.pid,
           usedIsolatedInstance: launchedHandle.usedIsolatedInstance,
           wasMainProfileLockedBeforeLaunch: launchedHandle.wasMainProfileLockedBeforeLaunch,
+          processName: procName,
         }).catch(() => {});
       }
       return this.updateStatus(candidate.id, {

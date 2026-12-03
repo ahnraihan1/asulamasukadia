@@ -152,8 +152,20 @@ export type BrowserVariant =
   | 'FIREFOX'
   | 'FIREFOX_MAIN'
   | 'FIREFOX_MANUAL'
+  | 'CAMOUFOX_MANUAL'
   | 'CHROMIUM'
   | 'ROTATE';
+
+export interface CamoufoxStatus {
+  installed: boolean;
+  executablePath: string | null;
+  version: string | null;
+  installDir: string;
+  installing: boolean;
+  installMessage: string | null;
+  installError: string | null;
+  updatedAt: string;
+}
 
 export interface MasterFirefoxProfileStatus {
   exists: boolean;
@@ -198,6 +210,7 @@ export interface FirefoxProfileInfo {
     hasData?: boolean;
   }>;
   masterProfile?: MasterFirefoxProfileStatus;
+  camoufox?: CamoufoxStatus;
 }
 
 export interface WorkerSlotStatus {

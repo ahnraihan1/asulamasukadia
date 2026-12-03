@@ -78,12 +78,14 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
       Write-Output (@{ id = $reqId; ok = $true; moved = $moved } | ConvertTo-Json -Compress)
     } elseif ($req.cmd -eq 'close_by_token') {
       $token = [string]$req.token
+      $procName = if ($req.procName) { ([string]$req.procName) -replace '[^a-zA-Z0-9._-]', '' } else { 'firefox.exe' }
+      if (-not $procName) { $procName = 'firefox.exe' }
       $rootPid = 0
       if ($req.rootPid) { [int]::TryParse([string]$req.rootPid, [ref]$rootPid) | Out-Null }
       $force = [bool]$req.force
       $pids = New-Object System.Collections.Generic.List[int]
       if ($token) {
-        $procs = Get-CimInstance Win32_Process -Filter "Name='firefox.exe'" -EA SilentlyContinue | Where-Object {
+        $procs = Get-CimInstance Win32_Process -Filter "Name='$procName'" -EA SilentlyContinue | Where-Object {
           if ($force) {
             $_.CommandLine -and $_.CommandLine.ToLower().Contains($token.ToLower())
           } else {
@@ -440,7 +442,7 @@ export function patchFirefoxXulstoreRect(profileDir: string, rect: WindowRect): 
  * Menggunakan 1 proses PowerShell persisten agar tidak mengkompilasi C# / memanggil WMI berulang saat puluhan worker berjalan.
  */
 export async function applyWin32WindowRect(params: {
-  processName: 'firefox.exe' | 'chrome.exe' | 'msedge.exe' | 'chromium.exe';
+  processName: 'firefox.exe' | 'camoufox.exe' | 'chrome.exe' | 'msedge.exe' | 'chromium.exe';
   matchToken?: string;
   spawnedPid?: number | null;
   rect: WindowRect;

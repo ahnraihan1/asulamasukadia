@@ -19,6 +19,10 @@ import {
 import { VaultHubSyncService } from '../src/server/services/vaultHubSyncService.js';
 import http from 'node:http';
 import {
+  CamoufoxService,
+  serializeFirefoxPrefLine,
+} from '../src/server/services/camoufoxService.js';
+import {
   applyWindowRectAccountJitter,
   buildFirefoxDataSaverPrefs,
   buildFirefoxDisableWebAuthnPrefs,
@@ -4415,6 +4419,103 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(uiPrefs).toContain('user_pref("signon.rememberSignons", false);');
       expect(uiPrefs).toContain('user_pref("signon.generation.enabled", false);');
       expect(uiPrefs).toContain('user_pref("signon.firefoxRelay.feature", "disabled");');
+    });
+
+    it('supports CAMOUFOX_MANUAL status detection, pref serialization, isolated worker profile sync (compatibility.ini stripped), and API validation with GeoIP/Headless options', async () => {
+      // 1) Pref serializer
+      expect(serializeFirefoxPrefLine('geo.enabled', true)).toBe('user_pref("geo.enabled", true);');
+      expect(serializeFirefoxPrefLine('dom.maxHardwareConcurrency', 8)).toBe(
+        'user_pref("dom.maxHardwareConcurrency", 8);'
+      );
+      expect(serializeFirefoxPrefLine('intl.accept_languages', 'en-US, en')).toBe(
+        'user_pref("intl.accept_languages", "en-US, en");'
+      );
+      expect(serializeFirefoxPrefLine('bad.num', Number.NaN)).toBeNull();
+      expect(serializeFirefoxPrefLine('bad.obj', { a: 1 })).toBeNull();
+
+      // 2) Custom executable detection without triggering network download
+      const tmpBinDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-camoufox-bin-'));
+      const tmpSrcProf = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-camoufox-src-'));
+      const workerProfilesRoot = path.resolve(process.cwd(), 'data', 'worker_profiles');
+      const expectedWorkerDir = path.join(workerProfilesRoot, 'camoufox_sync_worker_97');
+      try {
+        const fakeBinName = process.platform === 'win32' ? 'camoufox.exe' : 'camoufox-bin';
+        const fakeBinPath = path.join(tmpBinDir, fakeBinName);
+        fs.writeFileSync(fakeBinPath, 'stub-binary');
+
+        const det = CamoufoxService.detectExecutable(tmpBinDir);
+        expect(det.executablePath).toBe(fakeBinPath);
+        expect(det.version).toBe('custom');
+
+        const status = CamoufoxService.getStatus(tmpBinDir);
+        expect(status.installed).toBe(true);
+        expect(status.installing).toBe(false);
+        expect(status.executablePath).toBe(fakeBinPath);
+
+        // 3) Worker profile clone for camoufox_sync_worker_* copies extensions & removes compatibility.ini
+        fs.mkdirSync(path.join(tmpSrcProf, 'extensions'), { recursive: true });
+        fs.writeFileSync(path.join(tmpSrcProf, 'extensions', 'violentmonkey.xpi'), 'stub-xpi');
+        fs.writeFileSync(path.join(tmpSrcProf, 'compatibility.ini'), '[Compatibility]\nLastVersion=135.0\n');
+        fs.writeFileSync(path.join(tmpSrcProf, 'prefs.js'), 'user_pref("extensions.activeThemeID", "default");\n');
+
+        const synced = prepareMainFirefoxProfileForWorker({
+          workerId: 97,
+          profilesRootDir: workerProfilesRoot,
+          customProfilePath: tmpSrcProf,
+          forceCopy: true,
+          useMasterProfile: false,
+          workerFolderPrefix: 'camoufox_sync_worker',
+        });
+        expect(path.resolve(synced.profileDir)).toBe(path.resolve(expectedWorkerDir));
+        expect(fs.existsSync(path.join(synced.profileDir, 'extensions', 'violentmonkey.xpi'))).toBe(true);
+        expect(fs.existsSync(path.join(synced.profileDir, 'compatibility.ini'))).toBe(false);
+
+        // 4) Authenticated API endpoints expose Camoufox status cleanly
+        const app = createApp();
+        const agent = request.agent(app);
+        const loginRes = await agent
+          .post('/api/v1/auth/login')
+          .send({ username: 'admin', password: 'Admin@RobloxEngine2026!' });
+        expect(loginRes.status).toBe(200);
+        const csrfToken = loginRes.body.data.csrfToken as string;
+
+        const camInfoRes = await agent.get('/api/v1/registration/camoufox-info');
+        expect(camInfoRes.status).toBe(200);
+        expect(typeof camInfoRes.body.data.installed).toBe('boolean');
+        expect(typeof camInfoRes.body.data.installDir).toBe('string');
+        expect(camInfoRes.body.data.installing).toBe(false);
+
+        const ffInfoRes = await agent.get('/api/v1/registration/firefox-profile-info');
+        expect(ffInfoRes.status).toBe(200);
+        expect(ffInfoRes.body.data.camoufox).toBeDefined();
+        expect(typeof ffInfoRes.body.data.camoufox.installed).toBe('boolean');
+
+        // 5) batchStartSchema accepts CAMOUFOX_MANUAL + camoufoxUseGeoIp + camoufoxHeadless
+        //    (when Camoufox binary is not installed locally, fails cleanly with actionable message, NOT 400 validation)
+        if (!camInfoRes.body.data.installed) {
+          const startRes = await agent
+            .post('/api/v1/registration/batch-start')
+            .set('X-CSRF-Token', csrfToken)
+            .send({
+              usernamePrefix: 'camtest',
+              usernameLength: 12,
+              passwordPrefix: 'Pass',
+              passwordLength: 16,
+              quantity: 1,
+              workerCount: 1,
+              browserVariant: 'CAMOUFOX_MANUAL',
+              camoufoxUseGeoIp: true,
+              camoufoxHeadless: true,
+              useProxy: false,
+            });
+          expect(startRes.status).toBeGreaterThanOrEqual(400);
+          expect(JSON.stringify(startRes.body)).toContain('DOWNLOAD CAMOUFOX');
+        }
+      } finally {
+        fs.rmSync(tmpBinDir, { recursive: true, force: true });
+        fs.rmSync(tmpSrcProf, { recursive: true, force: true });
+        fs.rmSync(expectedWorkerDir, { recursive: true, force: true });
+      }
     });
   });
 });

@@ -612,12 +612,23 @@ const batchStartSchema = z.object({
   quantity: z.coerce.number().int().min(1).default(1),
   workerCount: z.coerce.number().int().min(1).default(1),
   browserVariant: z
-    .enum(['CHROME', 'EDGE', 'FIREFOX', 'FIREFOX_MAIN', 'FIREFOX_MANUAL', 'CHROMIUM', 'ROTATE'])
+    .enum([
+      'CHROME',
+      'EDGE',
+      'FIREFOX',
+      'FIREFOX_MAIN',
+      'FIREFOX_MANUAL',
+      'CAMOUFOX_MANUAL',
+      'CHROMIUM',
+      'ROTATE',
+    ])
     .optional()
     .default('CHROME'),
   clearProfileBeforeRun: z.boolean().optional().default(true),
   customFirefoxProfilePath: z.string().max(512).optional(),
   useMasterWarmProfile: z.boolean().optional().default(true),
+  camoufoxUseGeoIp: z.boolean().optional().default(true),
+  camoufoxHeadless: z.boolean().optional().default(false),
   useProxy: z.boolean().optional().default(false),
   proxyList: z.array(z.string()).optional().default([]),
   proxyDataSaver: z.boolean().optional().default(true),
@@ -640,6 +651,37 @@ apiV1Router.get(
     res.json({
       success: true,
       data: info,
+    });
+  })
+);
+
+apiV1Router.get(
+  '/registration/camoufox-info',
+  requireAuth,
+  asyncHandler((_req, res) => {
+    res.json({
+      success: true,
+      data: BrowserAssistService.getCamoufoxStatus(),
+    });
+  })
+);
+
+apiV1Router.post(
+  '/registration/camoufox/install',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler((req, res) => {
+    const replace = Boolean(req.body?.replace);
+    const status = BrowserAssistService.startCamoufoxInstall(replace);
+    db.logActivity({
+      userId: req.user?.id ?? null,
+      action: 'INSTALL_CAMOUFOX',
+      entityType: 'CAMOUFOX',
+      details: { replace, installed: status.installed, installing: status.installing },
+    });
+    res.json({
+      success: true,
+      data: status,
     });
   })
 );
@@ -1989,6 +2031,7 @@ const vaultHubCommandSchema = z.object({
     'SAVE_PROXY',
     'HPROXY_IMPORT',
     'SYNC_MASTER_PROFILE',
+    'INSTALL_CAMOUFOX',
     'RESET_PROFILES',
     'GET_STATE',
   ]),

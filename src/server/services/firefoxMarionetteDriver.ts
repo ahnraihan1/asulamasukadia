@@ -570,6 +570,7 @@ export function prepareMainFirefoxProfileForWorker(params: {
   skipExtensions?: boolean;
   useMasterProfile?: boolean;
   fastReset?: boolean;
+  workerFolderPrefix?: string;
 }): {
   profileDir: string;
   sourceMainProfileDir: string;
@@ -605,10 +606,11 @@ export function prepareMainFirefoxProfileForWorker(params: {
     };
   }
 
-  const targetDir = path.join(
-    params.profilesRootDir,
-    `firefox_main_sync_worker_${params.workerId}`
+  const folderPrefix = (params.workerFolderPrefix || 'firefox_main_sync_worker').replace(
+    /[^a-zA-Z0-9_-]/g,
+    ''
   );
+  const targetDir = path.join(params.profilesRootDir, `${folderPrefix}_${params.workerId}`);
 
   let masterUpdatedAt = '';
   const masterMetaPath = path.join(sourceMainProfileDir, MASTER_PROFILE_META_FILE);
@@ -656,6 +658,18 @@ export function prepareMainFirefoxProfileForWorker(params: {
 
   if (!params.skipExtensions) {
     relocateProfileExtensionPaths(targetDir);
+  }
+
+  // Untuk Camoufox (atau profil beda versi Gecko), hapus compatibility.ini agar tidak memicu dialog downgrade profile
+  if (folderPrefix.includes('camoufox')) {
+    const compatIni = path.join(targetDir, 'compatibility.ini');
+    if (fs.existsSync(compatIni)) {
+      try {
+        fs.rmSync(compatIni, { force: true });
+      } catch {
+        // ignore
+      }
+    }
   }
 
   if (!canFastReset) {

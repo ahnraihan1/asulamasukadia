@@ -16,6 +16,7 @@ export type RemoteWorkerCommandAction =
   | 'SAVE_PROXY'
   | 'HPROXY_IMPORT'
   | 'SYNC_MASTER_PROFILE'
+  | 'INSTALL_CAMOUFOX'
   | 'RESET_PROFILES'
   | 'GET_STATE';
 
@@ -1077,8 +1078,13 @@ export class VaultHubSyncService {
     const discordCfg = DiscordStockService.getAutoDepositConfig();
 
     const now = Date.now();
+    const camouInstalling = Boolean(
+      (this.cachedFirefoxProfileInfo?.value as { camoufox?: { installing?: boolean } } | null)
+        ?.camoufox?.installing
+    );
     if (
       forceProfileRefresh ||
+      camouInstalling ||
       !this.cachedFirefoxProfileInfo ||
       now - this.cachedFirefoxProfileInfo.at > 20_000
     ) {
@@ -1182,6 +1188,15 @@ export class VaultHubSyncService {
           this.cachedFirefoxProfileInfo = {
             at: Date.now(),
             value: BrowserAssistService.getFirefoxProfileInfo(src),
+          };
+          return { commandId: cmd.commandId, ok: true, data: status };
+        }
+        case 'INSTALL_CAMOUFOX': {
+          const replace = Boolean(cmd.payload.replace);
+          const status = BrowserAssistService.startCamoufoxInstall(replace);
+          this.cachedFirefoxProfileInfo = {
+            at: Date.now(),
+            value: BrowserAssistService.getFirefoxProfileInfo(),
           };
           return { commandId: cmd.commandId, ok: true, data: status };
         }

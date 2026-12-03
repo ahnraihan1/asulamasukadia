@@ -86,6 +86,12 @@ interface GeneratorWorkspaceProps {
   setCustomFirefoxProfilePath: (v: string) => void;
   useMasterWarmProfile: boolean;
   setUseMasterWarmProfile: (v: boolean) => void;
+  camoufoxUseGeoIp: boolean;
+  setCamoufoxUseGeoIp: (v: boolean) => void;
+  camoufoxHeadless: boolean;
+  setCamoufoxHeadless: (v: boolean) => void;
+  installingCamoufox: boolean;
+  onInstallCamoufox: (replace?: boolean) => void;
   syncingMasterProfile: boolean;
   onSyncMasterProfile: () => void;
   chromeExtInfo: ChromeExtensionInfo | null;
@@ -183,6 +189,12 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setCustomFirefoxProfilePath,
     useMasterWarmProfile,
     setUseMasterWarmProfile,
+    camoufoxUseGeoIp,
+    setCamoufoxUseGeoIp,
+    camoufoxHeadless,
+    setCamoufoxHeadless,
+    installingCamoufox,
+    onInstallCamoufox,
     syncingMasterProfile,
     onSyncMasterProfile,
     chromeExtInfo,
@@ -573,8 +585,15 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     2. Browser Worker &amp; Master Profile
                   </div>
                   <div className="truncate font-mono text-[11px] text-zinc-400">
-                    {browserVariant} &bull;{' '}
-                    {autoSplitWindow ? describeWindowSplitPreview(workerCount, windowSplitMode) : 'Split Off'}{' '}
+                    {browserVariant === 'CAMOUFOX_MANUAL'
+                      ? `CAMOUFOX (${camoufoxHeadless ? 'Headless' : 'Headed'} • GeoIP ${camoufoxUseGeoIp ? 'ON' : 'OFF'})`
+                      : browserVariant}{' '}
+                    &bull;{' '}
+                    {browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless
+                      ? 'Background'
+                      : autoSplitWindow
+                        ? describeWindowSplitPreview(workerCount, windowSplitMode)
+                        : 'Split Off'}{' '}
                     &bull; Timeout {workerTimeoutSeconds === 0 ? '∞' : `${workerTimeoutSeconds}s`}
                   </div>
                 </div>
@@ -609,6 +628,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   >
                     <option value="FIREFOX_MANUAL">
                       Mozilla Firefox Utama — MANUAL tanpa otomasi (CAPTCHA lolos, disarankan)
+                    </option>
+                    <option value="CAMOUFOX_MANUAL">
+                      Camoufox — Anti-Detect C++ + GeoIP (Fitur sama Firefox Utama, Headed/Headless)
                     </option>
                     <option value="FIREFOX_MAIN">
                       Mozilla Firefox — Browser &amp; Profil Utama Saya (Tanpa Reset)
@@ -650,7 +672,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     </label>
                   </div>
 
-                  {autoSplitWindow && (
+                  {autoSplitWindow && !(browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless) && (
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-zinc-800/60">
                       <select
                         value={windowSplitMode}
@@ -664,6 +686,11 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       <span className="rounded-md bg-zinc-800/80 px-2 py-1 font-mono text-[10px] text-zinc-400">
                         {describeWindowSplitPreview(workerCount, windowSplitMode)}
                       </span>
+                    </div>
+                  )}
+                  {browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless && (
+                    <div className="pt-1 border-t border-zinc-800/60 font-mono text-[10px] text-amber-300/90">
+                      Mode Headless aktif: Auto-Split Layar dilewati karena browser berjalan tanpa jendela (background).
                     </div>
                   )}
                 </div>
@@ -742,8 +769,120 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   </div>
                 )}
 
-                {/* Firefox Main / Manual Profile + Master Warm Profile + Userscript/Bookmarklet */}
-                {(browserVariant === 'FIREFOX_MAIN' || browserVariant === 'FIREFOX_MANUAL') && (
+                {/* Camoufox Engine, GeoIP & Headed/Headless Panel */}
+                {browserVariant === 'CAMOUFOX_MANUAL' && (
+                  <div className="rounded-xl border border-violet-500/35 bg-violet-950/20 p-3.5 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Sparkles className="h-4 w-4 text-violet-300 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-violet-200">
+                            Camoufox Anti-Detect Engine (C++ Fingerprint)
+                          </div>
+                          <div className="font-mono text-[10px] text-zinc-400 truncate">
+                            {firefoxProfileInfo?.camoufox?.installing
+                              ? firefoxProfileInfo.camoufox.installMessage ||
+                                'Mengunduh Camoufox (~1,27 GB) di background...'
+                              : firefoxProfileInfo?.camoufox?.installed
+                                ? `Terpasang (${firefoxProfileInfo.camoufox.version || 'siap'}) • ${firefoxProfileInfo.camoufox.executablePath}`
+                                : 'Binary Camoufox belum terpasang di mesin ini (~1,27 GB).'}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={installingCamoufox}
+                        onClick={() =>
+                          onInstallCamoufox(Boolean(firefoxProfileInfo?.camoufox?.installed))
+                        }
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-violet-400/45 bg-violet-500/20 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-violet-100 hover:bg-violet-500/30 disabled:opacity-50 cursor-pointer"
+                      >
+                        {installingCamoufox ? (
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {installingCamoufox
+                            ? 'MENGUNDUH...'
+                            : firefoxProfileInfo?.camoufox?.installed
+                              ? 'UPDATE CAMOUFOX'
+                              : 'DOWNLOAD CAMOUFOX'}
+                        </span>
+                      </button>
+                    </div>
+
+                    {firefoxProfileInfo?.camoufox?.installError && (
+                      <div className="rounded-lg border border-rose-500/40 bg-rose-950/35 px-2.5 py-1.5 font-mono text-[10px] text-rose-200">
+                        Error instalasi: {firefoxProfileInfo.camoufox.installError}
+                      </div>
+                    )}
+
+                    {/* Mode Tampilan: Headed vs Headless */}
+                    <div className="space-y-1.5 border-t border-violet-500/20 pt-2.5">
+                      <div className="font-mono text-[11px] text-zinc-300">
+                        Mode Tampilan Camoufox
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setCamoufoxHeadless(false)}
+                          className={`rounded-lg border px-2.5 py-2 text-left font-mono text-[11px] transition cursor-pointer ${
+                            !camoufoxHeadless
+                              ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200 font-semibold'
+                              : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
+                          }`}
+                        >
+                          <div>Headed (Tampil di Layar)</div>
+                          <div className="text-[10px] font-normal text-zinc-400 mt-0.5">
+                            Auto-split layar + bisa klik CAPTCHA manual
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCamoufoxHeadless(true)}
+                          className={`rounded-lg border px-2.5 py-2 text-left font-mono text-[11px] transition cursor-pointer ${
+                            camoufoxHeadless
+                              ? 'border-violet-400/60 bg-violet-500/20 text-violet-100 font-semibold'
+                              : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
+                          }`}
+                        >
+                          <div>Headless (Background)</div>
+                          <div className="text-[10px] font-normal text-zinc-400 mt-0.5">
+                            Tanpa jendela • hemat RAM/CPU VPS
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* GeoIP Toggle */}
+                    <div className="border-t border-violet-500/20 pt-2.5 space-y-1">
+                      <label className="flex items-start gap-2 font-mono text-[11px] text-violet-100 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={camoufoxUseGeoIp}
+                          onChange={(e) => setCamoufoxUseGeoIp(e.target.checked)}
+                          className="mt-0.5 accent-violet-400"
+                        />
+                        <span>
+                          <strong>Aktifkan GeoIP Otomatis</strong> (Timezone, Bahasa &amp; Lokasi
+                          otomatis cocok dengan IP Proxy)
+                        </span>
+                      </label>
+                      {camoufoxUseGeoIp && !useProxy && (
+                        <div className="pl-5 font-mono text-[10px] text-amber-300">
+                          Tips: Aktifkan Proxy di kartu #3 agar GeoIP mengikuti IP negara proxy tiap
+                          worker.
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Firefox Main / Manual / Camoufox Profile + Master Warm Profile + Userscript/Bookmarklet */}
+                {(browserVariant === 'FIREFOX_MAIN' ||
+                  browserVariant === 'FIREFOX_MANUAL' ||
+                  browserVariant === 'CAMOUFOX_MANUAL') && (
                   <div className="space-y-3">
                     <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3 space-y-2">
                       <label
@@ -841,12 +980,18 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       </div>
                     </div>
 
-                    {/* Firefox Manual Autofill Tools (Userscript + Draggable Bookmarklet) */}
-                    {browserVariant === 'FIREFOX_MANUAL' && manualBookmarkletHref && (
+                    {/* Firefox Manual / Camoufox Autofill Tools (Userscript + Draggable Bookmarklet) */}
+                    {(browserVariant === 'FIREFOX_MANUAL' ||
+                      browserVariant === 'CAMOUFOX_MANUAL') &&
+                      manualBookmarkletHref && (
                       <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3 space-y-2.5">
                         <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
                           <Flame className="h-3.5 w-3.5" />
-                          <span>Autofill &amp; Submit Otomatis (Firefox Manual — Tinggal CAPTCHA)</span>
+                          <span>
+                            Autofill &amp; Submit Otomatis (
+                            {browserVariant === 'CAMOUFOX_MANUAL' ? 'Camoufox' : 'Firefox Manual'}{' '}
+                            — Tinggal CAPTCHA)
+                          </span>
                         </div>
                         <p className="text-[11px] text-zinc-400 leading-relaxed">
                           Pasang <strong>Userscript (0-Klik)</strong> di Violentmonkey/Tampermonkey, atau tarik tombol <strong>RAGE AUTOFILL</strong> ke Bookmark Toolbar Firefox.
@@ -1214,7 +1359,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   ? `WORKER BERJALAN (${batchState.completedCount}/${batchState.totalTarget} • ${stopwatch.formattedElapsed})...`
                   : browserVariant === 'FIREFOX_MAIN'
                     ? `MULAI FIREFOX UTAMA & AUTOFILL (${workerCount} WORKER)`
-                    : `MULAI ${browserVariant} & AUTOFILL (${workerCount} WORKER)`}
+                    : browserVariant === 'CAMOUFOX_MANUAL'
+                      ? `MULAI CAMOUFOX ${camoufoxHeadless ? 'HEADLESS' : 'MANUAL'} (${workerCount} WORKER)`
+                      : `MULAI ${browserVariant} & AUTOFILL (${workerCount} WORKER)`}
               </span>
             </button>
 

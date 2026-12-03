@@ -13,6 +13,7 @@ import {
   AssistedSessionStatus,
   BatchRunState,
   BrowserVariant,
+  CamoufoxStatus,
   ProxyDistributionMode,
   ChromeExtensionInfo,
   FirefoxProfileInfo,
@@ -103,6 +104,13 @@ export function App() {
   const [useMasterWarmProfile, setUseMasterWarmProfile] = useState<boolean>(
     () => savedCfg.useMasterWarmProfile ?? true
   );
+  const [camoufoxUseGeoIp, setCamoufoxUseGeoIp] = useState<boolean>(
+    () => savedCfg.camoufoxUseGeoIp ?? true
+  );
+  const [camoufoxHeadless, setCamoufoxHeadless] = useState<boolean>(
+    () => Boolean(savedCfg.camoufoxHeadless)
+  );
+  const [installingCamoufox, setInstallingCamoufox] = useState(false);
   const [syncingMasterProfile, setSyncingMasterProfile] = useState(false);
   const [resettingWorkerProfiles, setResettingWorkerProfiles] = useState(false);
   const [chromeExtInfo, setChromeExtInfo] = useState<ChromeExtensionInfo | null>(null);
@@ -737,6 +745,7 @@ export function App() {
         | 'HPROXY_IMPORT'
         | 'SYNC_MASTER_PROFILE'
         | 'RESET_PROFILES'
+        | 'INSTALL_CAMOUFOX'
         | 'GET_STATE',
       payload: Record<string, unknown> = {}
     ): Promise<{ commandId: string; ok: boolean; data?: T; node: RemoteWorkerNode | null }> => {
@@ -1300,6 +1309,8 @@ export function App() {
           browserVariant,
           customFirefoxProfilePath,
           useMasterWarmProfile,
+          camoufoxUseGeoIp,
+          camoufoxHeadless,
           useProxy,
           proxyText,
           proxyDataSaver,
@@ -1329,6 +1340,8 @@ export function App() {
     browserVariant,
     customFirefoxProfilePath,
     useMasterWarmProfile,
+    camoufoxUseGeoIp,
+    camoufoxHeadless,
     useProxy,
     proxyText,
     proxyDataSaver,
@@ -1541,6 +1554,81 @@ export function App() {
     }
     setProxyText(val);
   };
+
+  const handleInstallCamoufox = async (replace = false) => {
+    if (installingCamoufox) return;
+    setInstallingCamoufox(true);
+    try {
+      if (isControllingRemote && selectedRemoteNode) {
+        const res = await dispatchRemoteVpsCommand<CamoufoxStatus>(
+          selectedRemoteNode.nodeId,
+          'INSTALL_CAMOUFOX',
+          { replace }
+        );
+        const st = res.data;
+        showToast(
+          'success',
+          st?.installing
+            ? `[${selectedRemoteNode.vpsLabel}] Mengunduh binary Camoufox (~1,27 GB) di background...`
+            : st?.installed
+              ? `[${selectedRemoteNode.vpsLabel}] Camoufox siap digunakan (${st.version ?? 'terpasang'}).`
+              : `[${selectedRemoteNode.vpsLabel}] Permintaan instalasi Camoufox dikirim.`
+        );
+        return;
+      }
+
+      const res = await api.request<CamoufoxStatus>('/registration/camoufox/install', {
+        method: 'POST',
+        body: JSON.stringify({ replace }),
+      });
+      setFirefoxProfileInfo((prev) => (prev ? { ...prev, camoufox: res.data } : prev));
+      if (res.data.installing) {
+        showToast(
+          'success',
+          'Mengunduh Camoufox (~1,27 GB) di background. Status akan diperbarui otomatis saat selesai.'
+        );
+      } else if (res.data.installed) {
+        showToast('success', `Camoufox sudah siap (${res.data.version ?? 'terpasang'}).`);
+      }
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Gagal memulai unduhan Camoufox'
+      );
+    } finally {
+      setInstallingCamoufox(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!user || isControllingRemote || !firefoxProfileInfo?.camoufox?.installing) {
+      return;
+    }
+    let active = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await api.request<CamoufoxStatus>('/registration/camoufox-info');
+        if (!active) return;
+        setFirefoxProfileInfo((prev) => (prev ? { ...prev, camoufox: res.data } : prev));
+        if (!res.data.installing) {
+          if (res.data.installed && !res.data.installError) {
+            showToast(
+              'success',
+              `Camoufox berhasil dipasang (${res.data.version ?? 'siap'}) dan siap digunakan!`
+            );
+          } else if (res.data.installError) {
+            showToast('error', `Gagal memasang Camoufox: ${res.data.installError}`);
+          }
+        }
+      } catch {
+        // ignore transient poll errors while downloading
+      }
+    }, 2500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [user, isControllingRemote, firefoxProfileInfo?.camoufox?.installing, showToast]);
 
   const handleSyncMasterFirefoxProfile = async () => {
     setSyncingMasterProfile(true);
@@ -1943,11 +2031,15 @@ export function App() {
             clearProfileBeforeRun:
               browserVariant === 'FIREFOX_MAIN' ? false : clearProfileBeforeRun,
             customFirefoxProfilePath:
-              (browserVariant === 'FIREFOX_MAIN' || browserVariant === 'FIREFOX_MANUAL') &&
+              (browserVariant === 'FIREFOX_MAIN' ||
+                browserVariant === 'FIREFOX_MANUAL' ||
+                browserVariant === 'CAMOUFOX_MANUAL') &&
               remotePath
                 ? remotePath
                 : undefined,
             useMasterWarmProfile,
+            camoufoxUseGeoIp,
+            camoufoxHeadless,
             useProxy: effectiveUseProxy,
             proxyList,
             proxyDataSaver,
@@ -1992,11 +2084,15 @@ export function App() {
           clearProfileBeforeRun:
             browserVariant === 'FIREFOX_MAIN' ? false : clearProfileBeforeRun,
           customFirefoxProfilePath:
-            (browserVariant === 'FIREFOX_MAIN' || browserVariant === 'FIREFOX_MANUAL') &&
+            (browserVariant === 'FIREFOX_MAIN' ||
+              browserVariant === 'FIREFOX_MANUAL' ||
+              browserVariant === 'CAMOUFOX_MANUAL') &&
             customFirefoxProfilePath.trim()
               ? customFirefoxProfilePath.trim()
               : undefined,
           useMasterWarmProfile,
+          camoufoxUseGeoIp,
+          camoufoxHeadless,
           useProxy,
           proxyList,
           proxyDataSaver,
@@ -2717,6 +2813,14 @@ export function App() {
           setCustomFirefoxProfilePath={setEffectiveCustomFirefoxPath}
           useMasterWarmProfile={useMasterWarmProfile}
           setUseMasterWarmProfile={setUseMasterWarmProfile}
+          camoufoxUseGeoIp={camoufoxUseGeoIp}
+          setCamoufoxUseGeoIp={setCamoufoxUseGeoIp}
+          camoufoxHeadless={camoufoxHeadless}
+          setCamoufoxHeadless={setCamoufoxHeadless}
+          installingCamoufox={
+            installingCamoufox || Boolean(effectiveFirefoxProfileInfo?.camoufox?.installing)
+          }
+          onInstallCamoufox={(replace) => void handleInstallCamoufox(replace)}
           syncingMasterProfile={syncingMasterProfile}
           onSyncMasterProfile={() => void handleSyncMasterFirefoxProfile()}
           chromeExtInfo={chromeExtInfo}

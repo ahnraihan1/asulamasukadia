@@ -23,6 +23,7 @@ import {
   win32HelperDaemon,
   WindowRect,
 } from './windowTiling.js';
+import { serializeFirefoxPrefLine } from './camoufoxService.js';
 
 export interface OpenedFirefoxHandle {
   pid: number | null;
@@ -43,12 +44,31 @@ export function openFirefoxNormally(params: {
   forceIsolatedInstance?: boolean;
   dataSaver?: boolean;
   tileRect?: WindowRect | null;
+  headless?: boolean;
+  isCamoufox?: boolean;
+  extraEnv?: Record<string, string>;
+  extraUserPrefs?: Record<string, unknown>;
 }): OpenedFirefoxHandle {
   const userJsPath = path.join(params.profileDir, 'user.js');
-  const isWorkerCopy = params.profileDir.toLowerCase().includes('firefox_main_sync_worker_');
-  const isolated = Boolean(params.proxyServer || params.forceIsolatedInstance || isWorkerCopy);
+  const lowerProf = params.profileDir.toLowerCase();
+  const isWorkerCopy =
+    lowerProf.includes('firefox_main_sync_worker_') || lowerProf.includes('camoufox_sync_worker_');
+  const isCamoufox =
+    Boolean(params.isCamoufox) ||
+    path.basename(params.executablePath).toLowerCase().includes('camoufox');
+  const isolated = Boolean(
+    params.proxyServer || params.forceIsolatedInstance || isWorkerCopy || isCamoufox || params.headless
+  );
   const dataSaver = params.dataSaver ?? true;
   const prefsLines: string[] = [];
+
+  if (params.extraUserPrefs) {
+    for (const [k, v] of Object.entries(params.extraUserPrefs)) {
+      if (k.startsWith('network.proxy.')) continue;
+      const line = serializeFirefoxPrefLine(k, v);
+      if (line) prefsLines.push(line);
+    }
+  }
 
   if (params.proxyServer) {
     try {
@@ -83,7 +103,10 @@ export function openFirefoxNormally(params: {
 
   if (isolated) {
     prefsLines.push(...buildFirefoxDisableWebAuthnPrefs());
-    prefsLines.push(...buildFirefoxUniqueAccountFingerprintPrefs());
+    // Untuk Camoufox, identitas CPU/bahasa/geo/WebGL/Canvas diatur langsung oleh C++ MaskConfig (`CAMOU_CONFIG_*`)
+    if (!isCamoufox) {
+      prefsLines.push(...buildFirefoxUniqueAccountFingerprintPrefs());
+    }
     prefsLines.push(...buildFirefoxDataSaverPrefs(dataSaver));
   }
 
@@ -98,18 +121,31 @@ export function openFirefoxNormally(params: {
     }
   }
 
+  const spawnEnv = params.extraEnv ? { ...process.env, ...params.extraEnv } : undefined;
+  const winProcName: 'firefox.exe' | 'camoufox.exe' = isCamoufox ? 'camoufox.exe' : 'firefox.exe';
+
   if (isolated) {
     const jitteredRect = applyWindowRectAccountJitter(params.tileRect ?? null);
-    patchFirefoxXulstoreRect(params.profileDir, jitteredRect);
-    const child = spawn(
-      params.executablePath,
-      ['-no-remote', '-new-instance', '-profile', params.profileDir, params.url],
-      { detached: true, stdio: 'ignore' }
-    );
+    if (!params.headless) {
+      patchFirefoxXulstoreRect(params.profileDir, jitteredRect);
+    }
+    const cliArgs = [
+      '-no-remote',
+      '-new-instance',
+      ...(params.headless ? ['-headless'] : []),
+      '-profile',
+      params.profileDir,
+      params.url,
+    ];
+    const child = spawn(params.executablePath, cliArgs, {
+      detached: true,
+      stdio: 'ignore',
+      ...(spawnEnv ? { env: spawnEnv } : {}),
+    });
     child.unref();
-    if (params.tileRect) {
+    if (params.tileRect && !params.headless) {
       void applyWin32WindowRect({
-        processName: 'firefox.exe',
+        processName: winProcName,
         matchToken: isWorkerCopy ? path.basename(params.profileDir) : undefined,
         spawnedPid: child.pid ?? null,
         rect: jitteredRect,
@@ -129,11 +165,12 @@ export function openFirefoxNormally(params: {
   const child = spawn(params.executablePath, args, {
     detached: true,
     stdio: 'ignore',
+    ...(spawnEnv ? { env: spawnEnv } : {}),
   });
   child.unref();
-  if (params.tileRect) {
+  if (params.tileRect && !params.headless) {
     void applyWin32WindowRect({
-      processName: 'firefox.exe',
+      processName: winProcName,
       spawnedPid: child.pid ?? null,
       rect: params.tileRect,
     });
@@ -174,8 +211,13 @@ export async function closeFirefoxManualInstance(params: {
   spawnedPid?: number | null;
   usedIsolatedInstance?: boolean;
   wasMainProfileLockedBeforeLaunch?: boolean;
+  processName?: 'firefox.exe' | 'camoufox.exe';
 }): Promise<boolean> {
-  const isWorkerCopy = params.profileDir.toLowerCase().includes('firefox_main_sync_worker_');
+  const lowerProf = params.profileDir.toLowerCase();
+  const isCamoufoxCopy = lowerProf.includes('camoufox_sync_worker_');
+  const isWorkerCopy = lowerProf.includes('firefox_main_sync_worker_') || isCamoufoxCopy;
+  const procName: 'firefox.exe' | 'camoufox.exe' =
+    params.processName ?? (isCamoufoxCopy ? 'camoufox.exe' : 'firefox.exe');
   const canSafelyCloseWholeProcess =
     isWorkerCopy || params.usedIsolatedInstance || !params.wasMainProfileLockedBeforeLaunch;
 
@@ -187,7 +229,7 @@ export async function closeFirefoxManualInstance(params: {
     const matchToken = isWorkerCopy ? path.basename(params.profileDir) : params.profileDir;
     const rootPid = params.spawnedPid && params.spawnedPid > 0 ? params.spawnedPid : null;
 
-    // 1. Jalur cepat native tanpa PowerShell/WMI bila PID proses Firefox diketahui
+    // 1. Jalur cepat native tanpa PowerShell/WMI bila PID proses Firefox/Camoufox diketahui
     if (rootPid) {
       await execTaskkillAsync(['/PID', String(rootPid)]);
       if (await waitForProfileUnlock(params.profileDir, 2800, 180)) {
@@ -202,7 +244,7 @@ export async function closeFirefoxManualInstance(params: {
 
     // 2. Fallback melalui 1 daemon PowerShell persisten jika PID launcher sempat beralih
     await win32HelperDaemon.send(
-      { cmd: 'close_by_token', token: matchToken, rootPid, force: false },
+      { cmd: 'close_by_token', procName, token: matchToken, rootPid, force: false },
       3500
     );
     if (await waitForProfileUnlock(params.profileDir, 2400, 200)) {
@@ -211,7 +253,7 @@ export async function closeFirefoxManualInstance(params: {
     }
 
     await win32HelperDaemon.send(
-      { cmd: 'close_by_token', token: matchToken, rootPid, force: true },
+      { cmd: 'close_by_token', procName, token: matchToken, rootPid, force: true },
       3500
     );
     return waitForProfileUnlock(params.profileDir, 1800, 200);
