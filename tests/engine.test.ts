@@ -5349,6 +5349,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(basSrc).toContain(
           '{ screen: fingerprintProfile.screen, deviceScaleFactor: 1 }'
         );
+        expect(basSrc).toContain('chromiumSandbox: useChromiumSandbox');
         expect(basSrc).toContain("cdp.send('Network.setUserAgentOverride', cdpUaOverride)");
         expect(basSrc).toContain('readContextRoblosecurity');
       } finally {

@@ -2347,10 +2347,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         if (loadPaths.length > 0) {
           channelArgs.push(`--load-extension=${loadPaths.join(',')}`);
         }
+        const useChromiumSandbox =
+          process.platform !== 'linux' ||
+          (typeof process.getuid === 'function' ? process.getuid() !== 0 : true);
         const ctx = await this.withBrowserLaunchGate(async () => {
           const launchedCtx = await chromium.launchPersistentContext(profileDir, {
             headless: useHeadless,
             channel: item.channel,
+            chromiumSandbox: useChromiumSandbox,
             proxy: proxyOption,
             // PENTING: Playwright melarang deviceScaleFactor bersama viewport: null (memicu crash instan di mode Headed!)
             viewport: useHeadless && fingerprintProfile ? fingerprintProfile.viewport : null,
@@ -2366,6 +2370,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               : {}),
             ignoreDefaultArgs: [
               ...(isChromeFingerprint ? ['--enable-automation'] : []),
+              ...(useChromiumSandbox ? ['--no-sandbox'] : []),
               '--disable-extensions',
               '--disable-component-extensions-with-background-pages',
             ],
