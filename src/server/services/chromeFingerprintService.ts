@@ -936,7 +936,7 @@ async function waitForDevToolsActivePort(
   throw new Error('Timeout menunggu DevToolsActivePort Chrome (--app CDP)');
 }
 
-function sanitizeChromeWorkerProfileBeforeLaunch(profileDir: string): void {
+export function sanitizeChromeWorkerProfileBeforeLaunch(profileDir: string): void {
   for (const lockName of [
     'DevToolsActivePort',
     'SingletonLock',

@@ -6,6 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
+import { env } from '../config/env.js';
 import { db, GeneratedAccountDataRecord } from '../db/index.js';
 import { CredentialVault } from '../vault/credentialVault.js';
 import { RegistrationService } from './registrationService.js';
@@ -13,9 +14,13 @@ import { JobManager } from '../queue/jobManager.js';
 import { GeneratorService, GeneratedCandidateDTO } from './generatorService.js';
 import {
   buildFingerprintChromiumLaunchArgs,
+  closeFingerprintChromiumProcess,
   ensureBundledChromiumExtensionsPrepared,
+  ensureChromiumRageAutofillAddon,
   FingerprintChromiumService,
   FingerprintChromiumStatus,
+  OpenedFingerprintChromiumHandle,
+  openFingerprintChromiumNormally,
   syncWorkerOmoExtensionSettingsState,
   wipeChromiumHistoryKeepExtensions,
 } from './fingerprintChromiumService.js';
@@ -310,6 +315,10 @@ export class BrowserAssistService {
   private static activeMarionetteSessions = new Map<string, FirefoxMarionetteSession>();
   private static persistentManualBridges = new Map<number, LocalProxyBridge>();
   private static persistentChromeAppWorkers = new Map<number, PersistentChromeAppWorker>();
+  private static activeFingerprintChromiumHandles = new Map<
+    number,
+    { handle: OpenedFingerprintChromiumHandle; profileDir: string }
+  >();
   private static manualHomeRedirectSignals = new Map<number, number>();
   private static manualCapturedCookies = new Map<number, { at: number; cookie: string }>();
   private static manualErrorSignals = new Map<number, { at: number; reason: string }>();
@@ -2230,8 +2239,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
   private static async closeAllPersistentChromeAppWorkers(): Promise<void> {
     const sessions = Array.from(this.persistentChromeAppWorkers.values());
     this.persistentChromeAppWorkers.clear();
-    if (sessions.length === 0) return;
-    await Promise.all(sessions.map((s) => closePersistentChromeAppWorker(s).catch(() => { })));
+    const fpHandles = Array.from(this.activeFingerprintChromiumHandles.values());
+    this.activeFingerprintChromiumHandles.clear();
+    await Promise.all([
+      ...sessions.map((s) => closePersistentChromeAppWorker(s).catch(() => { })),
+      ...fpHandles.map((entry) =>
+        closeFingerprintChromiumProcess(entry.handle, entry.profileDir).catch(() => { })
+      ),
+    ]);
   }
 
   private static async launchIsolatedWorkerContext(params: {
@@ -3569,6 +3584,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       });
     }
 
+    if (variant === 'FINGERPRINT_CHROMIUM') {
+      return this.executeFingerprintChromiumManualRegistration(params);
+    }
+
     const installedFirefoxExe = detectInstalledFirefoxExecutable();
     if (
       variant === 'FIREFOX_MAIN' ||
@@ -3590,7 +3609,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const releaseOrParkSession = async (keepAliveForReuse: boolean): Promise<void> => {
       if (reusableChromeApp) {
         const shouldKeepAlive =
-          variant !== 'FINGERPRINT_CHROMIUM' &&
           keepAliveForReuse &&
           this.batchState.running &&
           !this.stopRequested &&
@@ -3599,15 +3617,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           await parkChromeAppWorkerIdle(reusableChromeApp);
           return;
         }
-        const profDirToWipe = reusableChromeApp.profileDir;
         if (this.persistentChromeAppWorkers.get(workerId) === reusableChromeApp) {
           this.persistentChromeAppWorkers.delete(workerId);
         }
         await closePersistentChromeAppWorker(reusableChromeApp).catch(() => { });
         reusableChromeApp = null;
-        if (variant === 'FINGERPRINT_CHROMIUM') {
-          wipeChromiumHistoryKeepExtensions(profDirToWipe);
-        }
         return;
       }
       if (context) {
@@ -4052,6 +4066,380 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           this.persistentChromeAppWorkers.delete(workerId);
           await closePersistentChromeAppWorker(appSess).catch(() => { });
         }
+        const b = this.persistentManualBridges.get(workerId);
+        if (b) {
+          b.close();
+          this.persistentManualBridges.delete(workerId);
+        }
+      }
+    }
+  }
+
+  /**
+   * Mode MANUAL NON-CDP untuk Fingerprint Chromium (`adryfish/fingerprint-chromium`):
+   * Arsitektur 100% sama persis dengan Camoufox — dibuka biasa lewat CLI TANPA Playwright,
+   * TANPA `--remote-debugging-port`, TANPA `--app=`, TANPA `--disable-quic`:
+   * - 1 Akun = 1 Proxy Sticky + 1 Seed C++ Baru (`--fingerprint=<seed>`) + GeoIP (`--timezone`, `--lang`, `--accept-lang`)
+   * - 0 History & 0 Cookie situs (hanya ekstensi: OMOcaptcha MV3 + Violentmonkey MV3 + RAGE Autofill MV3 bawaan)
+   * - Autofill 0-Klik, tangkap `.ROBLOSECURITY` (HttpOnly) instan via `chrome.cookies.onChanged`,
+   *   fast-abort modal "Please try again" / Step 2 error / `roblox.cn`, & stop instan `/home`.
+   */
+  private static async executeFingerprintChromiumManualRegistration(params: {
+    candidate: GeneratedAccountDataRecord;
+    password: string;
+    performedById: string | null;
+    workerId: number;
+    totalWorkers?: number;
+    tileRect?: WindowRect | null;
+    fingerprintChromiumUseGeoIp?: boolean;
+    fingerprintChromiumHeadless?: boolean;
+    proxy: ParsedProxy | null;
+    proxyDataSaver?: boolean;
+    proxyBlockHeavyMedia?: boolean;
+    timeoutSeconds?: number;
+    onDeadline?: (deadlineAt: number | null) => void;
+    birthDay: string;
+    birthMonth: string;
+    birthYear: string;
+    gender: 'MALE' | 'FEMALE' | 'RANDOM';
+  }): Promise<AssistedSessionStatus> {
+    const { candidate, password, performedById, workerId, proxy } = params;
+    const dataSaver = params.proxyDataSaver ?? true;
+    const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const useGeoIp = params.fingerprintChromiumUseGeoIp ?? true;
+    const useHeadless = Boolean(params.fingerprintChromiumHeadless);
+    const fpDet = FingerprintChromiumService.detectExecutable();
+
+    if (!fpDet.installed || !fpDet.executablePath) {
+      return this.updateStatus(candidate.id, {
+        candidateId: candidate.id,
+        candidateUsername: candidate.candidate_username,
+        workerId,
+        browserVariant: 'FINGERPRINT_CHROMIUM',
+        status: 'ERROR',
+        message:
+          'Binary Fingerprint Chromium belum terpasang. Klik tombol "DOWNLOAD FINGERPRINT CHROMIUM" di panel Browser terlebih dahulu.',
+      });
+    }
+
+    // Pastikan proses sisa worker sebelumnya pada slot ini sudah benar-benar tertutup
+    const prevEntry = this.activeFingerprintChromiumHandles.get(workerId);
+    if (prevEntry) {
+      this.activeFingerprintChromiumHandles.delete(workerId);
+      await closeFingerprintChromiumProcess(prevEntry.handle, prevEntry.profileDir).catch(() => {});
+    }
+
+    const fpProfileDir = this.prepareWorkerProfileDir('FINGERPRINT_CHROMIUM', workerId, false, false);
+
+    // 1) Pre-check proxy + GeoIP lookup paralel
+    let localBridge: LocalProxyBridge | null = null;
+    let geo: Awaited<ReturnType<typeof resolveGeoIpProfileForProxy>> = null;
+    if (proxy) {
+      localBridge = await this.getOrStartWorkerBridge(workerId, proxy, {
+        dataSaver,
+        blockHeavyMedia,
+      });
+      if (localBridge && !this.stopRequested) {
+        this.updateStatus(candidate.id, {
+          candidateId: candidate.id,
+          candidateUsername: candidate.candidate_username,
+          workerId,
+          browserVariant: 'FINGERPRINT_CHROMIUM',
+          proxyUsed: proxy.display,
+          status: 'LAUNCHING',
+          message: `Worker #${workerId}: Pre-check IP proxy (anti-roblox.cn)...`,
+        });
+        const [precheck, maybeGeo] = await Promise.all([
+          localBridge.precheckRobloxAccess({
+            maxRotations: 8,
+            timeoutMs: 6500,
+          }),
+          useGeoIp ? resolveGeoIpProfileForProxy(localBridge.url, 4500).catch(() => null) : Promise.resolve(null),
+        ]);
+        if (this.stopRequested) {
+          return this.updateStatus(candidate.id, {
+            status: 'CANCELED',
+            message: `Worker #${workerId}: Dihentikan saat pre-check proxy.`,
+          });
+        }
+        if (!precheck.ok) {
+          return this.updateStatus(candidate.id, {
+            status: 'ERROR',
+            message: `Worker #${workerId}: Pre-check gagal (${precheck.reason || 'IP China / proxy mati'}) setelah ${precheck.rotated + 1} IP — batal buka Fingerprint Chromium!`,
+          });
+        }
+        if (precheck.rotated === 0 && maybeGeo) {
+          geo = maybeGeo;
+        } else if (useGeoIp) {
+          geo = await resolveGeoIpProfileForProxy(localBridge.url, 4500).catch(() => null);
+        }
+      }
+    }
+
+    const effectiveProxyUrl = localBridge ? localBridge.url : proxy ? proxy.server : null;
+
+    // 2) Bersihkan 100% history/cookie/storage situs + siapkan ekstensi MV3 (OMOcaptcha + Violentmonkey + RAGE Autofill w<N>)
+    wipeChromiumHistoryKeepExtensions(fpProfileDir);
+    const bundledChromExt = ensureBundledChromiumExtensionsPrepared(
+      this.getSavedCamoufoxOmoKeyRaw()
+    );
+    syncWorkerOmoExtensionSettingsState(fpProfileDir, bundledChromExt.omoKeyHash);
+    const rageAutofillDir = ensureChromiumRageAutofillAddon(
+      `http://127.0.0.1:${env.PORT || 4000}`,
+      workerId,
+      dataSaver
+    );
+    const fpExtInfo = this.syncChromeExtensionsToWorkerProfile(fpProfileDir);
+    const loadExtensionPaths = Array.from(
+      new Set([
+        ...(bundledChromExt.omoDir ? [bundledChromExt.omoDir] : []),
+        ...(bundledChromExt.violentmonkeyDir ? [bundledChromExt.violentmonkeyDir] : []),
+        rageAutofillDir,
+        ...fpExtInfo.extensions
+          .filter((e) => e.source === 'CUSTOM_DIR')
+          .map((e) => e.path),
+      ])
+    );
+
+    const fpLaunch = buildFingerprintChromiumLaunchArgs({
+      geo,
+      brand: 'Chrome',
+      installedVersion: fpDet.version,
+    });
+    const label = `FINGERPRINT CHROMIUM C++ (${useHeadless ? 'Headless' : 'Manual Non-CDP'} · Seed:${fpLaunch.seed})`;
+
+    // 3) Siapkan payload autofill & luncurkan Fingerprint Chromium 100% NON-CDP via launch gate
+    const preparedSession = await this.withBrowserLaunchGate(async () => {
+      const normalizedPayload = this.normalizeSignupPayload({
+        birthMonth: params.birthMonth,
+        birthDay: params.birthDay,
+        birthYear: params.birthYear,
+        username: candidate.candidate_username,
+        gender: params.gender,
+        password,
+      });
+      this.workerMutatedUsernames.delete(workerId);
+      this.activeAutofillTargets.set(workerId, {
+        ...normalizedPayload,
+        workerId,
+        candidateId: candidate.id,
+        proxyDataSaver: dataSaver,
+      });
+
+      const sessionStart = Date.now();
+      this.manualHomeRedirectSignals.set(workerId, 0);
+      this.manualCapturedCookies.delete(workerId);
+      this.manualErrorSignals.delete(workerId);
+
+      this.updateStatus(candidate.id, {
+        candidateId: candidate.id,
+        candidateUsername: candidate.candidate_username,
+        workerId,
+        browserVariant: label,
+        profileDir: fpProfileDir,
+        proxyUsed: proxy ? proxy.display : null,
+        status: 'FORM_FILLED_WAITING_HUMAN',
+        message: `Worker #${workerId}: Membuka Fingerprint Chromium C++${useHeadless ? ' Headless' : ''}${geo ? ` + GeoIP (${geo.countryCode}/${geo.timezone})` : ''} [Seed:${fpLaunch.seed}] (${candidate.candidate_username})...`,
+      });
+
+      const handle = openFingerprintChromiumNormally({
+        executablePath: fpDet.executablePath!,
+        profileDir: fpProfileDir,
+        url: RegistrationService.OFFICIAL_ROBLOX_SIGNUP_URL,
+        workerId,
+        proxyServer: effectiveProxyUrl,
+        dataSaver,
+        headless: useHeadless,
+        tileRect: useHeadless ? null : (params.tileRect ?? null),
+        extraArgs: fpLaunch.args,
+        loadExtensionPaths,
+      });
+      this.activeFingerprintChromiumHandles.set(workerId, { handle, profileDir: fpProfileDir });
+      if ((params.totalWorkers ?? 1) >= 6) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      return { handle, sessionStart };
+    });
+
+    let launchedHandle: OpenedFingerprintChromiumHandle | null = preparedSession.handle;
+    const sessionStartMs = preparedSession.sessionStart;
+    const totalWorkers = Math.max(1, params.totalWorkers ?? 1);
+    const timeoutSec = params.timeoutSeconds !== undefined ? Math.max(0, params.timeoutSeconds) : 120;
+    const timeoutMs = timeoutSec > 0 ? timeoutSec * 1000 : 60 * 60 * 1000;
+    const deadline = Date.now() + timeoutMs;
+    params.onDeadline?.(timeoutSec > 0 ? deadline : null);
+
+    try {
+      let cookie: string | null = null;
+      let timedOut = false;
+      let fastErrorReason: string | null = null;
+      const pollIntervalMs = totalWorkers <= 15 ? 500 : totalWorkers <= 30 ? 750 : 1000;
+      const initialUpstreamPayloadBytes = localBridge ? localBridge.getStats().upstreamPayloadBytes : 0;
+      const whiteScreenStallMs = Math.min(35_000, 26_000 + totalWorkers * 250);
+
+      while (!this.stopRequested) {
+        if (Date.now() >= deadline) {
+          timedOut = true;
+          break;
+        }
+        const remainingMs = Math.max(10, deadline - Date.now());
+        await this.waitForHomeRedirectSignal(
+          workerId,
+          Math.min(pollIntervalMs, remainingMs),
+          sessionStartMs
+        );
+        const nowMs = Date.now();
+
+        // 1) Jalur instan 0ms: cookie dikirim langsung dari memori background service worker MV3 (chrome.cookies.onChanged / manual-home-signal)
+        const directCookie = this.consumeManualCapturedCookie(
+          workerId,
+          sessionStartMs,
+          totalWorkers <= 1
+        );
+        if (directCookie && this.claimFreshCapturedCookie(directCookie)) {
+          cookie = directCookie;
+          this.activeAutofillTargets.delete(workerId);
+          break;
+        }
+
+        // 2) Jika sinyal /home masuk namun cookie belum sempat terkirim, tunggu singkat (maks 1,5 dtk)
+        const sawHomeSig =
+          (this.manualHomeRedirectSignals.get(workerId) ?? 0) >= sessionStartMs ||
+          (totalWorkers <= 1 && (this.manualHomeRedirectSignals.get(0) ?? 0) >= sessionStartMs);
+        if (sawHomeSig) {
+          const flushUntil = Date.now() + 1500;
+          while (!cookie && Date.now() < flushUntil && !this.stopRequested) {
+            const lateDirect = this.consumeManualCapturedCookie(
+              workerId,
+              sessionStartMs,
+              totalWorkers <= 1
+            );
+            if (lateDirect && this.claimFreshCapturedCookie(lateDirect)) {
+              cookie = lateDirect;
+              this.activeAutofillTargets.delete(workerId);
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          if (cookie) break;
+        }
+
+        // 3) Fast-abort instan saat modal "Please try again", Step 2 unknown error, atau roblox.cn terdeteksi
+        const fastErr = this.consumeManualSignupError(workerId, sessionStartMs, totalWorkers <= 1);
+        if (fastErr) {
+          fastErrorReason = fastErr;
+          this.activeAutofillTargets.delete(workerId);
+          break;
+        }
+
+        // 4) Fast-abort layar putih / proxy stall
+        if (localBridge && timeoutSec !== 0 && nowMs - sessionStartMs >= whiteScreenStallMs) {
+          const contactedAutofill = (this.lastAutofillContactAt.get(workerId) ?? 0) >= sessionStartMs;
+          const gainedPayloadBytes = Math.max(
+            0,
+            localBridge.getStats().upstreamPayloadBytes - initialUpstreamPayloadBytes
+          );
+          if (!contactedAutofill && gainedPayloadBytes < 8192) {
+            fastErrorReason = `Layar putih / proxy stall > ${Math.round(whiteScreenStallMs / 1000)} dtk tanpa respons dari www.roblox.com (${gainedPayloadBytes} B)`;
+            this.activeAutofillTargets.delete(workerId);
+            break;
+          }
+        }
+
+        // 5) Deteksi bila user menutup jendela secara manual (hanya setelah grace 6 detik startup)
+        if (launchedHandle?.exited && nowMs - sessionStartMs > 6000) {
+          break;
+        }
+      }
+
+      params.onDeadline?.(null);
+
+      // Penyelamatan cookie terakhir sebelum tutup
+      if (!cookie && !fastErrorReason) {
+        const rescued = this.consumeManualCapturedCookie(
+          workerId,
+          sessionStartMs,
+          totalWorkers <= 1
+        );
+        if (rescued && this.claimFreshCapturedCookie(rescued)) {
+          cookie = rescued;
+        }
+      }
+
+      if (!cookie) {
+        const handleToClose = launchedHandle;
+        launchedHandle = null;
+        this.activeFingerprintChromiumHandles.delete(workerId);
+        await closeFingerprintChromiumProcess(handleToClose, fpProfileDir);
+        wipeChromiumHistoryKeepExtensions(fpProfileDir);
+        return this.updateStatus(candidate.id, {
+          status: fastErrorReason ? 'ERROR' : timedOut ? 'TIMEOUT' : 'CANCELED',
+          message: fastErrorReason
+            ? `Worker #${workerId}: Fast-abort (${fastErrorReason}) — langsung tutup Chromium & ganti IP!`
+            : timedOut
+              ? `Worker #${workerId}: Batas waktu ${timeoutSec} detik habis (${candidate.candidate_username}) — Chromium ditutup.`
+              : `Worker #${workerId}: Fingerprint Chromium ditutup / dihentikan sebelum selesai (${candidate.candidate_username}).`,
+        });
+      }
+
+      const mutatedUsername = this.consumeMutatedWorkerUsername(workerId, candidate.id);
+      const handleToClose = launchedHandle;
+      launchedHandle = null;
+      this.activeFingerprintChromiumHandles.delete(workerId);
+
+      // Tutup Chromium SEGERA secara paralel dengan verifikasi username Roblox (persis Camoufox)
+      const [authInfo] = await Promise.all([
+        this.fetchAuthenticatedRobloxUser(cookie, localBridge?.url),
+        closeFingerprintChromiumProcess(handleToClose, fpProfileDir),
+      ]);
+      const finalUsername = authInfo.name || mutatedUsername || candidate.candidate_username;
+      const finalUserId = authInfo.id || this.generateFallbackRobloxUserId();
+      const formattedLine = `${finalUsername}:${password}:${cookie}`;
+
+      const confirmed = RegistrationService.confirmRegistration(candidate.id, {
+        robloxUserId: finalUserId,
+        robloxUsername: finalUsername,
+        cookie,
+        category: 'STANDARD',
+        verificationStatus: 'VERIFIED',
+        notes: `Registered via ${label} Worker #${workerId}${proxy ? ` (Proxy: ${proxy.display})` : ''}`,
+        tags: [
+          'fingerprint-chromium',
+          useHeadless ? 'headless' : 'headed',
+          `worker-${workerId}`,
+        ],
+        performedById,
+      });
+
+      this.appendExportFile(formattedLine);
+      wipeChromiumHistoryKeepExtensions(fpProfileDir);
+
+      return this.updateStatus(candidate.id, {
+        status: 'COMPLETED',
+        message: `Worker #${workerId}: Registrasi berhasil (${finalUsername})! Chromium ditutup & membuka akun berikutnya...`,
+        robloxUserId: finalUserId,
+        robloxUsername: finalUsername,
+        accountId: confirmed.account.id,
+        formattedOutput: formattedLine,
+      });
+    } catch (err) {
+      if (launchedHandle) {
+        const h = launchedHandle;
+        launchedHandle = null;
+        this.activeFingerprintChromiumHandles.delete(workerId);
+        await closeFingerprintChromiumProcess(h, fpProfileDir).catch(() => {});
+      }
+      wipeChromiumHistoryKeepExtensions(fpProfileDir);
+      return this.updateStatus(candidate.id, {
+        status: 'ERROR',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      params.onDeadline?.(null);
+      if (this.activeAutofillTargets.get(workerId)?.candidateId === candidate.id) {
+        this.activeAutofillTargets.delete(workerId);
+      }
+      if (!this.batchState.running || this.stopRequested) {
         const b = this.persistentManualBridges.get(workerId);
         if (b) {
           b.close();

@@ -41,6 +41,7 @@ import {
   buildChromiumWatcherContentScript,
   buildFingerprintChromiumLaunchArgs,
   ensureBundledChromiumExtensionsPrepared,
+  ensureChromiumRageAutofillAddon,
   FingerprintChromiumService,
   syncWorkerOmoExtensionSettingsState,
   wipeChromiumHistoryKeepExtensions,
@@ -5731,6 +5732,27 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(watcherJs).toContain('RAGE_CHROMIUM_FATAL_ERROR');
       expect(watcherJs).toContain('shadowRoot');
       expect(watcherJs).toContain('please\\s+try\\s+again');
+
+      // Verify Non-CDP Chrome MV3 RAGE Autofill addon (exact Camoufox architecture without CDP/Playwright)
+      const chromAutofillDir = ensureChromiumRageAutofillAddon('http://127.0.0.1:4000', 14, false);
+      try {
+        const afManifest = JSON.parse(
+          fs.readFileSync(path.join(chromAutofillDir, 'manifest.json'), 'utf8')
+        );
+        expect(afManifest.manifest_version).toBe(3);
+        expect(afManifest.background?.service_worker).toBe('background.js');
+        expect(afManifest.permissions).toContain('cookies');
+        const afBg = fs.readFileSync(path.join(chromAutofillDir, 'background.js'), 'utf8');
+        expect(afBg).toContain('const PINNED_WORKER_ID = 14;');
+        expect(afBg).toContain('chrome.cookies.onChanged.addListener');
+        expect(afBg).toContain('sendResponse');
+        const afContent = fs.readFileSync(path.join(chromAutofillDir, 'content.js'), 'utf8');
+        expect(afContent).toContain('var RAGE_STRIP_BG_ENABLED = false;');
+        expect(afContent).toContain('manual-autofill-json');
+        expect(afContent).toContain('manual-home-signal');
+      } finally {
+        fs.rmSync(chromAutofillDir, { recursive: true, force: true });
+      }
 
       // Reset configs.json back to clean placeholder after test
       ensureBundledChromiumExtensionsPrepared('');

@@ -1590,7 +1590,7 @@ export function buildManualUserscriptSource(
     if (!txt) return false;
     var hasTryAgain = /please\\s+try\\s+again|tente\\s+novamente|inténtalo\\s+de\\s+nuevo|coba\\s+lagi/i.test(txt);
     if (!hasTryAgain) return false;
-    return /reference\\s*id|id\\s+de\\s+referência|verify\\s+you['’]?re\\s+human|verifique\\s+(?:que|se)\\s+você\\s+é\\s+humano|hold\\s+the\\s+button|mantenha\\s+o\\s+botão\\s+pressionado|something\\s+went\\s+wrong|algo\\s+deu\\s+errado|terjadi\\s+kesalahan/i.test(txt);
+    return /reference\\s*id|id\\s+de\\s+referência|verify\\s+you['’]?re\\s+human|verifique\\s+(?:que|se)\\s+você\\s+é\\s+humano|hold\\s+the\\s+button|mantenha\\s+o\\s+botão\\s+pressionado|something\\s+went\\s+wrong|algo\\s+deu\\s+errado|terjadi\\s+kesalahan|whoops|verification\\s+failed|challenge\\s+failed|unable\\s+to\\s+verify/i.test(txt);
   }
 
   // Jika berjalan di dalam child iframe, pantau teks error "Please try again" secara ringan (0-reflow, 1500ms, maks 200 tick) lalu lapor ke window.top

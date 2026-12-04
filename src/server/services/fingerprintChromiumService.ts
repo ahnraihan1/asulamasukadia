@@ -1,11 +1,17 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
-import type { ChromeGeoIpInfo } from './chromeFingerprintService.js';
+import {
+  getChromeProxyBypassList,
+  sanitizeChromeWorkerProfileBeforeLaunch,
+  type ChromeGeoIpInfo,
+} from './chromeFingerprintService.js';
+import { buildManualUserscriptSource } from './robloxFormFiller.js';
+import { applyWin32WindowRect, type WindowRect } from './windowTiling.js';
 
 export interface FingerprintChromiumStatus {
   installed: boolean;
@@ -800,6 +806,404 @@ export function syncWorkerOmoExtensionSettingsState(profileDir: string, omoKeyHa
     fs.writeFileSync(markerPath, omoKeyHash, 'utf8');
   } catch {
     // ignore
+  }
+}
+
+/**
+ * Menghasilkan/memperbarui ekstensi Chrome Manifest V3 per-worker (`data/chrome_bundled_extensions/rage-autofill-w<N>/`)
+ * — padanan persis dari `ensureCamoufoxRageAutofillAddon` milik Camoufox — sehingga Fingerprint Chromium
+ * dapat berjalan 100% MANUAL NON-CDP (tanpa Playwright, tanpa `--remote-debugging-port`, tanpa `--app=`):
+ * - `background.js` (Service Worker MV3): menangkap `.ROBLOSECURITY` (HttpOnly) instan via `chrome.cookies.onChanged`
+ *   dan meneruskan `GM_xmlhttpRequest` dari content script ke server lokal RAGE (`127.0.0.1`).
+ * - `content.js`: menjalankan `buildManualUserscriptSource()` (autofill 0-klik V1/V2/PT-BR/TH/EN,
+ *   deteksi cepat "Please try again" + Step 2 error + roblox.cn, dan stop instan `/home`).
+ */
+export function ensureChromiumRageAutofillAddon(
+  apiBaseUrl = 'http://127.0.0.1:4000',
+  workerId?: number,
+  stripDecorativeMedia = true
+): string {
+  const validWorkerId =
+    workerId && Number.isInteger(workerId) && workerId > 0 ? workerId : null;
+  const addonDir = path.join(
+    getBundledChromeUnpackedRootDir(),
+    validWorkerId !== null ? `rage-autofill-w${validWorkerId}` : 'rage-autofill'
+  );
+  const cleanBase = apiBaseUrl.replace(/\/+$/, '');
+  const userscriptBody = buildManualUserscriptSource(cleanBase, {
+    stripDecorativeBg: stripDecorativeMedia,
+  });
+
+  const manifestJson = JSON.stringify(
+    {
+      manifest_version: 3,
+      name: validWorkerId
+        ? `RAGE Autofill Worker #${validWorkerId} (Chromium Built-in)`
+        : 'RAGE Autofill (Chromium Built-in)',
+      version: '1.6.0',
+      description:
+        'Autofill 0-Klik, tangkap cookie .ROBLOSECURITY instan, & kontrol worker Roblox untuk Fingerprint Chromium (Non-CDP)',
+      permissions: ['cookies'],
+      host_permissions: ['<all_urls>'],
+      background: {
+        service_worker: 'background.js',
+      },
+      content_scripts: [
+        {
+          matches: [
+            'https://www.roblox.com/CreateAccount*',
+            'https://www.roblox.com/createaccount*',
+            'https://www.roblox.com/*/CreateAccount*',
+            'https://www.roblox.com/*/createaccount*',
+            'https://www.roblox.com/*',
+            'https://web.roblox.com/CreateAccount*',
+            'https://web.roblox.com/createaccount*',
+            'https://web.roblox.com/*/CreateAccount*',
+            'https://web.roblox.com/*/createaccount*',
+            'https://web.roblox.com/*',
+            'https://www.roblox.com/home*',
+            'https://www.roblox.com/*/home*',
+            'https://web.roblox.com/home*',
+            'https://web.roblox.com/*/home*',
+            'https://www.roblox.cn/*',
+            'https://roblox.cn/*',
+            'http://www.roblox.cn/*',
+            'http://roblox.cn/*',
+            'https://*.px-cdn.net/*',
+            'https://*.px-cloud.net/*',
+            'https://*.perimeterx.net/*',
+            'https://*.arkoselabs.com/*',
+            'https://*.funcaptcha.com/*',
+          ],
+          js: ['content.js'],
+          run_at: 'document_start',
+          all_frames: true,
+        },
+      ],
+    },
+    null,
+    2
+  );
+
+  const backgroundJs = [
+    "'use strict';",
+    `const API_BASE_URL = ${JSON.stringify(cleanBase)};`,
+    `const PINNED_WORKER_ID = ${validWorkerId !== null ? String(validWorkerId) : 'null'};`,
+    'async function readRoblosecurityInBg() {',
+    '  try {',
+    "    const list = await chrome.cookies.getAll({ name: '.ROBLOSECURITY' });",
+    '    for (const c of list || []) {',
+    "      if (c && c.value && c.value.length > 20 && /roblox\\.com$/i.test(String(c.domain || ''))) {",
+    '        return c.value;',
+    '      }',
+    '    }',
+    '  } catch (_e) {}',
+    '  return null;',
+    '}',
+    "let lastPushedCookie = '';",
+    'async function pushCapturedCookieBg(cookieVal, source) {',
+    '  if (!cookieVal || cookieVal.length <= 20 || cookieVal === lastPushedCookie) return;',
+    '  lastPushedCookie = cookieVal;',
+    '  try {',
+    "    await fetch(API_BASE_URL + '/api/v1/registration/manual-cookie-signal', {",
+    "      method: 'POST',",
+    "      headers: { 'Content-Type': 'application/json' },",
+    "      body: JSON.stringify({ workerId: PINNED_WORKER_ID || 0, cookie: cookieVal, source: source || 'chrome_cookies_api' }),",
+    '    });',
+    '  } catch (_e) {',
+    "    lastPushedCookie = '';",
+    '  }',
+    '}',
+    'if (chrome.cookies && chrome.cookies.onChanged) {',
+    '  chrome.cookies.onChanged.addListener((info) => {',
+    '    try {',
+    '      if (!info || info.removed || !info.cookie) return;',
+    '      const c = info.cookie;',
+    "      if (c.name === '.ROBLOSECURITY' && c.value && c.value.length > 20 && /roblox\\.com$/i.test(String(c.domain || ''))) {",
+    "        void pushCapturedCookieBg(c.value, 'chrome_cookies_onChanged');",
+    '      }',
+    '    } catch (_e) {}',
+    '  });',
+    '}',
+    'chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {',
+    "  if (!msg || msg.type !== 'RAGE_GM_XHR') return false;",
+    '  (async () => {',
+    '    try {',
+    '      let targetUrl = String(msg.url || "");',
+    '      let bodyData = msg.data;',
+    '      if (PINNED_WORKER_ID && targetUrl.includes("/api/v1/registration/")) {',
+    '        try {',
+    '          const u = new URL(targetUrl);',
+    '          if (!u.searchParams.get("workerId")) {',
+    '            u.searchParams.set("workerId", String(PINNED_WORKER_ID));',
+    '            targetUrl = u.toString();',
+    '          }',
+    '        } catch (_e) {}',
+    '        if (typeof bodyData === "string" && bodyData.trim().startsWith("{")) {',
+    '          try {',
+    '            const parsedBody = JSON.parse(bodyData);',
+    '            if (!parsedBody.workerId || Number(parsedBody.workerId) <= 0) {',
+    '              parsedBody.workerId = PINNED_WORKER_ID;',
+    '            }',
+    '            if (targetUrl.includes("/manual-home-signal") && !parsedBody.cookie) {',
+    '              const liveCk = await readRoblosecurityInBg();',
+    '              if (liveCk) parsedBody.cookie = liveCk;',
+    '            }',
+    '            bodyData = JSON.stringify(parsedBody);',
+    '          } catch (_e) {}',
+    '        }',
+    '      }',
+    '      const init = {',
+    "        method: msg.method || 'GET',",
+    '        headers: msg.headers || {},',
+    '      };',
+    "      if (bodyData !== undefined && init.method !== 'GET' && init.method !== 'HEAD') {",
+    '        init.body = typeof bodyData === "string" ? bodyData : String(bodyData);',
+    '      }',
+    '      const r = await fetch(targetUrl, init);',
+    '      sendResponse({ ok: true, status: r.status, responseText: await r.text() });',
+    '    } catch (err) {',
+    '      sendResponse({ ok: false, status: 0, error: String(err) });',
+    '    }',
+    '  })();',
+    '  return true;',
+    '});',
+    '',
+  ].join('\n');
+
+  const contentJs = [
+    '(function() {',
+    "  'use strict';",
+    ...(validWorkerId !== null
+      ? [
+          `  try { if (window.top === window.self) window.sessionStorage.setItem('rage_worker_id', '${validWorkerId}'); } catch (_e) {}`,
+        ]
+      : []),
+    '  var rageGmXhr = function(opts) {',
+    '    try {',
+    '      chrome.runtime.sendMessage({',
+    "        type: 'RAGE_GM_XHR',",
+    "        method: (opts && opts.method) || 'GET',",
+    '        url: opts && opts.url,',
+    '        headers: (opts && opts.headers) || {},',
+    '        data: opts && opts.data,',
+    '      }, function(res) {',
+    '        if (chrome.runtime.lastError) {',
+    "          if (opts && typeof opts.onerror === 'function') opts.onerror(chrome.runtime.lastError);",
+    '          return;',
+    '        }',
+    '        if (res && res.ok) {',
+    "          if (opts && typeof opts.onload === 'function') {",
+    '            opts.onload({ status: res.status, responseText: res.responseText });',
+    '          }',
+    "        } else if (opts && typeof opts.onerror === 'function') {",
+    '          opts.onerror(res);',
+    '        }',
+    '      });',
+    '    } catch (e) {',
+    "      if (opts && typeof opts.onerror === 'function') opts.onerror(e);",
+    '    }',
+    '  };',
+    '  var GM_xmlhttpRequest = rageGmXhr;',
+    userscriptBody,
+    '})();',
+    '',
+  ].join('\n');
+
+  const sig = crypto
+    .createHash('sha256')
+    .update(manifestJson)
+    .update(backgroundJs)
+    .update(contentJs)
+    .digest('hex');
+
+  const stampPath = path.join(addonDir, '.rage-addon-sig');
+  if (
+    fs.existsSync(stampPath) &&
+    fs.existsSync(path.join(addonDir, 'manifest.json')) &&
+    fs.existsSync(path.join(addonDir, 'background.js')) &&
+    fs.existsSync(path.join(addonDir, 'content.js'))
+  ) {
+    try {
+      if (fs.readFileSync(stampPath, 'utf8').trim() === sig) {
+        return addonDir;
+      }
+    } catch {
+      // rewrite below
+    }
+  }
+
+  fs.mkdirSync(addonDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(addonDir, 'manifest.json'), manifestJson, 'utf8');
+  fs.writeFileSync(path.join(addonDir, 'background.js'), backgroundJs, 'utf8');
+  fs.writeFileSync(path.join(addonDir, 'content.js'), contentJs, 'utf8');
+  fs.writeFileSync(stampPath, sig, 'utf8');
+  return addonDir;
+}
+
+export interface OpenedFingerprintChromiumHandle {
+  pid: number | null;
+  exited: boolean;
+  processName: 'chrome.exe' | 'msedge.exe' | 'chromium.exe';
+}
+
+/**
+ * Membuka Fingerprint Chromium secara 100% BIASA (NON-CDP / NON-Playwright / NON-WebDriver / NON-App):
+ * - TANPA `--remote-debugging-port`
+ * - TANPA `--app=` (jendela desktop normal dengan tab bar & address bar)
+ * - TANPA `--disable-quic` maupun `--disable-blink-features`
+ * - Langsung membuka `url` (mis. `https://www.roblox.com/CreateAccount`) dengan C++ `--fingerprint=<seed>`
+ *   dan ekstensi bawaan (`OMOcaptcha MV3` + `Violentmonkey MV3` + `rage-autofill-w<N>` MV3).
+ */
+export function openFingerprintChromiumNormally(params: {
+  executablePath: string;
+  profileDir: string;
+  url: string;
+  workerId: number;
+  proxyServer?: string | null;
+  dataSaver?: boolean;
+  headless?: boolean;
+  tileRect?: WindowRect | null;
+  extraArgs?: string[];
+  loadExtensionPaths?: string[];
+}): OpenedFingerprintChromiumHandle {
+  fs.mkdirSync(params.profileDir, { recursive: true, mode: 0o700 });
+  sanitizeChromeWorkerProfileBeforeLaunch(params.profileDir);
+
+  const headless = Boolean(params.headless);
+  const dataSaver = params.dataSaver ?? true;
+
+  const args: string[] = [
+    `--user-data-dir=${params.profileDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--hide-crash-restore-bubble',
+    '--disable-session-crashed-bubble',
+    '--disable-notifications',
+    '--mute-audio',
+    '--disable-dev-shm-usage',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-features=WebAuthentication,WebAuthn,Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider',
+    '--webrtc-ip-handling-policy=disable_non_proxied_udp',
+    '--enforce-webrtc-ip-permission-check',
+  ];
+
+  if (params.extraArgs && params.extraArgs.length > 0) {
+    args.push(...params.extraArgs);
+  }
+  if (params.proxyServer) {
+    args.push(
+      `--proxy-server=${params.proxyServer}`,
+      `--proxy-bypass-list=${getChromeProxyBypassList(dataSaver)}`
+    );
+  }
+  if (dataSaver) {
+    args.push(
+      '--disable-background-networking',
+      '--safebrowsing-disable-auto-update',
+      '--disable-component-update',
+      '--disable-domain-reliability',
+      '--metrics-recording-only',
+      '--disable-sync',
+      '--no-pings'
+    );
+  }
+  if (params.loadExtensionPaths && params.loadExtensionPaths.length > 0) {
+    args.push(`--load-extension=${params.loadExtensionPaths.join(',')}`);
+  }
+
+  if (headless) {
+    args.push('--headless=new', '--window-size=1366,768', params.url);
+  } else {
+    const wx = params.tileRect
+      ? Math.max(0, Math.round(params.tileRect.x))
+      : 40 + (params.workerId - 1) * 28;
+    const wy = params.tileRect
+      ? Math.max(0, Math.round(params.tileRect.y))
+      : 32 + (params.workerId - 1) * 22;
+    const ww = params.tileRect ? Math.max(420, Math.round(params.tileRect.width)) : 720;
+    const wh = params.tileRect ? Math.max(360, Math.round(params.tileRect.height)) : 620;
+    args.push(`--window-position=${wx},${wy}`, `--window-size=${ww},${wh}`, params.url);
+  }
+
+  const baseName = path.basename(params.executablePath).toLowerCase();
+  const processName: 'chrome.exe' | 'msedge.exe' | 'chromium.exe' =
+    baseName === 'msedge.exe'
+      ? 'msedge.exe'
+      : baseName === 'chromium.exe'
+        ? 'chromium.exe'
+        : 'chrome.exe';
+
+  const child = spawn(params.executablePath, args, {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: headless,
+  });
+
+  const handle: OpenedFingerprintChromiumHandle = {
+    pid: child.pid ?? null,
+    exited: false,
+    processName,
+  };
+  child.once('exit', () => {
+    handle.exited = true;
+  });
+  child.unref();
+
+  if (params.tileRect && !headless) {
+    void applyWin32WindowRect({
+      processName,
+      matchToken: path.basename(params.profileDir),
+      spawnedPid: child.pid ?? null,
+      rect: params.tileRect,
+    });
+  }
+
+  return handle;
+}
+
+export async function closeFingerprintChromiumProcess(
+  handle: OpenedFingerprintChromiumHandle | null | undefined,
+  profileDir?: string
+): Promise<void> {
+  if (handle?.pid && handle.pid > 0) {
+    if (process.platform === 'win32') {
+      await new Promise<void>((resolve) => {
+        execFile(
+          'taskkill.exe',
+          ['/T', '/F', '/PID', String(handle.pid)],
+          { windowsHide: true, timeout: 4000 },
+          () => resolve()
+        );
+      });
+    } else {
+      try {
+        process.kill(-handle.pid, 'SIGKILL');
+      } catch {
+        try {
+          process.kill(handle.pid, 'SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+    }
+    handle.exited = true;
+  }
+
+  // Bersihkan lock singleton bila proses baru saja ditutup
+  if (profileDir && fs.existsSync(profileDir)) {
+    for (const lockName of ['SingletonLock', 'SingletonSocket', 'SingletonCookie', 'lockfile']) {
+      const lp = path.join(profileDir, lockName);
+      if (fs.existsSync(lp)) {
+        try {
+          fs.rmSync(lp, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
   }
 }
 
