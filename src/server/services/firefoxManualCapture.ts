@@ -10,6 +10,7 @@ import {
   buildFirefoxDataSaverPrefs,
   buildFirefoxDisableWebAuthnPrefs,
   buildFirefoxUniqueAccountFingerprintPrefs,
+  buildFirefoxWorkerProcessPerfPrefs,
   CAMOUFOX_MAX_IDB_USER_VERSION,
   copyFirefoxProfileSnapshot,
   detectFirefoxProfiles,
@@ -150,6 +151,9 @@ export function openFirefoxNormally(params: {
     if (!isCamoufox) {
       prefsLines.push(...buildFirefoxUniqueAccountFingerprintPrefs());
     }
+    // Selalu terapkan pembatasan proses OS (dom.ipc.processCount=1, no prelaunch/newtab/sessionstore)
+    // bahkan saat Mode Hemat Kuota = OFF agar 30-60 worker tidak meledak menjadi 300+ proses browser
+    prefsLines.push(...buildFirefoxWorkerProcessPerfPrefs());
     prefsLines.push(...buildFirefoxDataSaverPrefs(dataSaver));
     if (isCamoufox) {
       prefsLines.push(...buildCamoufoxPerfPrefs());

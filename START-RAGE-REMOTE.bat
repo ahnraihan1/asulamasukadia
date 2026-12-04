@@ -6,6 +6,7 @@ cd /d "%~dp0"
 set "NODE_USER_DIR=%LOCALAPPDATA%\Programs\nodejs"
 set "CF_USER_DIR=%LOCALAPPDATA%\Programs\cloudflared"
 set "PATH=%PATH%;%NODE_USER_DIR%;C:\Program Files\nodejs;%CF_USER_DIR%"
+if not defined UV_THREADPOOL_SIZE set "UV_THREADPOOL_SIZE=16"
 
 echo ======================================================================
 echo   RAGE // REMOTE ACCESS PC ^& HP (HTTPS VIA CLOUDFLARE TUNNEL)

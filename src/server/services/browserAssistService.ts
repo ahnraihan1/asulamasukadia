@@ -22,6 +22,7 @@ import {
   hasValidMasterFirefoxProfile,
   isFirefoxProfileLocked,
   prepareMainFirefoxProfileForWorker,
+  prepareMainFirefoxProfileForWorkerAsync,
   removeStaleFirefoxSessionFiles,
 } from './firefoxMarionetteDriver.js';
 import {
@@ -337,7 +338,8 @@ export class BrowserAssistService {
   }
 
   private static async withBrowserLaunchGate<T>(fn: () => Promise<T>): Promise<T> {
-    const maxConcurrent = Math.min(8, Math.max(3, Math.ceil(os.cpus().length / 4)));
+    const cpuCount = os.cpus().length;
+    const maxConcurrent = Math.min(12, Math.max(4, Math.ceil(cpuCount / 2)));
     if (this.launchActiveCount >= maxConcurrent) {
       await new Promise<void>((resolve) => {
         this.launchWaitQueue.push(resolve);
@@ -3792,7 +3794,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       if (useSyncWorkerProfile) {
         let baseline: string | null = null;
         if (hasMaster || info.mainProfileDir) {
-          const prep = prepareMainFirefoxProfileForWorker({
+          const prep = await prepareMainFirefoxProfileForWorkerAsync({
             workerId,
             profilesRootDir: this.getProfilesRootDir(),
             customProfilePath: params.customFirefoxProfilePath,
@@ -3805,6 +3807,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           if (prep.usedMasterProfile && prep.fastResetApplied) {
             // Master Profile seharusnya steril; tetap verifikasi tidak ada sisa .ROBLOSECURITY, storage.sqlite origin, atau cache anti-bot sebelum launch
             clearRobloxOriginFromStorageSqlite(profileDirToUse);
+            await new Promise<void>((r) => setImmediate(r));
             await purgePoisonedRoblox301CacheAsync(profileDirToUse);
             let residualCookie = readRoblosecurityFromProfile(profileDirToUse);
             if (residualCookie) {
@@ -3982,7 +3985,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       });
       // Jeda singkat di dalam launch gate pada beban 6+ worker Camoufox agar tidak terjadi badai CPU/OOM
       if (isCamoufox && (params.totalWorkers ?? 1) >= 6) {
-        await new Promise((r) => setTimeout(r, 150));
+        await new Promise((r) => setTimeout(r, os.cpus().length >= 12 ? 80 : 150));
       }
       return {
         handle,
@@ -4360,7 +4363,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     try {
       if (variant === 'FIREFOX_MAIN') {
         const preferMaster = params.useMasterWarmProfile ?? true;
-        const prepared = prepareMainFirefoxProfileForWorker({
+        const prepared = await prepareMainFirefoxProfileForWorkerAsync({
           workerId,
           profilesRootDir: this.getProfilesRootDir(),
           customProfilePath: params.customFirefoxProfilePath,
@@ -4370,7 +4373,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         });
         targetProfileDir = prepared.profileDir;
         if (prepared.mode === 'SYNCED_MAIN') {
-          this.cleanFirefoxWorkerRobloxTraces(targetProfileDir);
+          await cleanFirefoxWorkerRobloxTracesAsync(targetProfileDir);
         }
         effectiveVariantLabel =
           prepared.mode === 'DIRECT_MAIN'

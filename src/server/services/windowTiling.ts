@@ -468,10 +468,31 @@ export async function applyWin32WindowRect(params: {
   const targetH = Math.round(params.rect.height);
 
   // Tunggu sebentar agar OS sempat membuat HWND jendela browser pada koordinat xulstore.json
-  await new Promise((r) => setTimeout(r, 600));
+  await new Promise((r) => setTimeout(r, 850));
 
-  const deadline = Date.now() + 7500;
+  const isSpawnedPidAlive = (): boolean => {
+    if (!params.spawnedPid || params.spawnedPid <= 0) return true;
+    try {
+      process.kill(params.spawnedPid, 0);
+      return true;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+    }
+  };
+
+  let deadPidFallbackChecks = 0;
+  const deadline = Date.now() + 6500;
   while (Date.now() < deadline) {
+    const pidAlive = isSpawnedPidAlive();
+    if (!pidAlive) {
+      deadPidFallbackChecks++;
+      // Izinkan maksimal 1 fallback WMI jika launcher mewariskan PID ke proses anak,
+      // lalu hentikan agar proses yang sudah mati/fast-abort tidak membanjiri antrean serial WMI saat 30+ worker!
+      if (deadPidFallbackChecks > 1) {
+        return false;
+      }
+    }
+
     const res = await win32HelperDaemon.send(
       {
         cmd: 'tile_once',
@@ -490,7 +511,7 @@ export async function applyWin32WindowRect(params: {
       return true;
     }
 
-    await new Promise((r) => setTimeout(r, 650));
+    await new Promise((r) => setTimeout(r, 800));
   }
 
   return false;

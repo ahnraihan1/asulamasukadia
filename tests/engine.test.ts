@@ -38,10 +38,12 @@ import {
   buildFirefoxDataSaverPrefs,
   buildFirefoxDisableWebAuthnPrefs,
   buildFirefoxUniqueAccountFingerprintPrefs,
+  buildFirefoxWorkerProcessPerfPrefs,
   CAMOUFOX_MAX_IDB_USER_VERSION,
   FIREFOX_PROXY_BYPASS_LIST,
   getMasterCamoufoxProfileDir,
   prepareMainFirefoxProfileForWorker,
+  prepareMainFirefoxProfileForWorkerAsync,
   readSqliteUserVersionFast,
 } from '../src/server/services/firefoxMarionetteDriver.js';
 import {
@@ -5484,6 +5486,70 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(ptUs).toContain('ocorreu um erro desconhecido');
         expect(ptUs).toContain('tente\\s+novamente');
         expect(() => new Function('GM_xmlhttpRequest', ptUs)).not.toThrow();
+
+        // 19) High-concurrency 30+ worker optimizations: process-limit prefs active even with dataSaver=false & non-blocking async profile reset
+        const workerPerfPrefs = buildFirefoxWorkerProcessPerfPrefs();
+        expect(workerPerfPrefs).toContain('user_pref("dom.ipc.processCount", 1);');
+        expect(workerPerfPrefs).toContain('user_pref("dom.ipc.processCount.webIsolated", 1);');
+        expect(workerPerfPrefs).toContain('user_pref("dom.ipc.processPrelaunch.enabled", false);');
+        expect(workerPerfPrefs).toContain('user_pref("browser.newtabpage.enabled", false);');
+
+        const tmpAsyncRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-async-prof-'));
+        try {
+          const masterDir = path.join(tmpAsyncRoot, 'master_firefox_profile');
+          const workersRoot = path.join(tmpAsyncRoot, 'worker_profiles');
+          fs.mkdirSync(path.join(masterDir, 'extensions'), { recursive: true });
+          fs.mkdirSync(workersRoot, { recursive: true });
+          fs.writeFileSync(path.join(masterDir, 'prefs.js'), 'user_pref("test.master", true);\n', 'utf8');
+          fs.writeFileSync(path.join(masterDir, 'cookies.sqlite'), 'CLEAN_COOKIES_V1', 'utf8');
+          fs.writeFileSync(path.join(masterDir, 'extensions', 'demo.xpi'), 'XPI_BYTES', 'utf8');
+
+          const firstAsync = await prepareMainFirefoxProfileForWorkerAsync({
+            workerId: 1,
+            profilesRootDir: workersRoot,
+            useMasterProfile: true,
+            fastReset: true,
+            forceCopy: true,
+          });
+          expect(firstAsync.usedMasterProfile).toBe(true);
+          expect(firstAsync.fastResetApplied).toBe(false);
+          expect(fs.existsSync(path.join(firstAsync.profileDir, 'extensions', 'demo.xpi'))).toBe(true);
+
+          // Simulate warm cache2 + dirty cookies + Roblox web origin storage from account #1
+          fs.mkdirSync(path.join(firstAsync.profileDir, 'cache2', 'entries'), { recursive: true });
+          fs.writeFileSync(path.join(firstAsync.profileDir, 'cache2', 'entries', 'HOT_JS'), 'JS_DATA', 'utf8');
+          fs.writeFileSync(path.join(firstAsync.profileDir, 'cookies.sqlite'), 'DIRTY_ROBLOX_COOKIE', 'utf8');
+          fs.mkdirSync(
+            path.join(firstAsync.profileDir, 'storage', 'default', 'https+++www.roblox.com'),
+            { recursive: true }
+          );
+          fs.mkdirSync(
+            path.join(firstAsync.profileDir, 'storage', 'default', 'moz-extension+++abc'),
+            { recursive: true }
+          );
+
+          const secondAsync = await prepareMainFirefoxProfileForWorkerAsync({
+            workerId: 1,
+            profilesRootDir: workersRoot,
+            useMasterProfile: true,
+            fastReset: true,
+            forceCopy: true,
+          });
+          expect(secondAsync.usedMasterProfile).toBe(true);
+          expect(secondAsync.fastResetApplied).toBe(true);
+          expect(fs.readFileSync(path.join(secondAsync.profileDir, 'cookies.sqlite'), 'utf8')).toBe(
+            'CLEAN_COOKIES_V1'
+          );
+          expect(fs.existsSync(path.join(secondAsync.profileDir, 'cache2', 'entries', 'HOT_JS'))).toBe(true);
+          expect(
+            fs.existsSync(path.join(secondAsync.profileDir, 'storage', 'default', 'https+++www.roblox.com'))
+          ).toBe(false);
+          expect(
+            fs.existsSync(path.join(secondAsync.profileDir, 'storage', 'default', 'moz-extension+++abc'))
+          ).toBe(true);
+        } finally {
+          fs.rmSync(tmpAsyncRoot, { recursive: true, force: true });
+        }
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });
