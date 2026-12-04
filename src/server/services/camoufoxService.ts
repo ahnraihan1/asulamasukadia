@@ -94,7 +94,9 @@ export function ensureCamoufoxRageAutofillAddon(
     workerId && Number.isInteger(workerId) && workerId > 0 ? workerId : null;
   const addonDir = getCamoufoxAutofillAddonDir(validWorkerId ?? undefined);
   const cleanBase = apiBaseUrl.replace(/\/+$/, '');
-  const userscriptBody = buildManualUserscriptSource(cleanBase);
+  const userscriptBody = buildManualUserscriptSource(cleanBase, {
+    stripDecorativeBg: stripDecorativeMedia,
+  });
 
   const manifestJson = JSON.stringify(
     {

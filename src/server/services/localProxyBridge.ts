@@ -188,11 +188,14 @@ export function isBlockedByDataSaver(hostname: string, options: ProxyBridgeOptio
     return false;
   }
 
-  if (options.dataSaver !== false) {
-    if (DATA_SAVER_BLOCKED_EXACT.has(h)) return true;
-    for (const suffix of DATA_SAVER_BLOCKED_SUFFIXES) {
-      if (h.endsWith(suffix)) return true;
-    }
+  // Jika Mode Hemat Kuota Proxy dimatikan (false), jangan blokir domain/media apa pun
+  if (options.dataSaver === false) {
+    return false;
+  }
+
+  if (DATA_SAVER_BLOCKED_EXACT.has(h)) return true;
+  for (const suffix of DATA_SAVER_BLOCKED_SUFFIXES) {
+    if (h.endsWith(suffix)) return true;
   }
 
   if (options.blockHeavyMedia) {

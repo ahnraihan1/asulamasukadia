@@ -1053,6 +1053,16 @@ export const FIREFOX_PROXY_BYPASS_LIST =
   'localhost, 127.0.0.1, .omocaptcha.com, .omocaptcha.net, .yescaptcha.com, .cloudemulator.net, .2captcha.com, .capsolver.com, .capmonster.cloud, .anti-captcha.com, .ez-captcha.com';
 
 /**
+ * Daftar pengecualian proxy khusus loopback lokal RAGE saat Mode Hemat Kuota Proxy OFF:
+ * seluruh trafik eksternal (termasuk API solver CAPTCHA) wajib melewati proxy.
+ */
+export const FIREFOX_PROXY_LOCAL_ONLY_BYPASS = 'localhost, 127.0.0.1';
+
+export function getFirefoxProxyBypassList(dataSaver = true): string {
+  return dataSaver ? FIREFOX_PROXY_BYPASS_LIST : FIREFOX_PROXY_LOCAL_ONLY_BYPASS;
+}
+
+/**
  * Menghasilkan daftar `user_pref` Firefox untuk mode hemat kuota proxy:
  * mematikan SafeBrowsing (~18 MB/sesi), Telemetry, Merino/NewTab sponsored,
  * Remote Settings, Captive Portal, Push, prefetching, download ulang GMP/OpenH264/Widevine,
@@ -1277,7 +1287,7 @@ export class FirefoxMarionetteSession {
         const port = Number(parsedUrl.port || 80);
         injectedPrefs.push(`user_pref("network.proxy.type", 1);`);
         injectedPrefs.push(
-          `user_pref("network.proxy.no_proxies_on", ${JSON.stringify(FIREFOX_PROXY_BYPASS_LIST)});`
+          `user_pref("network.proxy.no_proxies_on", ${JSON.stringify(getFirefoxProxyBypassList(dataSaver))});`
         );
         injectedPrefs.push(`user_pref("network.proxy.allow_hijacking_localhost", false);`);
         if (parsedUrl.protocol.startsWith('socks')) {

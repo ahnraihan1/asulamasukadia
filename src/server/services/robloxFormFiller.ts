@@ -1478,8 +1478,12 @@ export function buildStripDecorativeBgInitScript(): string {
  * Identifikasi multi-worker memakai cookie loopback `rage_worker_id` yang ditanam di profil
  * masing-masing worker (+ cache sessionStorage tab) tanpa mengubah URL roblox.com.
  */
-export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:4000'): string {
+export function buildManualUserscriptSource(
+  bridgeBaseUrl = 'http://127.0.0.1:4000',
+  options?: { stripDecorativeBg?: boolean }
+): string {
   const cleanBase = bridgeBaseUrl.replace(/\/+$/, '');
+  const stripDecorativeBg = options?.stripDecorativeBg ?? true;
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
@@ -1641,9 +1645,11 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     }
   } catch (_e) {}
 
-  // Hemat kuota proxy: hilangkan gambar latar kolase game & badge store di CreateAccount / landing signup sejak document_start
+  // Hemat kuota proxy (HANYA aktif saat Mode Hemat Kuota Proxy ON):
+  // hilangkan gambar latar kolase game & badge store di CreateAccount / landing signup sejak document_start
+  var RAGE_STRIP_BG_ENABLED = ${stripDecorativeBg ? 'true' : 'false'};
   try {
-    if (isSignupPath && !isHomePath && !document.getElementById('rage-strip-bg-style')) {
+    if (RAGE_STRIP_BG_ENABLED && isSignupPath && !isHomePath && !document.getElementById('rage-strip-bg-style')) {
       var bgStyle = document.createElement('style');
       bgStyle.id = 'rage-strip-bg-style';
       bgStyle.textContent = ${JSON.stringify(ROBLOX_STRIP_DECORATIVE_BG_CSS)};
@@ -1893,6 +1899,14 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
           if (activeWid && t.workerId && String(t.workerId) !== String(activeWid)) {
             if (!started && fetchAttempt < 12) setTimeout(fetchAndFill, 900);
             return;
+          }
+          if (t.proxyDataSaver === false) {
+            try {
+              var oldBgStyle = document.getElementById('rage-strip-bg-style');
+              if (oldBgStyle && oldBgStyle.parentNode) {
+                oldBgStyle.parentNode.removeChild(oldBgStyle);
+              }
+            } catch (_e) {}
           }
           if (filledCandidateId && filledCandidateId === t.candidateId) return;
 

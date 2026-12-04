@@ -310,7 +310,7 @@ export class BrowserAssistService {
   private static exportFileQueue: Promise<void> = Promise.resolve();
   private static activeAutofillTargets = new Map<
     number,
-    RobloxSignupFormPayload & { workerId: number; candidateId: string }
+    RobloxSignupFormPayload & { workerId: number; candidateId: string; proxyDataSaver?: boolean }
   >();
   private static workerMutatedUsernames = new Map<
     number,
@@ -2168,7 +2168,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     reusableChromeApp?: PersistentChromeAppWorker | null;
   }> {
     const dataSaver = params.proxyDataSaver ?? true;
-    const blockHeavyMedia = params.proxyBlockHeavyMedia ?? false;
+    const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
     const isChromeFingerprint = params.variant === 'CHROME_FINGERPRINT';
     const useHeadless = isChromeFingerprint && Boolean(params.chromeFingerprintHeadless);
     const useCompactApp = isChromeFingerprint && (params.chromeFingerprintCompactApp ?? true);
@@ -2236,7 +2236,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         isPersistentChromeAppWorkerAlive(existingApp) &&
         existingApp.headless === useHeadless &&
         existingApp.compactApp === !useHeadless &&
-        existingApp.proxyServer === targetProxyServer
+        existingApp.proxyServer === targetProxyServer &&
+        existingApp.dataSaver === dataSaver
       ) {
         try {
           await applyChromeFingerprintAndResetSession(existingApp, {
@@ -2799,7 +2800,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         chromeFingerprintHeadless,
         chromeFingerprintCompactApp,
         proxyDataSaver: config.proxyDataSaver ?? true,
-        proxyBlockHeavyMedia: config.proxyBlockHeavyMedia ?? false,
+        proxyBlockHeavyMedia:
+          (config.proxyDataSaver ?? true) ? (config.proxyBlockHeavyMedia ?? false) : false,
         autoSplitWindow,
         windowSplitMode,
         workerTimeoutSeconds,
@@ -2993,7 +2995,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           chromeFingerprintCompactApp,
           proxy: assignedProxy,
           proxyDataSaver: config.proxyDataSaver ?? true,
-          proxyBlockHeavyMedia: config.proxyBlockHeavyMedia ?? false,
+          proxyBlockHeavyMedia:
+            (config.proxyDataSaver ?? true) ? (config.proxyBlockHeavyMedia ?? false) : false,
           timeoutSeconds: workerTimeoutSeconds,
           onDeadline: (deadlineAt) => {
             workerSlot.deadlineAt = deadlineAt;
@@ -3353,7 +3356,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     let context: BrowserContext | null = null;
     let reusableChromeApp: PersistentChromeAppWorker | null = null;
     const dataSaver = params.proxyDataSaver ?? true;
-    const blockHeavyMedia = params.proxyBlockHeavyMedia ?? false;
+    const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
 
     const releaseOrParkSession = async (keepAliveForReuse: boolean): Promise<void> => {
       if (reusableChromeApp) {
@@ -3726,7 +3729,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         : 'CAMOUFOX (Anti-Detect Manual)'
       : 'FIREFOX UTAMA (Manual, tanpa otomasi)';
     const dataSaver = params.proxyDataSaver ?? true;
-    const blockHeavyMedia = params.proxyBlockHeavyMedia ?? false;
+    const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
     const preferMaster = params.useMasterWarmProfile ?? true;
 
     const info = params.cachedFirefoxInfo ?? detectFirefoxProfiles(params.customFirefoxProfilePath);
@@ -3948,6 +3951,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         ...normalizedPayload,
         workerId,
         candidateId: candidate.id,
+        proxyDataSaver: dataSaver,
       });
 
       this.updateStatus(candidate.id, {
@@ -4341,7 +4345,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
   }): Promise<AssistedSessionStatus> {
     const { candidate, password, performedById, workerId, variant, clearProfile, proxy } = params;
     const dataSaver = params.proxyDataSaver ?? true;
-    const blockHeavyMedia = params.proxyBlockHeavyMedia ?? false;
+    const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
     let session: FirefoxMarionetteSession | null = null;
 
     const executablePath = detectInstalledFirefoxExecutable();

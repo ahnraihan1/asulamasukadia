@@ -23,6 +23,12 @@ export const CHROME_APP_IDLE_DARK_URL =
 export const CHROME_PROXY_BYPASS_LIST =
   'localhost;127.0.0.1;*.omocaptcha.com;*.omocaptcha.net;*.yescaptcha.com;*.cloudemulator.net;*.2captcha.com;*.capsolver.com;*.capmonster.cloud;*.anti-captcha.com;*.ez-captcha.com';
 
+export const CHROME_PROXY_LOCAL_ONLY_BYPASS = 'localhost;127.0.0.1';
+
+export function getChromeProxyBypassList(dataSaver = true): string {
+  return dataSaver ? CHROME_PROXY_BYPASS_LIST : CHROME_PROXY_LOCAL_ONLY_BYPASS;
+}
+
 export type ChromeOsKey = 'Windows' | 'macOS' | 'Linux';
 
 export interface ChromeGeoIpInfo {
@@ -995,7 +1001,7 @@ export async function launchChromeFingerprintAppCdp(params: {
   const headless = Boolean(params.headless);
   const compactApp = !headless && (params.compactApp ?? true);
   const dataSaver = params.dataSaver ?? true;
-  const blockHeavyMedia = params.blockHeavyMedia ?? false;
+  const blockHeavyMedia = dataSaver ? (params.blockHeavyMedia ?? false) : false;
 
   const args: string[] = [
     `--user-data-dir=${params.profileDir}`,
@@ -1025,7 +1031,7 @@ export async function launchChromeFingerprintAppCdp(params: {
   if (params.proxyServer) {
     args.push(
       `--proxy-server=${params.proxyServer}`,
-      `--proxy-bypass-list=${CHROME_PROXY_BYPASS_LIST}`
+      `--proxy-bypass-list=${getChromeProxyBypassList(dataSaver)}`
     );
   }
   if (dataSaver) {
@@ -1156,7 +1162,9 @@ export async function applyChromeFingerprintAndResetSession(
   }
 
   const dataSaver = params.dataSaver ?? session.dataSaver;
-  const blockHeavyMedia = params.blockHeavyMedia ?? session.blockHeavyMedia;
+  const blockHeavyMedia = dataSaver
+    ? (params.blockHeavyMedia ?? session.blockHeavyMedia)
+    : false;
   session.dataSaver = dataSaver;
   session.blockHeavyMedia = blockHeavyMedia;
 
@@ -1210,8 +1218,14 @@ export async function applyChromeFingerprintAndResetSession(
   });
   session.lastFpScriptId = fpRes.identifier;
 
-  // Pasang pemblokir background kolase 0-byte & Data Saver satu kali per jendela
-  if ((dataSaver || blockHeavyMedia) && !session.lastBgScriptId) {
+  // Pasang pemblokir background kolase 0-byte & Data Saver satu kali per jendela (atau lepas bila Data Saver OFF)
+  if (!dataSaver && session.lastBgScriptId) {
+    await session.cdp
+      .send('Page.removeScriptToEvaluateOnNewDocument', { identifier: session.lastBgScriptId })
+      .catch(() => {});
+    session.lastBgScriptId = null;
+  }
+  if (dataSaver && !session.lastBgScriptId) {
     const bgRes = await session.cdp
       .send('Page.addScriptToEvaluateOnNewDocument', {
         source: buildStripDecorativeBgInitScript(),
@@ -1221,11 +1235,14 @@ export async function applyChromeFingerprintAndResetSession(
       session.lastBgScriptId = bgRes.identifier;
     }
   }
-  if ((dataSaver || blockHeavyMedia) && !session.routeInstalled) {
+  if (dataSaver && !session.routeInstalled) {
     session.routeInstalled = true;
     await session.context
       .route('**/*', (route) => {
         try {
+          if (!session.dataSaver) {
+            return route.continue();
+          }
           const reqUrl = route.request().url();
           const resType = route.request().resourceType();
           if (isDecorativeRobloxMediaUrl(reqUrl, resType)) {

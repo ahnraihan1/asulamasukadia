@@ -1433,23 +1433,32 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       <input
                         type="checkbox"
                         checked={proxyDataSaver}
-                        onChange={(e) => setProxyDataSaver(e.target.checked)}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setProxyDataSaver(next);
+                          if (!next) setProxyBlockHeavyMedia(false);
+                        }}
                         className="accent-emerald-500"
                       />
                       <span>Mode Hemat Kuota Proxy (Disarankan)</span>
                     </label>
                     <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
-                      POTONG ~80-90% DATA
+                      {proxyDataSaver ? 'POTONG ~80-90% DATA' : 'FULL PROXY (0 BLOKIR)'}
                     </span>
                   </div>
                   <p className="pl-5 text-[11px] text-zinc-400 leading-relaxed">
-                    Hilangkan background gambar kolase CreateAccount &amp; badge store (0-byte), blokir Google SafeBrowsing, Telemetry Mozilla, domain `/home` (catalog/groups/assetdelivery), bypass API solver (OMOcaptcha/YesCaptcha), &amp; cache JS/CSS/font (CAPTCHA tetap aman).
+                    {proxyDataSaver
+                      ? 'Hilangkan background gambar kolase CreateAccount & badge store (0-byte), blokir Google SafeBrowsing, Telemetry Mozilla, domain /home (catalog/groups/assetdelivery), bypass API solver (OMOcaptcha/YesCaptcha), & cache JS/CSS/font (CAPTCHA tetap aman).'
+                      : 'Mode Full Proxy aktif: 100% trafik (termasuk media, background, & API solver) lewat proxy tanpa blokir sama sekali. Hanya redirect /home pasca-signup yang tetap dihentikan otomatis.'}
                   </p>
 
-                  <label className="flex items-center gap-2 pl-5 text-xs text-zinc-200 cursor-pointer">
+                  <label
+                    className={`flex items-center gap-2 pl-5 text-xs ${proxyDataSaver ? 'text-zinc-200 cursor-pointer' : 'text-zinc-500 cursor-not-allowed opacity-60'}`}
+                  >
                     <input
                       type="checkbox"
-                      checked={proxyBlockHeavyMedia}
+                      checked={proxyDataSaver && proxyBlockHeavyMedia}
+                      disabled={!proxyDataSaver}
                       onChange={(e) => setProxyBlockHeavyMedia(e.target.checked)}
                       className="accent-emerald-500"
                     />

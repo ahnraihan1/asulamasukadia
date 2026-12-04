@@ -1042,9 +1042,10 @@ apiV1Router.get(
       throw new ApiError(403, 'FORBIDDEN_NON_LOOPBACK', 'Userscript only accessible on loopback');
     }
     const apiBaseUrl = resolveLocalApiBaseUrl(req);
+    const stripDecorativeBg = BrowserAssistService.getBatchState().config?.proxyDataSaver ?? true;
     res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-    res.send(buildManualUserscriptSource(apiBaseUrl));
+    res.send(buildManualUserscriptSource(apiBaseUrl, { stripDecorativeBg }));
   })
 );
 

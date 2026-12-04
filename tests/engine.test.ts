@@ -29,6 +29,7 @@ import {
   buildChromeFingerprintInitScript,
   detectChromeRuntimeStatus,
   generateChromeFingerprintProfile,
+  getChromeProxyBypassList,
   lookupGeoIpInLocalMmdb,
   mapCountryToLocaleInfo,
 } from '../src/server/services/chromeFingerprintService.js';
@@ -40,6 +41,7 @@ import {
   buildFirefoxUniqueAccountFingerprintPrefs,
   CAMOUFOX_MAX_IDB_USER_VERSION,
   FIREFOX_PROXY_BYPASS_LIST,
+  getFirefoxProxyBypassList,
   getMasterCamoufoxProfileDir,
   prepareMainFirefoxProfileForWorker,
   readSqliteUserVersionFast,
@@ -5490,6 +5492,43 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         fs.rmSync(customChromeExtRoot, { recursive: true, force: true });
         fs.rmSync(fpProfileDir, { recursive: true, force: true });
       }
+    });
+
+    it('disables all proxy data-saving, media blocking, and solver bypasses when dataSaver is OFF while keeping /home halt', () => {
+      // 1. LocalProxyBridge Data Saver blocks NOTHING when dataSaver=false (even if blockHeavyMedia=true)
+      expect(isBlockedByDataSaver('safebrowsing.googleapis.com', { dataSaver: false })).toBe(false);
+      expect(isBlockedByDataSaver('metrics.roblox.com', { dataSaver: false })).toBe(false);
+      expect(isBlockedByDataSaver('assetdelivery.roblox.com', { dataSaver: false })).toBe(false);
+      expect(isBlockedByDataSaver('tr.rbxcdn.com', { dataSaver: false, blockHeavyMedia: true })).toBe(false);
+      expect(isBlockedByDataSaver('t3.rbxcdn.com', { dataSaver: false, blockHeavyMedia: true })).toBe(false);
+
+      // 2. Firefox & Chrome proxy bypass lists ONLY exclude loopback when dataSaver=false (solver APIs go via proxy)
+      const ffBypassOff = getFirefoxProxyBypassList(false);
+      expect(ffBypassOff).toBe('localhost, 127.0.0.1');
+      expect(ffBypassOff).not.toContain('omocaptcha');
+      expect(ffBypassOff).not.toContain('yescaptcha');
+      expect(getFirefoxProxyBypassList(true)).toBe(FIREFOX_PROXY_BYPASS_LIST);
+
+      const chBypassOff = getChromeProxyBypassList(false);
+      expect(chBypassOff).toBe('localhost;127.0.0.1');
+      expect(chBypassOff).not.toContain('omocaptcha');
+      expect(chBypassOff).not.toContain('yescaptcha');
+
+      // 3. Firefox Data Saver prefs return empty when OFF
+      expect(buildFirefoxDataSaverPrefs(false)).toEqual([]);
+
+      // 4. Userscript & Camoufox built-in addon disable background/media stripping when OFF, while keeping /home halt
+      const usOff = buildManualUserscriptSource('http://127.0.0.1:4000', { stripDecorativeBg: false });
+      expect(usOff).toContain('var RAGE_STRIP_BG_ENABLED = false;');
+      expect(usOff).toContain('function haltHomeAndSignal()');
+      expect(usOff).toContain('manual-home-signal');
+
+      const camAddonOff = ensureCamoufoxRageAutofillAddon('http://127.0.0.1:4000', 12, false);
+      const bgOff = fs.readFileSync(path.join(camAddonOff, 'background.js'), 'utf8');
+      const contentOff = fs.readFileSync(path.join(camAddonOff, 'content.js'), 'utf8');
+      expect(bgOff).toContain('const STRIP_DECORATIVE_MEDIA = false;');
+      expect(contentOff).toContain('var RAGE_STRIP_BG_ENABLED = false;');
+      expect(contentOff).toContain('function haltHomeAndSignal()');
     });
   });
 });

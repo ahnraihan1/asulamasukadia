@@ -13,7 +13,7 @@ import {
   CAMOUFOX_MAX_IDB_USER_VERSION,
   copyFirefoxProfileSnapshot,
   detectFirefoxProfiles,
-  FIREFOX_PROXY_BYPASS_LIST,
+  getFirefoxProxyBypassList,
   getMasterCamoufoxProfileDir,
   getMasterFirefoxProfileDir,
   hasValidMasterFirefoxProfile,
@@ -135,7 +135,7 @@ export function openFirefoxNormally(params: {
         );
       }
       prefsLines.push(
-        `user_pref("network.proxy.no_proxies_on", ${JSON.stringify(FIREFOX_PROXY_BYPASS_LIST)});`,
+        `user_pref("network.proxy.no_proxies_on", ${JSON.stringify(getFirefoxProxyBypassList(dataSaver))});`,
         'user_pref("network.proxy.allow_hijacking_localhost", false);',
         'user_pref("signon.autologin.proxy", true);'
       );
