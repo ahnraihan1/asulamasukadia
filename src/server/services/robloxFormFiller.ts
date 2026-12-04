@@ -32,6 +32,89 @@ export interface RobloxAutofillResult {
 export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
   return new Promise(function(resolve) {
     try {
+      var randDelay = function(minMs, maxMs) {
+        return minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
+      };
+      var pointerState = {
+        x: randDelay(140, 420),
+        y: randDelay(100, 320),
+      };
+      var getRandomTargetPoint = function(el) {
+        try {
+          if (el && typeof el.getBoundingClientRect === 'function') {
+            var r = el.getBoundingClientRect();
+            if (r && r.width > 2 && r.height > 2) {
+              var rx = r.left + r.width * (0.22 + Math.random() * 0.56);
+              var ry = r.top + r.height * (0.25 + Math.random() * 0.5);
+              return { x: Math.round(rx), y: Math.round(ry), hasRect: true };
+            }
+          }
+        } catch (_e) {}
+        return { x: pointerState.x, y: pointerState.y, hasRect: false };
+      };
+      var dispatchMouseSafe = function(target, type, x, y, buttons) {
+        if (!target || typeof target.dispatchEvent !== 'function') return;
+        try {
+          if (type.indexOf('pointer') === 0 && typeof PointerEvent === 'function') {
+            target.dispatchEvent(new PointerEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              clientX: x,
+              clientY: y,
+              pointerId: 1,
+              pointerType: 'mouse',
+              isPrimary: true,
+              buttons: buttons || 0,
+            }));
+            return;
+          }
+        } catch (_e) {}
+        try {
+          if (typeof MouseEvent === 'function') {
+            target.dispatchEvent(new MouseEvent(type, {
+              bubbles: true,
+              cancelable: true,
+              clientX: x,
+              clientY: y,
+              buttons: buttons || 0,
+            }));
+          }
+        } catch (_e) {}
+      };
+      var glidePointerTo = function(el, cb) {
+        var pt = getRandomTargetPoint(el);
+        if (!pt.hasRect) {
+          setTimeout(function() { if (cb) cb(pt); }, randDelay(30, 75));
+          return;
+        }
+        var sx = pointerState.x;
+        var sy = pointerState.y;
+        var cx = (sx + pt.x) / 2 + randDelay(-28, 28);
+        var cy = (sy + pt.y) / 2 + randDelay(-22, 22);
+        var steps = randDelay(3, 5);
+        var stepIdx = 0;
+        var moveNext = function() {
+          stepIdx++;
+          var t = stepIdx / steps;
+          var mt = 1 - t;
+          var nx = Math.round(mt * mt * sx + 2 * mt * t * cx + t * t * pt.x);
+          var ny = Math.round(mt * mt * sy + 2 * mt * t * cy + t * t * pt.y);
+          pointerState.x = nx;
+          pointerState.y = ny;
+          dispatchMouseSafe(document, 'pointermove', nx, ny, 0);
+          dispatchMouseSafe(document, 'mousemove', nx, ny, 0);
+          if (stepIdx < steps) {
+            setTimeout(moveNext, randDelay(22, 48));
+          } else {
+            dispatchMouseSafe(el, 'pointerover', pt.x, pt.y, 0);
+            dispatchMouseSafe(el, 'mouseover', pt.x, pt.y, 0);
+            dispatchMouseSafe(el, 'pointerenter', pt.x, pt.y, 0);
+            dispatchMouseSafe(el, 'mouseenter', pt.x, pt.y, 0);
+            setTimeout(function() { if (cb) cb(pt); }, randDelay(25, 65));
+          }
+        };
+        moveNext();
+      };
       var readFastText = function(el) {
         if (!el) return '';
         if (typeof el.textContent === 'string') return el.textContent;
@@ -39,16 +122,18 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
       };
       var setSelect = function(sel, val) {
         if (!sel) return false;
+        try { if (typeof sel.focus === 'function') sel.focus(); } catch (_e) {}
         var desc = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value');
         if (desc && desc.set) desc.set.call(sel, val);
         else sel.value = val;
         sel.dispatchEvent(new Event('input', { bubbles: true }));
         sel.dispatchEvent(new Event('change', { bubbles: true }));
+        try { if (typeof sel.blur === 'function') sel.blur(); } catch (_e) {}
         return sel.value === val;
       };
       var setInput = function(el, val) {
         if (!el) return false;
-        el.focus();
+        try { if (typeof el.focus === 'function') el.focus(); } catch (_e) {}
         var tracker = el._valueTracker;
         if (tracker && typeof tracker.setValue === 'function') {
           tracker.setValue(el.value === val ? '' : el.value);
@@ -64,8 +149,61 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         } catch (_e) {}
         return el.value === val;
       };
+      var typeHumanInput = function(el, val, cb) {
+        if (!el) {
+          if (cb) cb(false);
+          return;
+        }
+        var str = String(val || '');
+        glidePointerTo(el, function(pt) {
+          dispatchMouseSafe(el, 'pointerdown', pt.x, pt.y, 1);
+          dispatchMouseSafe(el, 'mousedown', pt.x, pt.y, 1);
+          try { if (typeof el.focus === 'function') el.focus(); } catch (_e) {}
+          dispatchMouseSafe(el, 'pointerup', pt.x, pt.y, 0);
+          dispatchMouseSafe(el, 'mouseup', pt.x, pt.y, 0);
+          var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+          var writeVal = function(nextStr) {
+            var tracker = el._valueTracker;
+            if (tracker && typeof tracker.setValue === 'function') {
+              tracker.setValue(el.value === nextStr ? '' : el.value);
+            }
+            if (desc && desc.set) desc.set.call(el, nextStr);
+            else el.value = nextStr;
+          };
+          // Kosongkan dulu bila sebelumnya ada nilai lain
+          if (el.value) {
+            writeVal('');
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          var idx = 0;
+          var typeNext = function() {
+            if (idx >= str.length) {
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              setTimeout(function() {
+                try { if (typeof el.blur === 'function') el.blur(); } catch (_e) {}
+                if (cb) cb(el.value === str);
+              }, randDelay(85, 175));
+              return;
+            }
+            var ch = str[idx];
+            idx++;
+            try {
+              el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ch }));
+            } catch (_e) {}
+            writeVal(str.slice(0, idx));
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            try {
+              el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: ch }));
+            } catch (_e) {}
+            var baseGap = str.length > 13 ? randDelay(26, 62) : randDelay(32, 78);
+            var pause = Math.random() < 0.12 ? baseGap + randDelay(45, 95) : baseGap;
+            setTimeout(typeNext, pause);
+          };
+          setTimeout(typeNext, randDelay(45, 110));
+        });
+      };
 
-      var applyBirthday = function() {
+      var resolveBirthdaySelects = function() {
         var selects = Array.from(document.querySelectorAll('select'));
         var findByOpt = function(val, exclude) {
           return selects.find(function(s) {
@@ -95,42 +233,65 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
             return s !== ySel && s !== dSel && s.options.length >= 12 && s.options.length <= 13;
           });
         }
-        var monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-        var selectMonthVal = function(sel, monthCode) {
-          if (!sel) return false;
-          if (setSelect(sel, monthCode)) return true;
-          var mIdx = monthNames.indexOf(monthCode);
-          if (mIdx >= 0) {
-            var mNum = String(mIdx + 1);
-            var mPad = (mIdx + 1 < 10 ? '0' : '') + mNum;
-            if (setSelect(sel, mPad) || setSelect(sel, mNum)) return true;
-            var opts = Array.from(sel.options || []);
-            var offset = opts.length === 13 ? 1 : 0;
-            var targetOpt = opts[mIdx + offset];
-            if (targetOpt && targetOpt.value !== '') {
-              return setSelect(sel, targetOpt.value);
-            }
+        return { mSel: mSel, dSel: dSel, ySel: ySel };
+      };
+      var monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+      var selectMonthVal = function(sel, monthCode) {
+        if (!sel) return false;
+        if (setSelect(sel, monthCode)) return true;
+        var mIdx = monthNames.indexOf(monthCode);
+        if (mIdx >= 0) {
+          var mNum = String(mIdx + 1);
+          var mPad = (mIdx + 1 < 10 ? '0' : '') + mNum;
+          if (setSelect(sel, mPad) || setSelect(sel, mNum)) return true;
+          var opts = Array.from(sel.options || []);
+          var offset = opts.length === 13 ? 1 : 0;
+          var targetOpt = opts[mIdx + offset];
+          if (targetOpt && targetOpt.value !== '') {
+            return setSelect(sel, targetOpt.value);
           }
-          return false;
-        };
-        var selectDayVal = function(sel, dayCode) {
-          if (!sel) return false;
-          if (setSelect(sel, dayCode)) return true;
-          var parsedDay = parseInt(dayCode, 10);
-          if (!isNaN(parsedDay)) {
-            var dNum = String(parsedDay);
-            var dPad = (parsedDay < 10 ? '0' : '') + dNum;
-            if (setSelect(sel, dPad) || setSelect(sel, dNum)) return true;
-          }
-          return false;
-        };
-        var mOk = selectMonthVal(mSel, data.birthMonth);
-        var dOk = selectDayVal(dSel, data.birthDay);
-        var yOk = setSelect(ySel, data.birthYear);
+        }
+        return false;
+      };
+      var selectDayVal = function(sel, dayCode) {
+        if (!sel) return false;
+        if (setSelect(sel, dayCode)) return true;
+        var parsedDay = parseInt(dayCode, 10);
+        if (!isNaN(parsedDay)) {
+          var dNum = String(parsedDay);
+          var dPad = (parsedDay < 10 ? '0' : '') + dNum;
+          if (setSelect(sel, dPad) || setSelect(sel, dNum)) return true;
+        }
+        return false;
+      };
+      var applyBirthday = function() {
+        var sels = resolveBirthdaySelects();
+        var mOk = selectMonthVal(sels.mSel, data.birthMonth);
+        var dOk = selectDayVal(sels.dSel, data.birthDay);
+        var yOk = setSelect(sels.ySel, data.birthYear);
         return Boolean(mOk && dOk && yOk);
       };
+      var applyBirthdayHuman = function(cb) {
+        var sels = resolveBirthdaySelects();
+        glidePointerTo(sels.mSel, function() {
+          var mOk = selectMonthVal(sels.mSel, data.birthMonth);
+          setTimeout(function() {
+            glidePointerTo(sels.dSel, function() {
+              var dOk = selectDayVal(sels.dSel, data.birthDay);
+              setTimeout(function() {
+                glidePointerTo(sels.ySel, function() {
+                  var yOk = setSelect(sels.ySel, data.birthYear);
+                  setTimeout(function() {
+                    if (cb) cb(Boolean(mOk && dOk && yOk));
+                  }, randDelay(210, 390));
+                });
+              }, randDelay(150, 310));
+            });
+          }, randDelay(150, 310));
+        });
+      };
 
-      var clickGender = function() {
+      var findGenderBtn = function() {
         var targetGenderRe = data.gender === 'MALE'
           ? /^(Male|Pria|Laki-laki|Lelaki|ชาย|เพศชาย|Nam|男性|남성|Masculino|Homme|Männlich|Uomo|Мужской|Mężczyzna|Erkek|Man)$/i
           : /^(Female|Wanita|Perempuan|หญิง|เพศหญิง|Nữ|女性|여성|Feminino|Femenino|Femme|Weiblich|Donna|Женский|Kobieta|Kadın|Vrouw)$/i;
@@ -145,16 +306,24 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
           var al = (b.getAttribute && b.getAttribute('aria-label') || '').trim();
           return targetGenderRe.test(t) || targetGenderRe.test(al);
         });
-        if (matchedGenderBtn) {
-          matchedGenderBtn.click();
-          return true;
+        if (matchedGenderBtn) return matchedGenderBtn;
+        return document.querySelector(data.gender === 'MALE' ? '#MaleButton' : '#FemaleButton');
+      };
+      var clickGenderHuman = function(cb) {
+        var btn = findGenderBtn();
+        if (!btn) {
+          if (cb) cb(false);
+          return;
         }
-        var legacyGenderBtn = document.querySelector(data.gender === 'MALE' ? '#MaleButton' : '#FemaleButton');
-        if (legacyGenderBtn) {
-          legacyGenderBtn.click();
-          return true;
-        }
-        return false;
+        glidePointerTo(btn, function(pt) {
+          dispatchMouseSafe(btn, 'pointerdown', pt.x, pt.y, 1);
+          dispatchMouseSafe(btn, 'mousedown', pt.x, pt.y, 1);
+          try { if (typeof btn.focus === 'function') btn.focus(); } catch (_e) {}
+          dispatchMouseSafe(btn, 'pointerup', pt.x, pt.y, 0);
+          dispatchMouseSafe(btn, 'mouseup', pt.x, pt.y, 0);
+          btn.click();
+          setTimeout(function() { if (cb) cb(true); }, randDelay(180, 360));
+        });
       };
 
       var findContinueBtn = function() {
@@ -254,14 +423,11 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         return s + '1';
       };
 
-      var randDelay = function(minMs, maxMs) {
-        return minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
-      };
       var hasRealPx3Cookie = function() {
         return /(?:^|;\\s*)_px3=/.test(document.cookie || '');
       };
 
-      // 1x klik tunggal (tanpa double-click sinkron agar tidak memicu POST /v2/signup ganda atau red-flag PerimeterX)
+      // 1x klik tunggal bergaya natural (hover -> pointerdown/mousedown -> focus -> mouseup -> 1x click tanpa double-submit)
       var triggerButtonClick = function(btn, useFormSubmitFallback) {
         if (!btn || btn.disabled) return false;
         try {
@@ -269,7 +435,18 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
             btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
           }
         } catch (_e) {}
-        try { btn.focus(); } catch (_e) {}
+        var pt = getRandomTargetPoint(btn);
+        pointerState.x = pt.x;
+        pointerState.y = pt.y;
+        dispatchMouseSafe(btn, 'pointerover', pt.x, pt.y, 0);
+        dispatchMouseSafe(btn, 'mouseover', pt.x, pt.y, 0);
+        dispatchMouseSafe(btn, 'pointermove', pt.x, pt.y, 0);
+        dispatchMouseSafe(btn, 'mousemove', pt.x, pt.y, 0);
+        dispatchMouseSafe(btn, 'pointerdown', pt.x, pt.y, 1);
+        dispatchMouseSafe(btn, 'mousedown', pt.x, pt.y, 1);
+        try { if (typeof btn.focus === 'function') btn.focus(); } catch (_e) {}
+        dispatchMouseSafe(btn, 'pointerup', pt.x, pt.y, 0);
+        dispatchMouseSafe(btn, 'mouseup', pt.x, pt.y, 0);
         if (useFormSubmitFallback && btn.form && typeof btn.form.requestSubmit === 'function') {
           try {
             btn.form.requestSubmit(btn);
@@ -280,321 +457,355 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         return true;
       };
 
-      var bdayOk = applyBirthday();
       var activeUsername = data.username;
       var userMutations = 0;
 
-      // Tunggu sesaat agar React mem-flush state Birthday sebelum Username diisi (hindari "Birthday must be set first")
-      setTimeout(function() {
+      // Isi Tanggal Lahir bertahap (Bulan -> Hari -> Tahun) lalu ketik Username karakter-per-karakter & klik Gender
+      applyBirthdayHuman(function(bdayOk) {
         if (!bdayOk) bdayOk = applyBirthday();
         var userEl = document.querySelector('#signup-username, input[name="signupUsername"]');
-        var uOk = setInput(userEl, activeUsername);
-        clickGender();
-        // Gender opsional di Roblox: jangan gagalkan status step1Filled bila tombol gender terlokalisasi
-        var step1Filled = Boolean(bdayOk && uOk);
+        typeHumanInput(userEl, activeUsername, function(uOk) {
+          clickGenderHuman(function() {
+            // Gender opsional di Roblox: jangan gagalkan status step1Filled bila tombol gender terlokalisasi
+            var step1Filled = Boolean(bdayOk && uOk);
 
-        // Tunggu layout V2 (Continue) atau V1 (signup-password + signup-button) siap sebelum memilih alur
-        var layoutWaitTries = 0;
-        var waitLayoutTimer = setInterval(function() {
-          layoutWaitTries++;
-          var hasV2Cont = Boolean(findContinueBtn());
-          var v1PassEl = document.querySelector('#signup-password, input[name="signupPassword"]');
-          var hasV1Ready = Boolean(v1PassEl && findV1SignupBtn());
-          if (!hasV2Cont && !hasV1Ready && layoutWaitTries < 20) {
-            return;
-          }
-          clearInterval(waitLayoutTimer);
-
-          if (!hasV2Cont) {
-            // Alur V1 (Sign Up langsung)
-            var v1PassOk = setInput(v1PassEl, data.password);
-            if (!v1PassOk) {
-              resolve({
-                ok: false,
-                step1Filled: step1Filled,
-                continueClicked: false,
-                passwordFilled: false,
-                submitClicked: false,
-                finalUsername: activeUsername
-              });
-              return;
-            }
-            var v1Tries = 0;
-            var v1Clicking = false;
-            var v1Nudged = false;
-            var v1Timer = setInterval(function() {
-              v1Tries++;
-              if (v1Clicking) return;
-
-              if (hasBirthdayPromptError()) {
-                applyBirthday();
+            // Tunggu layout V2 (Continue) atau V1 (signup-password + signup-button) siap sebelum memilih alur
+            var layoutWaitTries = 0;
+            var waitLayoutTimer = setInterval(function() {
+              layoutWaitTries++;
+              var hasV2Cont = Boolean(findContinueBtn());
+              var v1PassEl = document.querySelector('#signup-password, input[name="signupPassword"]');
+              var hasV1Ready = Boolean(v1PassEl && findV1SignupBtn());
+              if (!hasV2Cont && !hasV1Ready && layoutWaitTries < 20) {
+                return;
               }
-              if (hasUsernameError() && userMutations < 5) {
-                userMutations++;
-                activeUsername = mutateSafeUsername(activeUsername, userMutations);
-                notifyMutatedUsername(activeUsername);
-                var ue = document.querySelector('#signup-username, input[name="signupUsername"]');
-                setInput(ue, activeUsername);
+              clearInterval(waitLayoutTimer);
+
+              if (!hasV2Cont) {
+                // Alur V1 (Sign Up langsung): ketik password karakter-per-karakter
+                typeHumanInput(v1PassEl, data.password, function(v1PassOk) {
+                  if (!v1PassOk) {
+                    resolve({
+                      ok: false,
+                      step1Filled: step1Filled,
+                      continueClicked: false,
+                      passwordFilled: false,
+                      submitClicked: false,
+                      finalUsername: activeUsername
+                    });
+                    return;
+                  }
+                  var v1Tries = 0;
+                  var v1Clicking = false;
+                  var v1Mutating = false;
+                  var v1Nudged = false;
+                  var v1Timer = setInterval(function() {
+                    v1Tries++;
+                    if (v1Clicking || v1Mutating) return;
+
+                    if (hasBirthdayPromptError()) {
+                      applyBirthday();
+                    }
+                    if (hasUsernameError() && userMutations < 5) {
+                      userMutations++;
+                      v1Mutating = true;
+                      activeUsername = mutateSafeUsername(activeUsername, userMutations);
+                      notifyMutatedUsername(activeUsername);
+                      var ue = document.querySelector('#signup-username, input[name="signupUsername"]');
+                      typeHumanInput(ue, activeUsername, function() {
+                        v1Mutating = false;
+                      });
+                      return;
+                    }
+
+                    var sBtn = findV1SignupBtn();
+                    var pxReady = Boolean(data.pxAlreadyWaited) || hasRealPx3Cookie() || v1Tries >= 16;
+                    if (sBtn && !sBtn.disabled && pxReady) {
+                      v1Clicking = true;
+                      setTimeout(function() {
+                        var latestBtn = findV1SignupBtn();
+                        if (latestBtn && !latestBtn.disabled) {
+                          glidePointerTo(latestBtn, function() {
+                            var clickBtn = findV1SignupBtn();
+                            if (!clickBtn || clickBtn.disabled) {
+                              v1Clicking = false;
+                              return;
+                            }
+                            triggerButtonClick(clickBtn, false);
+                            // Watchdog: verifikasi klik Sign Up berhasil (tombol disabled/hilang atau captcha muncul), retry tenang jika belum
+                            var wdV1Count = 0;
+                            var wdV1Timer = setInterval(function() {
+                              wdV1Count++;
+                              var curBtn = findV1SignupBtn();
+                              var captcha = document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
+                              if (!curBtn || curBtn.disabled || curBtn.getAttribute('aria-busy') === 'true' || captcha) {
+                                clearInterval(wdV1Timer);
+                                clearInterval(v1Timer);
+                                resolve({
+                                  ok: step1Filled && v1PassOk,
+                                  step1Filled: step1Filled,
+                                  continueClicked: false,
+                                  passwordFilled: v1PassOk,
+                                  submitClicked: true,
+                                  finalUsername: activeUsername
+                                });
+                                return;
+                              }
+                              if (wdV1Count >= 5) {
+                                clearInterval(wdV1Timer);
+                                v1Clicking = false;
+                                return;
+                              }
+                              triggerButtonClick(curBtn, wdV1Count === 3);
+                            }, 1200);
+                          });
+                          return;
+                        }
+                        v1Clicking = false;
+                      }, randDelay(320, 680));
+                      return;
+                    }
+
+                    if (!v1Nudged && (v1Tries === 18 || v1Tries === 42) && sBtn && sBtn.disabled) {
+                      v1Nudged = v1Tries === 42;
+                      var ue2 = document.querySelector('#signup-username, input[name="signupUsername"]');
+                      if (ue2) {
+                        setInput(ue2, buildSafeNudgeUsername(activeUsername));
+                        setTimeout(function() {
+                          setInput(ue2, activeUsername);
+                          var pe2 = document.querySelector('#signup-password, input[name="signupPassword"]');
+                          if (pe2) setInput(pe2, data.password);
+                        }, 150);
+                      }
+                    }
+
+                    if (v1Tries >= 120) {
+                      clearInterval(v1Timer);
+                      resolve({
+                        ok: false,
+                        step1Filled: step1Filled,
+                        continueClicked: false,
+                        passwordFilled: v1PassOk,
+                        submitClicked: false,
+                        finalUsername: activeUsername
+                      });
+                    }
+                  }, 250);
+                });
                 return;
               }
 
-              var sBtn = findV1SignupBtn();
-              var pxReady = Boolean(data.pxAlreadyWaited) || hasRealPx3Cookie() || v1Tries >= 16;
-              if (sBtn && !sBtn.disabled && pxReady) {
-                v1Clicking = true;
+              // Alur V2 (Step 1 Continue -> Step 2 Add password / Sign Up)
+              var runStep2 = function() {
                 setTimeout(function() {
-                  var latestBtn = findV1SignupBtn();
-                  if (latestBtn && !latestBtn.disabled) {
-                    triggerButtonClick(latestBtn, false);
-                    // Watchdog: verifikasi klik Sign Up berhasil (tombol disabled/hilang atau captcha muncul), retry tenang jika belum
-                    var wdV1Count = 0;
-                    var wdV1Timer = setInterval(function() {
-                      wdV1Count++;
-                      var curBtn = findV1SignupBtn();
-                      var captcha = document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
-                      if (!curBtn || curBtn.disabled || curBtn.getAttribute('aria-busy') === 'true' || captcha) {
-                        clearInterval(wdV1Timer);
-                        clearInterval(v1Timer);
+                  var passEl = document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
+                  typeHumanInput(passEl, data.password, function(pOk) {
+                    setTimeout(function() {
+                      if (passEl && passEl.value !== data.password) {
+                        pOk = setInput(passEl, data.password);
+                      }
+                      if (!pOk) {
                         resolve({
-                          ok: step1Filled && v1PassOk,
+                          ok: false,
                           step1Filled: step1Filled,
-                          continueClicked: false,
-                          passwordFilled: v1PassOk,
-                          submitClicked: true,
+                          continueClicked: true,
+                          passwordFilled: false,
+                          submitClicked: false,
                           finalUsername: activeUsername
                         });
                         return;
                       }
-                      if (wdV1Count >= 5) {
-                        clearInterval(wdV1Timer);
-                        v1Clicking = false;
-                        return;
-                      }
-                      triggerButtonClick(curBtn, wdV1Count === 3);
-                    }, 1200);
-                    return;
-                  }
-                  v1Clicking = false;
-                }, randDelay(260, 580));
-                return;
-              }
+                      var subTry = 0;
+                      var subClicking = false;
+                      var subTimer = setInterval(function() {
+                        subTry++;
+                        if (subClicking) return;
 
-              if (!v1Nudged && (v1Tries === 18 || v1Tries === 42) && sBtn && sBtn.disabled) {
-                v1Nudged = v1Tries === 42;
-                var ue2 = document.querySelector('#signup-username, input[name="signupUsername"]');
-                if (ue2) {
-                  setInput(ue2, buildSafeNudgeUsername(activeUsername));
-                  setTimeout(function() {
-                    setInput(ue2, activeUsername);
-                    var pe2 = document.querySelector('#signup-password, input[name="signupPassword"]');
-                    if (pe2) setInput(pe2, data.password);
-                  }, 150);
-                }
-              }
+                        var btn = findAddPasswordBtn();
+                        var pxReady = Boolean(data.pxAlreadyWaited) || hasRealPx3Cookie() || subTry >= 16;
+                        if (btn && !btn.disabled && pxReady) {
+                          subClicking = true;
+                          setTimeout(function() {
+                            var latestBtn = findAddPasswordBtn();
+                            if (latestBtn && !latestBtn.disabled) {
+                              glidePointerTo(latestBtn, function() {
+                                var clickBtn = findAddPasswordBtn();
+                                if (!clickBtn || clickBtn.disabled) {
+                                  subClicking = false;
+                                  return;
+                                }
+                                triggerButtonClick(clickBtn, false);
+                                // Watchdog tenang untuk proxy mobile: jeda 1800ms agar tidak double-submit POST /v2/signup saat proxy agak lambat
+                                var wdApCount = 0;
+                                var wdApTimer = setInterval(function() {
+                                  wdApCount++;
+                                  var curBtn = findAddPasswordBtn();
+                                  var captcha = document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
+                                  var panel2El = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document.querySelector('[role="alert"]');
+                                  var panelErrTxt = readFastText(panel2El);
+                                  var hasFatalStep2Err = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts/i.test(panelErrTxt);
+                                  if (!curBtn || curBtn.disabled || curBtn.getAttribute('aria-busy') === 'true' || captcha || hasFatalStep2Err) {
+                                    clearInterval(wdApTimer);
+                                    clearInterval(subTimer);
+                                    resolve({
+                                      ok: step1Filled && pOk,
+                                      step1Filled: step1Filled,
+                                      continueClicked: true,
+                                      passwordFilled: true,
+                                      submitClicked: true,
+                                      finalUsername: activeUsername
+                                    });
+                                    return;
+                                  }
+                                  if (wdApCount >= 4) {
+                                    clearInterval(wdApTimer);
+                                    subClicking = false;
+                                    return;
+                                  }
+                                  triggerButtonClick(curBtn, wdApCount === 2);
+                                }, 1800);
+                              });
+                              return;
+                            }
+                            subClicking = false;
+                          }, randDelay(360, 740));
+                          return;
+                        }
 
-              if (v1Tries >= 120) {
-                clearInterval(v1Timer);
-                resolve({
-                  ok: false,
-                  step1Filled: step1Filled,
-                  continueClicked: false,
-                  passwordFilled: v1PassOk,
-                  submitClicked: false,
-                  finalUsername: activeUsername
-                });
-              }
-            }, 250);
-            return;
-          }
+                        // Jika XHR /v2/passwords/validate macet di proxy (> 4.5s atau 10s), picu ulang validasi
+                        if ((subTry === 18 || subTry === 40) && btn && btn.disabled) {
+                          var pResetEl = document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
+                          if (pResetEl) {
+                            setInput(pResetEl, data.password + 'x');
+                            setTimeout(function() {
+                              setInput(pResetEl, data.password);
+                            }, 150);
+                          }
+                        }
 
-          // Alur V2 (Step 1 Continue -> Step 2 Add password / Sign Up)
-          var runStep2 = function() {
-            var passEl = document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
-            var pOk = setInput(passEl, data.password);
-            setTimeout(function() {
-              if (passEl && passEl.value !== data.password) {
-                pOk = setInput(passEl, data.password);
-              }
-              if (!pOk) {
-                resolve({
-                  ok: false,
-                  step1Filled: step1Filled,
-                  continueClicked: true,
-                  passwordFilled: false,
-                  submitClicked: false,
-                  finalUsername: activeUsername
-                });
-                return;
-              }
-              var subTry = 0;
-              var subClicking = false;
-              var subTimer = setInterval(function() {
-                subTry++;
-                if (subClicking) return;
-
-                var btn = findAddPasswordBtn();
-                var pxReady = Boolean(data.pxAlreadyWaited) || hasRealPx3Cookie() || subTry >= 16;
-                if (btn && !btn.disabled && pxReady) {
-                  subClicking = true;
-                  setTimeout(function() {
-                    var latestBtn = findAddPasswordBtn();
-                    if (latestBtn && !latestBtn.disabled) {
-                      triggerButtonClick(latestBtn, false);
-                      // Watchdog tenang untuk proxy mobile: jeda 1800ms agar tidak double-submit POST /v2/signup saat proxy agak lambat
-                      var wdApCount = 0;
-                      var wdApTimer = setInterval(function() {
-                        wdApCount++;
-                        var curBtn = findAddPasswordBtn();
-                        var captcha = document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
-                        var panel2El = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document.querySelector('[role="alert"]');
-                        var panelErrTxt = readFastText(panel2El);
-                        var hasFatalStep2Err = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts/i.test(panelErrTxt);
-                        if (!curBtn || curBtn.disabled || curBtn.getAttribute('aria-busy') === 'true' || captcha || hasFatalStep2Err) {
-                          clearInterval(wdApTimer);
+                        if (subTry >= 120) {
                           clearInterval(subTimer);
                           resolve({
-                            ok: step1Filled && pOk,
+                            ok: false,
                             step1Filled: step1Filled,
                             continueClicked: true,
                             passwordFilled: true,
-                            submitClicked: true,
+                            submitClicked: false,
                             finalUsername: activeUsername
                           });
-                          return;
                         }
-                        if (wdApCount >= 4) {
-                          clearInterval(wdApTimer);
-                          subClicking = false;
-                          return;
-                        }
-                        triggerButtonClick(curBtn, wdApCount === 2);
-                      }, 1800);
-                      return;
-                    }
-                    subClicking = false;
-                  }, randDelay(280, 620));
+                      }, 250);
+                    }, randDelay(360, 720));
+                  });
+                }, randDelay(260, 520));
+              };
+
+              var attempts = 0;
+              var clickingContinue = false;
+              var step1Mutating = false;
+              var step2DoneStarted = false;
+              var timer = setInterval(function() {
+                attempts++;
+                if (step2DoneStarted) return;
+
+                if (isStep2Active()) {
+                  step2DoneStarted = true;
+                  clearInterval(timer);
+                  runStep2();
+                  return;
+                }
+                if (clickingContinue || step1Mutating) return;
+
+                if (hasBirthdayPromptError()) {
+                  applyBirthday();
+                }
+                if (hasUsernameError() && userMutations < 5) {
+                  userMutations++;
+                  step1Mutating = true;
+                  activeUsername = mutateSafeUsername(activeUsername, userMutations);
+                  notifyMutatedUsername(activeUsername);
+                  var ue = document.querySelector('#signup-username, input[name="signupUsername"]');
+                  typeHumanInput(ue, activeUsername, function() {
+                    step1Mutating = false;
+                  });
                   return;
                 }
 
-                // Jika XHR /v2/passwords/validate macet di proxy (> 4.5s atau 10s), picu ulang validasi
-                if ((subTry === 18 || subTry === 40) && btn && btn.disabled) {
-                  var pResetEl = document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
-                  if (pResetEl) {
-                    setInput(pResetEl, data.password + 'x');
+                var contBtn = findContinueBtn();
+                if (contBtn && !contBtn.disabled) {
+                  clickingContinue = true;
+                  setTimeout(function() {
+                    if (isStep2Active()) {
+                      if (!step2DoneStarted) {
+                        step2DoneStarted = true;
+                        clearInterval(timer);
+                        runStep2();
+                      }
+                      return;
+                    }
+                    var latestCont = findContinueBtn();
+                    if (!latestCont || latestCont.disabled) {
+                      clickingContinue = false;
+                      return;
+                    }
+                    glidePointerTo(latestCont, function() {
+                      var clickCont = findContinueBtn();
+                      if (!clickCont || clickCont.disabled) {
+                        clickingContinue = false;
+                        return;
+                      }
+                      triggerButtonClick(clickCont, false);
+                      var verifyCount = 0;
+                      var verifyStep2 = setInterval(function() {
+                        verifyCount++;
+                        if (isStep2Active()) {
+                          clearInterval(verifyStep2);
+                          if (!step2DoneStarted) {
+                            step2DoneStarted = true;
+                            clearInterval(timer);
+                            runStep2();
+                          }
+                          return;
+                        }
+                        if (verifyCount === 6 && clickCont && !clickCont.disabled) {
+                          triggerButtonClick(clickCont, true);
+                        }
+                        if (verifyCount >= 12) {
+                          clearInterval(verifyStep2);
+                          clickingContinue = false;
+                        }
+                      }, 150);
+                    });
+                  }, randDelay(360, 740));
+                  return;
+                }
+
+                if ((attempts === 18 || attempts === 42) && contBtn && contBtn.disabled && !hasUsernameError()) {
+                  var ueStuck = document.querySelector('#signup-username, input[name="signupUsername"]');
+                  if (ueStuck) {
+                    setInput(ueStuck, buildSafeNudgeUsername(activeUsername));
                     setTimeout(function() {
-                      setInput(pResetEl, data.password);
+                      setInput(ueStuck, activeUsername);
                     }, 150);
                   }
                 }
 
-                if (subTry >= 120) {
-                  clearInterval(subTimer);
+                if (attempts >= 120) {
+                  clearInterval(timer);
                   resolve({
                     ok: false,
                     step1Filled: step1Filled,
-                    continueClicked: true,
-                    passwordFilled: true,
+                    continueClicked: false,
+                    passwordFilled: false,
                     submitClicked: false,
                     finalUsername: activeUsername
                   });
                 }
               }, 250);
-            }, randDelay(450, 920));
-          };
-
-          var attempts = 0;
-          var clickingContinue = false;
-          var step2DoneStarted = false;
-          var timer = setInterval(function() {
-            attempts++;
-            if (step2DoneStarted) return;
-
-            if (isStep2Active()) {
-              step2DoneStarted = true;
-              clearInterval(timer);
-              runStep2();
-              return;
-            }
-            if (clickingContinue) return;
-
-            if (hasBirthdayPromptError()) {
-              applyBirthday();
-            }
-            if (hasUsernameError() && userMutations < 5) {
-              userMutations++;
-              activeUsername = mutateSafeUsername(activeUsername, userMutations);
-              notifyMutatedUsername(activeUsername);
-              var ue = document.querySelector('#signup-username, input[name="signupUsername"]');
-              setInput(ue, activeUsername);
-              return;
-            }
-
-            var contBtn = findContinueBtn();
-            if (contBtn && !contBtn.disabled) {
-              clickingContinue = true;
-              setTimeout(function() {
-                if (isStep2Active()) {
-                  if (!step2DoneStarted) {
-                    step2DoneStarted = true;
-                    clearInterval(timer);
-                    runStep2();
-                  }
-                  return;
-                }
-                var latestCont = findContinueBtn();
-                if (!latestCont || latestCont.disabled) {
-                  clickingContinue = false;
-                  return;
-                }
-                triggerButtonClick(latestCont, false);
-                var verifyCount = 0;
-                var verifyStep2 = setInterval(function() {
-                  verifyCount++;
-                  if (isStep2Active()) {
-                    clearInterval(verifyStep2);
-                    if (!step2DoneStarted) {
-                      step2DoneStarted = true;
-                      clearInterval(timer);
-                      runStep2();
-                    }
-                    return;
-                  }
-                  if (verifyCount === 6 && latestCont && !latestCont.disabled) {
-                    triggerButtonClick(latestCont, true);
-                  }
-                  if (verifyCount >= 12) {
-                    clearInterval(verifyStep2);
-                    clickingContinue = false;
-                  }
-                }, 150);
-              }, randDelay(320, 680));
-              return;
-            }
-
-            if ((attempts === 18 || attempts === 42) && contBtn && contBtn.disabled && !hasUsernameError()) {
-              var ueStuck = document.querySelector('#signup-username, input[name="signupUsername"]');
-              if (ueStuck) {
-                setInput(ueStuck, buildSafeNudgeUsername(activeUsername));
-                setTimeout(function() {
-                  setInput(ueStuck, activeUsername);
-                }, 150);
-              }
-            }
-
-            if (attempts >= 120) {
-              clearInterval(timer);
-              resolve({
-                ok: false,
-                step1Filled: step1Filled,
-                continueClicked: false,
-                passwordFilled: false,
-                submitClicked: false,
-                finalUsername: activeUsername
-              });
-            }
-          }, 250);
-        }, 250);
-      }, 90);
+            }, 250);
+          });
+        });
+      });
     } catch (_e) {
       resolve({
         ok: false,

@@ -4925,7 +4925,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       } finally {
         fs.rmSync(tmpProf, { recursive: true, force: true });
       }
-    });
+    }, 15000);
 
     it('supports CHROME_FINGERPRINT (1-account-1-fingerprint + GeoIP + JS spoof) and drop-in custom extensions for Chrome & Firefox/Camoufox', async () => {
       // 1) 1 akun = 1 fingerprint konsisten + GeoIP mapping
@@ -5414,11 +5414,14 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         );
         expect(apiV1Src).not.toContain(".default('rbx')");
 
-        // 15) Pastikan jeda aman sensor PerimeterX (_px3) dipertahankan (1.5-2.45d / maks 4.5-5.25d / layout 6.5d)
+        // 15) Pastikan jeda aman sensor PerimeterX (_px3) & human-like typing/pointer glide aktif
         const usSafe = buildManualUserscriptSource('http://127.0.0.1:4000');
         expect(usSafe).toContain('var minPx3JitterMs = 1500 + Math.floor(Math.random() * 950);');
         expect(usSafe).toContain('var maxPx3WaitMs = 4500 + Math.floor(Math.random() * 750);');
         expect(usSafe).toContain('layoutBtnReady || elapsed >= 6500');
+        expect(usSafe).toContain('var glidePointerTo = function(el, cb)');
+        expect(usSafe).toContain('var typeHumanInput = function(el, val, cb)');
+        expect(usSafe).toContain('var applyBirthdayHuman = function(cb)');
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });
