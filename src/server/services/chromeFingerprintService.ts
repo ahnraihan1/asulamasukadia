@@ -1035,12 +1035,16 @@ export async function launchChromeFingerprintAppCdp(params: {
     '--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows',
     '--disk-cache-size=33554432',
-    '--disable-blink-features=AutomationControlled',
     '--disable-features=WebAuthentication,WebAuthn,Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider',
     '--webrtc-ip-handling-policy=disable_non_proxied_udp',
     '--enforce-webrtc-ip-permission-check',
     '--disable-quic',
   ];
+  // Fingerprint Chromium sudah mem-patch navigator.webdriver=false secara native di C++ (009-webdriver.patch),
+  // sehingga tidak perlu flag --disable-blink-features=AutomationControlled yang memunculkan banner kuning/putih.
+  if (!customExec) {
+    args.push('--disable-blink-features=AutomationControlled');
+  }
 
   if (params.extraArgs && params.extraArgs.length > 0) {
     args.push(...params.extraArgs);
@@ -1066,10 +1070,12 @@ export async function launchChromeFingerprintAppCdp(params: {
     );
   }
   if (params.loadExtensionPaths && params.loadExtensionPaths.length > 0) {
-    args.push(
-      '--enable-unsafe-extension-debugging',
-      `--load-extension=${params.loadExtensionPaths.join(',')}`
-    );
+    // Unbranded Fingerprint Chromium mendukung --load-extension langsung tanpa flag debug;
+    // branded Google Chrome 142+ butuh --enable-unsafe-extension-debugging untuk CDP Extensions.loadUnpacked.
+    if (!customExec) {
+      args.push('--enable-unsafe-extension-debugging');
+    }
+    args.push(`--load-extension=${params.loadExtensionPaths.join(',')}`);
   }
 
   if (headless) {
