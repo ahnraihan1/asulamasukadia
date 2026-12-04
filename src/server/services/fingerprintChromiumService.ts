@@ -36,15 +36,19 @@ interface ReleaseAssetInfo {
   downloadUrl: string;
 }
 
-const GITHUB_LATEST_RELEASE_URL =
-  'https://api.github.com/repos/adryfish/fingerprint-chromium/releases/latest';
+const GITHUB_RELEASES_LIST_URL =
+  'https://api.github.com/repos/adryfish/fingerprint-chromium/releases?per_page=8';
 
-// Fallback rilis resmi terbaru bila GitHub API terkena rate limit (HTTP 403)
-const FALLBACK_RELEASE_TAG = '150.0.7871.186';
+// Rilis v150.0.7871.186 memiliki bug C++ upstream (GitHub #104/#109/#114/#115) yang menyebabkan
+// renderer crash ("Aw, Snap! Crashpad_NotConnectedToHandler") saat canvas.getImageData / toDataURL / WebGL readPixels.
+export const FINGERPRINT_CHROMIUM_KNOWN_CRASHY_VERSIONS = new Set<string>(['150.0.7871.186']);
+
+// Rilis stabil terverifikasi tanpa bug crash canvas/WebGL
+const FALLBACK_RELEASE_TAG = '148.0.7778.215';
 const FALLBACK_WINDOWS_ASSET =
-  'ungoogled-chromium_150.0.7871.186-1.1_windows_x64.zip';
+  'ungoogled-chromium_148.0.7778.215-1.1_windows_x64.zip';
 const FALLBACK_LINUX_ASSET =
-  'ungoogled-chromium-150.0.7871.186-1-x86_64_linux.tar.xz';
+  'ungoogled-chromium-148.0.7778.215-1-x86_64_linux.tar.xz';
 
 const FINGERPRINT_CHROMIUM_META_FILE = '.rage-fp-chromium-meta.json';
 
@@ -257,6 +261,7 @@ export function buildFingerprintChromiumLaunchArgs(params: {
   geo?: ChromeGeoIpInfo | null;
   brand?: 'Chrome' | 'Edge' | 'Opera' | 'Vivaldi';
   hardwareConcurrency?: number;
+  installedVersion?: string | null;
 }): { seed: number; args: string[]; hardwareConcurrency: number } {
   const seed = params.seed && params.seed > 0 ? Math.floor(params.seed) : generateFingerprintChromiumSeed();
   const cpuChoices = [4, 6, 8, 12, 16];
@@ -276,6 +281,14 @@ export function buildFingerprintChromiumLaunchArgs(params: {
     `--fingerprint-brand=${brand}`,
     `--fingerprint-hardware-concurrency=${hardwareConcurrency}`,
   ];
+
+  // Auto-mitigasi crash renderer ("Aw, Snap! Crashpad_NotConnectedToHandler") bila VPS masih memakai v150.0.7871.186
+  if (
+    params.installedVersion &&
+    FINGERPRINT_CHROMIUM_KNOWN_CRASHY_VERSIONS.has(params.installedVersion.trim())
+  ) {
+    args.push('--disable-spoofing=canvas');
+  }
 
   if (params.geo?.timezone) {
     args.push(`--timezone=${params.geo.timezone}`);
@@ -657,10 +670,23 @@ export class FingerprintChromiumService {
     const binNames = process.platform === 'win32' ? ['chrome.exe'] : ['chrome', 'chromium'];
     const found = findBinaryRecursive(installDir, binNames, 4);
     if (found) {
+      let version = this.readInstalledVersion();
+      if (!version) {
+        try {
+          const siblingManifest = fs
+            .readdirSync(path.dirname(found))
+            .find((f) => /^\d+\.\d+\.\d+\.\d+\.manifest$/i.test(f));
+          if (siblingManifest) {
+            version = siblingManifest.replace(/\.manifest$/i, '');
+          }
+        } catch {
+          // ignore
+        }
+      }
       return {
         installed: true,
         executablePath: found,
-        version: this.readInstalledVersion() || 'terpasang',
+        version: version || 'terpasang',
       };
     }
 
@@ -695,20 +721,25 @@ export class FingerprintChromiumService {
   private static async resolveLatestReleaseAsset(): Promise<ReleaseAssetInfo> {
     const isWin = process.platform === 'win32';
     try {
-      const data = await fetchJsonHttps(GITHUB_LATEST_RELEASE_URL, 15_000);
-      const tag = String(data?.tag_name || FALLBACK_RELEASE_TAG);
-      const assets = Array.isArray(data?.assets) ? data.assets : [];
-      const matched = assets.find((a: any) => {
-        const name = String(a?.name || '').toLowerCase();
-        if (isWin) return name.includes('windows_x64') && name.endsWith('.zip');
-        return name.includes('linux') && name.endsWith('.tar.xz');
-      });
-      if (matched?.browser_download_url && matched?.name) {
-        return {
-          tag,
-          assetName: String(matched.name),
-          downloadUrl: String(matched.browser_download_url),
-        };
+      const releases = await fetchJsonHttps(GITHUB_RELEASES_LIST_URL, 15_000);
+      const list = Array.isArray(releases) ? releases : [];
+      for (const rel of list) {
+        const tag = String(rel?.tag_name || '').trim();
+        if (!tag || rel?.draft || rel?.prerelease) continue;
+        if (FINGERPRINT_CHROMIUM_KNOWN_CRASHY_VERSIONS.has(tag)) continue;
+        const assets = Array.isArray(rel?.assets) ? rel.assets : [];
+        const matched = assets.find((a: any) => {
+          const name = String(a?.name || '').toLowerCase();
+          if (isWin) return name.includes('windows_x64') && name.endsWith('.zip');
+          return name.includes('linux') && name.endsWith('.tar.xz');
+        });
+        if (matched?.browser_download_url && matched?.name) {
+          return {
+            tag,
+            assetName: String(matched.name),
+            downloadUrl: String(matched.browser_download_url),
+          };
+        }
       }
     } catch {
       // fallback ke rilis stabil terakhir bila GitHub API rate-limited

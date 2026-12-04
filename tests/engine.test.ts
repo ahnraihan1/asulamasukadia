@@ -5625,6 +5625,17 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(launch1.args).toContain('--timezone=America/New_York');
       expect(launch1.args).toContain('--lang=en-US');
       expect(launch1.args).toContain('--accept-lang=en-US,en;q=0.9');
+      expect(launch1.args).not.toContain('--disable-spoofing=canvas');
+
+      // Auto-mitigation adds --disable-spoofing=canvas ONLY on known crashy v150.0.7871.186, not on stable v148.0.7778.215
+      const crashyLaunch = buildFingerprintChromiumLaunchArgs({
+        installedVersion: '150.0.7871.186',
+      });
+      expect(crashyLaunch.args).toContain('--disable-spoofing=canvas');
+      const stableLaunch = buildFingerprintChromiumLaunchArgs({
+        installedVersion: '148.0.7778.215',
+      });
+      expect(stableLaunch.args).not.toContain('--disable-spoofing=canvas');
 
       // Verify 0-history wipe keeps Chrome extension settings intact
       const tmpProf = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-fp-chrom-wipe-'));

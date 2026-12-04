@@ -851,6 +851,12 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       </div>
                     )}
 
+                    {firefoxProfileInfo?.fingerprintChromium?.version === '150.0.7871.186' && (
+                      <div className="rounded-lg border border-amber-500/40 bg-amber-950/35 px-2.5 py-1.5 font-mono text-[10px] text-amber-200">
+                        Terdeteksi v150.0.7871.186 (bug upstream Crashpad/Aw Snap pada canvas). Auto-mitigasi aktif agar tidak crash — klik <strong>UPDATE CHROMIUM C++</strong> untuk beralih ke versi stabil <code>148.0.7778.215</code> (C++ Canvas penuh).
+                      </div>
+                    )}
+
                     {/* Mode Tampilan: Headed vs Headless */}
                     <div className="space-y-1.5 border-t border-emerald-500/20 pt-2.5">
                       <div className="font-mono text-[11px] text-zinc-300">

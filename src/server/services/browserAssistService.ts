@@ -2366,6 +2366,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         const fpLaunch = buildFingerprintChromiumLaunchArgs({
           geo,
           brand: 'Chrome',
+          installedVersion: fpDet.version,
         });
 
         const fpSession = await this.withBrowserLaunchGate(async () => {
