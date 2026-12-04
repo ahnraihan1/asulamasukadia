@@ -5413,6 +5413,12 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
           'utf8'
         );
         expect(apiV1Src).not.toContain(".default('rbx')");
+
+        // 15) Pastikan jeda aman sensor PerimeterX (_px3) dipertahankan (1.5-2.45d / maks 4.5-5.25d / layout 6.5d)
+        const usSafe = buildManualUserscriptSource('http://127.0.0.1:4000');
+        expect(usSafe).toContain('var minPx3JitterMs = 1500 + Math.floor(Math.random() * 950);');
+        expect(usSafe).toContain('var maxPx3WaitMs = 4500 + Math.floor(Math.random() * 750);');
+        expect(usSafe).toContain('layoutBtnReady || elapsed >= 6500');
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });

@@ -1664,8 +1664,8 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
 
   var tries = 0;
   var domReadyAt = 0;
-  var minPx3JitterMs = 850 + Math.floor(Math.random() * 550);
-  var maxPx3WaitMs = 3000 + Math.floor(Math.random() * 600);
+  var minPx3JitterMs = 1500 + Math.floor(Math.random() * 950);
+  var maxPx3WaitMs = 4500 + Math.floor(Math.random() * 750);
   var waitTimer = setInterval(function() {
     tries++;
     var uReady = Boolean(document.querySelector('#signup-username, input[name="signupUsername"]'));
@@ -1679,7 +1679,7 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
       if (!domReadyAt) domReadyAt = Date.now();
       var elapsed = Date.now() - domReadyAt;
       var hasPx3 = /(?:^|;\\s*)_px3=/.test(document.cookie || '');
-      if (((hasPx3 && elapsed >= minPx3JitterMs) || elapsed >= maxPx3WaitMs) && (layoutBtnReady || elapsed >= 5000)) {
+      if (((hasPx3 && elapsed >= minPx3JitterMs) || elapsed >= maxPx3WaitMs) && (layoutBtnReady || elapsed >= 6500)) {
         clearInterval(waitTimer);
         fetchAndFill();
         return;
