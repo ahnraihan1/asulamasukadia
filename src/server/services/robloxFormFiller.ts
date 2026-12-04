@@ -1390,10 +1390,33 @@ if(!w){alert('Izinkan popup untuk roblox.com agar Bookmarklet dapat mengambil da
 }
 
 export const ROBLOX_STRIP_DECORATIVE_BG_CSS = [
-  'html, body, #container-main { background-color: #111216 !important; background-image: none !important; }',
-  'main, .content, .rollercoaster-background, .login-signup-background, [class*="rollercoaster"], [class*="signup-bg"], [class*="landing-bg"], [class*="background-image"], [class*="BackgroundImage"], [data-testid*="background"], [data-testid*="rollercoaster"] { background-image: none !important; }',
-  '.app-store-container, [class*="app-store"], [class*="device-badges"], img[src*="images.rbxcdn.com"], img[src*="tr.rbxcdn.com"] { display: none !important; }',
+  'html, body, #container-main, #rbx-body, #wrap { background-color: #111216 !important; background-image: none !important; }',
+  'main, section, .content, .rollercoaster-background, .login-signup-background, .landing-base, [class*="rollercoaster"], [class*="signup-bg"], [class*="landing-bg"], [class*="signup-or-log-in"], [class*="background-image"], [class*="BackgroundImage"], [class*="landing-container"], [data-testid*="background"], [data-testid*="rollercoaster"], [style*="rbxcdn.com"] { background-image: none !important; }',
+  '.rollercoaster-background::before, .rollercoaster-background::after, [class*="rollercoaster"]::before, [class*="rollercoaster"]::after, [class*="background"]::before, [class*="background"]::after, [class*="Background"]::before, [class*="Background"]::after { background-image: none !important; content: none !important; }',
+  '.app-store-container, [class*="app-store"], [class*="store-badge"], [class*="device-badges"], [class*="roblox-on-your-device"], img[src*="images.rbxcdn.com"], img[src*="static.rbxcdn.com"], img[src*="tr.rbxcdn.com"] { display: none !important; }',
 ].join('\n');
+
+export const RAGE_USERCONTENT_BG_MARKER = '/* RAGE_AUTO_STRIP_CREATEACCOUNT_BG */';
+
+/**
+ * Menghasilkan isi file `chrome/userContent.css` native Firefox/Camoufox sehingga gambar latar
+ * kolase CreateAccount & badge App Store langsung dihilangkan oleh engine C++ Firefox sejak 0ms
+ * (tidak perlu menunggu Violentmonkey/JS, 0-byte proxy, dan tidak menyentuh iframe CAPTCHA).
+ */
+export function buildFirefoxUserContentStripBgCss(): string {
+  return [
+    RAGE_USERCONTENT_BG_MARKER,
+    '@-moz-document',
+    '  url-prefix("https://www.roblox.com/CreateAccount"),',
+    '  url-prefix("https://www.roblox.com/createaccount"),',
+    '  url-prefix("https://web.roblox.com/CreateAccount"),',
+    '  url-prefix("https://web.roblox.com/createaccount"),',
+    '  regexp("https://(www|web)\\\\.roblox\\\\.com/[a-zA-Z-]{2,7}/[Cc]reate[Aa]ccount.*") {',
+    ...ROBLOX_STRIP_DECORATIVE_BG_CSS.split('\n').map((line) => `  ${line}`),
+    '}',
+    '',
+  ].join('\n');
+}
 
 /**
  * Skrip ringan `document_start` untuk menghilangkan gambar latar kolase game & badge App Store

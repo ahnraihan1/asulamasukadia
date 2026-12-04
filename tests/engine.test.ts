@@ -4761,7 +4761,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
           set value(v: string) {
             this._val = v;
           }
-          focus() {}
+          focus() { }
           getAttribute() {
             return null;
           }
@@ -4806,7 +4806,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
           textContent: '',
           disabled: false,
           getAttribute: (a: string) => (a === 'aria-label' ? 'หญิง' : null),
-          click: () => {},
+          click: () => { },
         };
         const maleBtn = {
           textContent: '',
@@ -4820,7 +4820,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
           textContent: 'ลงทะเบียน',
           disabled: true,
           getAttribute: () => null,
-          focus: () => {},
+          focus: () => { },
           click: () => {
             submitClicked++;
             thaiSubmitBtn.disabled = true;
@@ -5422,6 +5422,32 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(usSafe).toContain('var glidePointerTo = function(el, cb)');
         expect(usSafe).toContain('var typeHumanInput = function(el, val, cb)');
         expect(usSafe).toContain('var applyBirthdayHuman = function(cb)');
+
+        // 16) Firefox native chrome/userContent.css stripping untuk background CreateAccount (0-klik tanpa Violentmonkey)
+        const { buildFirefoxUserContentStripBgCss } = await import(
+          '../src/server/services/robloxFormFiller.js'
+        );
+        const { syncFirefoxProfileUserContentCss } = await import(
+          '../src/server/services/firefoxManualCapture.js'
+        );
+        const ffUserCss = buildFirefoxUserContentStripBgCss();
+        expect(ffUserCss).toContain('@-moz-document');
+        expect(ffUserCss).toContain('url-prefix("https://www.roblox.com/CreateAccount")');
+        expect(ffUserCss).toContain('background-image: none !important;');
+        expect(buildFirefoxDataSaverPrefs(true)).toContain(
+          'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);'
+        );
+        const tmpFfCssDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-ff-css-'));
+        try {
+          syncFirefoxProfileUserContentCss(tmpFfCssDir, true);
+          const cssFile = path.join(tmpFfCssDir, 'chrome', 'userContent.css');
+          expect(fs.existsSync(cssFile)).toBe(true);
+          expect(fs.readFileSync(cssFile, 'utf8')).toContain('RAGE_AUTO_STRIP_CREATEACCOUNT_BG');
+          syncFirefoxProfileUserContentCss(tmpFfCssDir, false);
+          expect(fs.existsSync(cssFile)).toBe(false);
+        } finally {
+          fs.rmSync(tmpFfCssDir, { recursive: true, force: true });
+        }
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });

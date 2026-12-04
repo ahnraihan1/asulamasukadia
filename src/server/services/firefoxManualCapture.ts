@@ -33,6 +33,40 @@ import {
   getBundledCamoufoxExtensionsDir,
   serializeFirefoxPrefLine,
 } from './camoufoxService.js';
+import {
+  buildFirefoxUserContentStripBgCss,
+  RAGE_USERCONTENT_BG_MARKER,
+} from './robloxFormFiller.js';
+
+/**
+ * Menulis/menghapus `<profileDir>/chrome/userContent.css` native Firefox/Camoufox agar background
+ * kolase CreateAccount & badge App Store langsung dihilangkan sejak 0ms (bahkan tanpa Violentmonkey).
+ */
+export function syncFirefoxProfileUserContentCss(profileDir: string, enabled: boolean): void {
+  const chromeDir = path.join(profileDir, 'chrome');
+  const cssPath = path.join(chromeDir, 'userContent.css');
+  try {
+    if (!enabled) {
+      if (fs.existsSync(cssPath)) {
+        const cur = fs.readFileSync(cssPath, 'utf8');
+        if (cur.includes(RAGE_USERCONTENT_BG_MARKER)) {
+          fs.rmSync(cssPath, { force: true });
+        }
+      }
+      return;
+    }
+    const desired = buildFirefoxUserContentStripBgCss();
+    if (fs.existsSync(cssPath)) {
+      const cur = fs.readFileSync(cssPath, 'utf8');
+      if (cur === desired) return;
+    } else {
+      fs.mkdirSync(chromeDir, { recursive: true, mode: 0o700 });
+    }
+    fs.writeFileSync(cssPath, desired, 'utf8');
+  } catch {
+    // non-fatal
+  }
+}
 
 export interface OpenedFirefoxHandle {
   pid: number | null;
@@ -120,6 +154,8 @@ export function openFirefoxNormally(params: {
     if (isCamoufox) {
       prefsLines.push(...buildCamoufoxPerfPrefs());
     }
+    // Suntikkan chrome/userContent.css native agar background kolase CreateAccount hilang 0ms di Firefox & Camoufox
+    syncFirefoxProfileUserContentCss(params.profileDir, dataSaver);
   }
 
   if (prefsLines.length > 0) {

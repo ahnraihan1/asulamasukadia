@@ -1062,6 +1062,7 @@ export const FIREFOX_PROXY_BYPASS_LIST =
 export function buildFirefoxDataSaverPrefs(enabled = true): string[] {
   if (!enabled) return [];
   return [
+    'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);',
     'user_pref("browser.startup.page", 0);',
     'user_pref("browser.startup.homepage", "about:blank");',
     'user_pref("browser.sessionstore.resume_from_crash", false);',
