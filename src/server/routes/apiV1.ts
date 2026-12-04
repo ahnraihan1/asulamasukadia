@@ -18,6 +18,7 @@ import { DiscordStockService } from '../services/discordStockService.js';
 import { AccountHistoryService } from '../services/accountHistoryService.js';
 import { BulkToolsService } from '../services/bulkToolsService.js';
 import { VaultHubSyncService } from '../services/vaultHubSyncService.js';
+import { WsrbSyncService } from '../services/wsrbSyncService.js';
 import {
   buildManualBookmarkletHref,
   buildManualUserscriptSource,
@@ -2403,6 +2404,99 @@ apiV1Router.delete(
     res.json({
       success: true,
       data: { removed },
+    });
+  })
+);
+
+// --- WSRB (W Service) Auto-Push Routes ---
+const wsrbConfigSchema = z.object({
+  enabled: z.boolean().optional(),
+  apiBaseUrl: z.string().max(300).optional(),
+  apiKey: z.string().max(300).optional(),
+  clearApiKey: z.boolean().optional(),
+  folderId: z.union([z.coerce.number().int().min(1), z.null()]).optional(),
+  folderName: z.string().max(120).nullable().optional(),
+  folderKind: z.string().max(32).nullable().optional(),
+  intervalMinutes: z.coerce.number().int().min(1).max(1440).optional(),
+  maxAccountsPerRun: z.coerce.number().int().min(0).max(5000).optional(),
+  lineFormat: z.enum(['USER_PASS_COOKIE', 'USER_COOKIE', 'COOKIE_ONLY']).optional(),
+  proxyMode: z.enum(['auto', 'none']).optional(),
+  startOnImport: z.boolean().optional(),
+  order: z.enum(['oldest', 'newest']).optional(),
+  deleteLocalAfterPush: z.boolean().optional(),
+});
+
+const wsrbFoldersSchema = z.object({
+  apiKey: z.string().max(300).optional(),
+  apiBaseUrl: z.string().max(300).optional(),
+});
+
+apiV1Router.get(
+  '/wsrb-sync/status',
+  requireAuth,
+  asyncHandler((_req, res) => {
+    res.json({
+      success: true,
+      data: WsrbSyncService.getStatus(),
+    });
+  })
+);
+
+apiV1Router.put(
+  '/wsrb-sync/config',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler((req, res) => {
+    const parsed = wsrbConfigSchema.parse(req.body ?? {});
+    const status = WsrbSyncService.updateConfig(parsed);
+    db.logActivity({
+      userId: req.user?.id ?? null,
+      action: 'WSRB_CONFIG_UPDATED',
+      entityType: 'WSRB_SYNC',
+      details: {
+        enabled: status.enabled,
+        folderId: status.folderId,
+        folderName: status.folderName,
+        intervalMinutes: status.intervalMinutes,
+        maxAccountsPerRun: status.maxAccountsPerRun,
+        lineFormat: status.lineFormat,
+        deleteLocalAfterPush: status.deleteLocalAfterPush,
+      },
+    });
+    res.json({
+      success: true,
+      data: status,
+    });
+  })
+);
+
+apiV1Router.post(
+  '/wsrb-sync/folders',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler(async (req, res) => {
+    const parsed = wsrbFoldersSchema.parse(req.body ?? {});
+    const result = await WsrbSyncService.listFolders(parsed);
+    res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
+apiV1Router.post(
+  '/wsrb-sync/push-now',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler(async (req, res) => {
+    const result = await WsrbSyncService.pushNow({
+      force: true,
+      trigger: 'MANUAL',
+      performedById: req.user?.id ?? null,
+    });
+    res.json({
+      success: true,
+      data: result,
     });
   })
 );

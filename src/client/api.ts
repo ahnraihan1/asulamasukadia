@@ -423,6 +423,55 @@ export interface RemoteWorkerNode {
   watched: boolean;
 }
 
+export type WsrbLineFormat = 'USER_PASS_COOKIE' | 'USER_COOKIE' | 'COOKIE_ONLY';
+export type WsrbProxyMode = 'auto' | 'none';
+export type WsrbPushOrder = 'oldest' | 'newest';
+
+export interface WsrbFolderSummary {
+  id: number;
+  name: string;
+  kind: string;
+  game: string | null;
+  accountCount: number;
+  runningCount: number;
+  waitingCount: number;
+}
+
+export interface WsrbAccountLimitInfo {
+  current?: number;
+  limit?: number;
+  remaining?: number;
+}
+
+export interface WsrbSyncStatus {
+  enabled: boolean;
+  apiBaseUrl: string;
+  hasApiKey: boolean;
+  apiKeyHint: string | null;
+  folderId: number | null;
+  folderName: string | null;
+  folderKind: string | null;
+  intervalMinutes: number;
+  maxAccountsPerRun: number;
+  lineFormat: WsrbLineFormat;
+  proxyMode: WsrbProxyMode;
+  startOnImport: boolean;
+  order: WsrbPushOrder;
+  deleteLocalAfterPush: boolean;
+  pendingVaultCount: number;
+  pushInFlight: boolean;
+  nextRunAt: string | null;
+  lastPushAt: string | null;
+  lastPushAdded: number;
+  lastPushDuplicates: number;
+  lastPushRejected: number;
+  lastPushWaiting: number;
+  lastPushDeleted: number;
+  totalPushedCount: number;
+  lastPushError: string | null;
+  lastRejectedReason: string | null;
+}
+
 class ApiClient {
   private csrfToken: string | null = null;
 

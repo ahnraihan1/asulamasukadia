@@ -25,6 +25,12 @@ import {
   AccountHistorySummary,
   VaultHubSyncStatus,
   RemoteWorkerNode,
+  WsrbAccountLimitInfo,
+  WsrbFolderSummary,
+  WsrbLineFormat,
+  WsrbProxyMode,
+  WsrbPushOrder,
+  WsrbSyncStatus,
 } from './api.js';
 import {
   ActiveTab,
@@ -203,6 +209,10 @@ export function App() {
   const [takingAccounts, setTakingAccounts] = useState(false);
   const [vaultHubStatus, setVaultHubStatus] = useState<VaultHubSyncStatus | null>(null);
   const [vaultHubBusy, setVaultHubBusy] = useState(false);
+  const [wsrbSyncStatus, setWsrbSyncStatus] = useState<WsrbSyncStatus | null>(null);
+  const [wsrbFolders, setWsrbFolders] = useState<WsrbFolderSummary[]>([]);
+  const [wsrbAccountLimit, setWsrbAccountLimit] = useState<WsrbAccountLimitInfo | null>(null);
+  const [wsrbBusy, setWsrbBusy] = useState(false);
   const [remoteVpsNodes, setRemoteVpsNodes] = useState<RemoteWorkerNode[]>([]);
   const [targetVpsNodeId, setTargetVpsNodeId] = useState<string>('LOCAL');
   const [remoteProxyDrafts, setRemoteProxyDrafts] = useState<
@@ -693,6 +703,128 @@ export function App() {
       setVaultHubBusy(false);
     }
   }, [showToast]);
+
+  const loadWsrbSyncStatus = useCallback(async () => {
+    if (!user) return;
+    try {
+      const res = await api.request<WsrbSyncStatus>('/wsrb-sync/status');
+      setWsrbSyncStatus(res.data);
+    } catch {
+      // ignore initial status fetch error
+    }
+  }, [user]);
+
+  const handleLoadWsrbFolders = useCallback(
+    async (override?: { apiKey?: string }) => {
+      setWsrbBusy(true);
+      try {
+        const res = await api.request<{
+          ok: boolean;
+          folders: WsrbFolderSummary[];
+          accountLimit: WsrbAccountLimitInfo | null;
+          error: string | null;
+        }>('/wsrb-sync/folders', {
+          method: 'POST',
+          body: JSON.stringify(override ?? {}),
+        });
+        if (!res.data.ok) {
+          showToast('error', res.data.error || 'Gagal memuat daftar folder WSRB.');
+          return;
+        }
+        setWsrbFolders(res.data.folders);
+        setWsrbAccountLimit(res.data.accountLimit ?? null);
+        showToast(
+          'success',
+          `Terhubung ke WSRB! Ditemukan ${res.data.folders.length} folder.`
+        );
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal memuat folder WSRB');
+      } finally {
+        setWsrbBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handleSaveWsrbConfig = useCallback(
+    async (cfg: {
+      enabled: boolean;
+      apiKey?: string;
+      folderId: number | null;
+      folderName?: string | null;
+      folderKind?: string | null;
+      intervalMinutes: number;
+      maxAccountsPerRun: number;
+      lineFormat: WsrbLineFormat;
+      proxyMode: WsrbProxyMode;
+      startOnImport: boolean;
+      order: WsrbPushOrder;
+      deleteLocalAfterPush: boolean;
+    }) => {
+      setWsrbBusy(true);
+      try {
+        const res = await api.request<WsrbSyncStatus>('/wsrb-sync/config', {
+          method: 'PUT',
+          body: JSON.stringify(cfg),
+        });
+        setWsrbSyncStatus(res.data);
+        showToast(
+          'success',
+          res.data.enabled
+            ? `Auto-Push WSRB AKTIF (tiap ${res.data.intervalMinutes} menit → ${res.data.folderName || `Folder #${res.data.folderId}`})!`
+            : 'Pengaturan Auto-Push WSRB disimpan.'
+        );
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : 'Gagal menyimpan pengaturan WSRB');
+      } finally {
+        setWsrbBusy(false);
+      }
+    },
+    [showToast]
+  );
+
+  const handlePushWsrbNow = useCallback(async () => {
+    setWsrbBusy(true);
+    try {
+      const res = await api.request<{
+        ok: boolean;
+        submittedCount: number;
+        addedCount: number;
+        duplicateCount: number;
+        rejectedCount: number;
+        waitingCount: number;
+        deletedLocalCount: number;
+        rejectedReasons: string[];
+        accountLimit?: WsrbAccountLimitInfo | null;
+        error: string | null;
+        status: WsrbSyncStatus;
+      }>('/wsrb-sync/push-now', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      setWsrbSyncStatus(res.data.status);
+      if (res.data.accountLimit) setWsrbAccountLimit(res.data.accountLimit);
+      if (res.data.error) {
+        showToast('error', res.data.error);
+      } else if (res.data.submittedCount === 0) {
+        showToast('success', 'Tidak ada akun baru di Accounts Vault yang perlu dikirim ke WSRB.');
+      } else {
+        const rejNote =
+          res.data.rejectedCount > 0
+            ? `, ${res.data.rejectedCount} ditolak (tetap aman di Vault${res.data.rejectedReasons[0] ? `: ${res.data.rejectedReasons[0]}` : ''})`
+            : '';
+        showToast(
+          'success',
+          `WSRB: +${res.data.addedCount} masuk, ${res.data.duplicateCount} duplikat, ${res.data.deletedLocalCount} dihapus lokal${rejNote}.`
+        );
+      }
+      await loadAccounts(1);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'Gagal kirim akun ke WSRB');
+    } finally {
+      setWsrbBusy(false);
+    }
+  }, [loadAccounts, showToast]);
 
   const mergeRemoteNodeSnapshot = useCallback((updatedNode: RemoteWorkerNode | null | undefined) => {
     if (!updatedNode) return;
@@ -1403,6 +1535,7 @@ export function App() {
     if (activeTab === 'accounts') {
       void loadAccounts(1);
       void loadVaultHubStatus();
+      void loadWsrbSyncStatus();
     }
     if (activeTab === 'discord-stock') void loadDiscordStockList(1);
     if (activeTab === 'history') void loadAccountHistory(1);
@@ -1414,6 +1547,7 @@ export function App() {
     loadJobs,
     loadAccounts,
     loadVaultHubStatus,
+    loadWsrbSyncStatus,
     loadDiscordStockStatus,
     loadDiscordStockList,
     loadAccountHistory,
@@ -1426,6 +1560,9 @@ export function App() {
     if (!user) return;
     const timer = setInterval(() => {
       void loadDiscordStockStatus();
+      if (activeTab === 'accounts') {
+        void loadWsrbSyncStatus();
+      }
     }, 30_000);
     return () => clearInterval(timer);
   }, [user, loadDiscordStockStatus]);
@@ -3295,6 +3432,13 @@ export function App() {
           onTestVaultHub={(cfg) => void handleTestVaultHub(cfg)}
           onPushVaultHubNow={() => void handlePushVaultHubNow()}
           onRegenerateVaultHubSecret={() => void handleRegenerateVaultHubSecret()}
+          wsrbSyncStatus={wsrbSyncStatus}
+          wsrbFolders={wsrbFolders}
+          wsrbAccountLimit={wsrbAccountLimit}
+          wsrbBusy={wsrbBusy}
+          onLoadWsrbFolders={(o) => void handleLoadWsrbFolders(o)}
+          onSaveWsrbConfig={(cfg) => void handleSaveWsrbConfig(cfg)}
+          onPushWsrbNow={() => void handlePushWsrbNow()}
           onCopyToast={(msg) => showToast('success', msg)}
         />
       )}

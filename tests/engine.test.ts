@@ -17,6 +17,10 @@ import {
   parseBulkAccountLine,
 } from '../src/server/services/bulkToolsService.js';
 import { VaultHubSyncService } from '../src/server/services/vaultHubSyncService.js';
+import {
+  formatWsrbAccountLine,
+  WsrbSyncService,
+} from '../src/server/services/wsrbSyncService.js';
 import http from 'node:http';
 import {
   CamoufoxService,
@@ -5735,6 +5739,209 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(fs.existsSync(lesFile)).toBe(false);
       } finally {
         fs.rmSync(tmpOmoSync, { recursive: true, force: true });
+      }
+    });
+
+    it('pushes Accounts Vault entries to WSRB folder, auto-deletes accepted accounts, and preserves rejected accounts', async () => {
+      // Verify line formatter
+      expect(
+        formatWsrbAccountLine({
+          username: 'userA',
+          password: 'pass:123',
+          cookie: '_|WARNING:-DO-NOT-SHARE-THIS.|_abc12345678901234567890',
+          format: 'USER_PASS_COOKIE',
+        })
+      ).toBe('userA:pass:123:_|WARNING:-DO-NOT-SHARE-THIS.|_abc12345678901234567890');
+      expect(
+        formatWsrbAccountLine({
+          username: 'userA',
+          password: 'pass123',
+          cookie: '_|WARNING:-DO-NOT-SHARE-THIS.|_abc12345678901234567890',
+          format: 'USER_COOKIE',
+        })
+      ).toBe('userA:_|WARNING:-DO-NOT-SHARE-THIS.|_abc12345678901234567890');
+
+      // Spin up local mock WSRB API server
+      const receivedAuthHeaders: string[] = [];
+      let receivedLines: string[] = [];
+      let simulatePasswordSetupErr = false;
+
+      const mockWsrb = http.createServer((req, res) => {
+        receivedAuthHeaders.push(String(req.headers.authorization || ''));
+        if (req.method === 'GET' && req.url === '/api/v1/folders') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              items: [
+                {
+                  id: 77,
+                  name: 'Blox Fruits Main',
+                  kind: 'farm',
+                  game: 'Blox Fruits',
+                  counts: { total: 12, running: 10, waiting: 2 },
+                },
+                {
+                  id: 88,
+                  name: 'Spares Pool',
+                  kind: 'pool',
+                  game: null,
+                  counts: { total: 5, running: 0, waiting: 0 },
+                },
+              ],
+            })
+          );
+          return;
+        }
+        if (req.method === 'GET' && req.url === '/api/v1/capacity') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ account_limit: { current: 17, limit: 100, remaining: 83 } }));
+          return;
+        }
+        if (req.method === 'POST' && req.url === '/api/v1/folders/77/accounts') {
+          let raw = '';
+          req.on('data', (c) => {
+            raw += c;
+          });
+          req.on('end', () => {
+            const parsed = JSON.parse(raw || '{}') as { lines?: string[] };
+            receivedLines = parsed.lines ?? [];
+            if (simulatePasswordSetupErr) {
+              res.writeHead(409, { 'Content-Type': 'application/json' });
+              res.end(
+                JSON.stringify({
+                  error: {
+                    code: 'password_setup_required',
+                    message: 'Set up an account key first',
+                  },
+                })
+              );
+              return;
+            }
+            // Line 1 added, Line 2 duplicate(yours), Line 3 rejected(over your account limit)
+            res.writeHead(201, { 'Content-Type': 'application/json' });
+            res.end(
+              JSON.stringify({
+                added: [{ id: 1001, label: 'wsrb_acc_1', folder: 77 }],
+                duplicates: [{ line: 2, kind: 'yours', account: 1002, folder: 77 }],
+                rejected: [{ line: 3, reason: 'over your account limit' }],
+                waiting: 1,
+                account_limit: { current: 18, limit: 100, remaining: 82 },
+              })
+            );
+          });
+          return;
+        }
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'not_found', message: 'Not found' } }));
+      });
+
+      await new Promise<void>((resolve) => mockWsrb.listen(0, '127.0.0.1', resolve));
+      const mockPort = (mockWsrb.address() as any).port;
+      const mockBaseUrl = `http://127.0.0.1:${mockPort}/api/v1`;
+
+      try {
+        const agent = request.agent(app);
+        const loginRes = await agent
+          .post('/api/v1/auth/login')
+          .send({ username: 'admin', password: 'Admin@RobloxEngine2026!' });
+        expect(loginRes.status).toBe(200);
+        const csrfToken = loginRes.body.data.csrfToken as string;
+
+        // Seed 3 accounts in Accounts Vault with valid cookies via real BulkToolsService Vault import
+        const seedLines = [1, 2, 3].map(
+          (i) =>
+            `wsrb_acc_${i}:WsrbPass#${i}:_|WARNING:-DO-NOT-SHARE-THIS.--Sharing-this-will-allow-someone-to-log-in.|_WSRBCOOKIE000000${i}`
+        );
+        const imp = await BulkToolsService.bulkImportAccounts({
+          target: 'ACCOUNTS_VAULT',
+          lines: seedLines,
+          category: 'STANDARD',
+        });
+        expect(imp.importedCount).toBe(3);
+        const seededRows = db.raw
+          .prepare(
+            `SELECT id, roblox_username FROM accounts WHERE roblox_username IN ('wsrb_acc_1', 'wsrb_acc_2', 'wsrb_acc_3') ORDER BY roblox_username ASC`
+          )
+          .all() as Array<{ id: string; roblox_username: string }>;
+        const createdIds = seededRows.map((r) => r.id);
+        expect(createdIds).toHaveLength(3);
+
+        // 1) Save encrypted config & list folders
+        const cfgRes = await agent
+          .put('/api/v1/wsrb-sync/config')
+          .set('X-CSRF-Token', csrfToken)
+          .send({
+            enabled: false,
+            apiBaseUrl: mockBaseUrl,
+            apiKey: 'ws_live_TestSecretKey1234567890abcdef',
+            folderId: 77,
+            folderName: 'Blox Fruits Main',
+            folderKind: 'farm',
+            intervalMinutes: 5,
+            maxAccountsPerRun: 50,
+            lineFormat: 'USER_PASS_COOKIE',
+            proxyMode: 'auto',
+            startOnImport: true,
+            order: 'oldest',
+            deleteLocalAfterPush: true,
+          });
+        expect(cfgRes.status).toBe(200);
+        expect(cfgRes.body.data.hasApiKey).toBe(true);
+        expect(cfgRes.body.data.apiKeyHint).toContain('ws_live_');
+        expect(JSON.stringify(cfgRes.body)).not.toContain('TestSecretKey1234567890abcdef');
+
+        const foldersRes = await agent
+          .post('/api/v1/wsrb-sync/folders')
+          .set('X-CSRF-Token', csrfToken)
+          .send({});
+        expect(foldersRes.status).toBe(200);
+        expect(foldersRes.body.data.ok).toBe(true);
+        expect(foldersRes.body.data.folders).toHaveLength(2);
+        expect(foldersRes.body.data.folders[0].name).toBe('Blox Fruits Main');
+        expect(foldersRes.body.data.accountLimit?.limit).toBe(100);
+        expect(receivedAuthHeaders[0]).toBe('Bearer ws_live_TestSecretKey1234567890abcdef');
+
+        // 2) Test 409 password_setup_required preserves ALL 3 accounts
+        simulatePasswordSetupErr = true;
+        const errPushRes = await agent
+          .post('/api/v1/wsrb-sync/push-now')
+          .set('X-CSRF-Token', csrfToken)
+          .send({});
+        expect(errPushRes.status).toBe(200);
+        expect(errPushRes.body.data.ok).toBe(false);
+        expect(errPushRes.body.data.deletedLocalCount).toBe(0);
+        expect(errPushRes.body.data.error).toContain('password_setup_required');
+
+        // 3) Test normal push: line 1 added + line 2 dup -> auto-deleted; line 3 rejected -> preserved in Vault!
+        simulatePasswordSetupErr = false;
+        const pushRes = await agent
+          .post('/api/v1/wsrb-sync/push-now')
+          .set('X-CSRF-Token', csrfToken)
+          .send({});
+        expect(pushRes.status).toBe(200);
+        expect(pushRes.body.data.ok).toBe(true);
+        expect(receivedLines).toHaveLength(3);
+        expect(receivedLines[0]).toContain('wsrb_acc_1:WsrbPass#1:_|WARNING:');
+        expect(pushRes.body.data.addedCount).toBe(1);
+        expect(pushRes.body.data.duplicateCount).toBe(1);
+        expect(pushRes.body.data.rejectedCount).toBe(1);
+        expect(pushRes.body.data.deletedLocalCount).toBe(2);
+
+        // Verify in DB: acc1 & acc2 soft-deleted, acc3 still active!
+        const rowsAfter = db.raw
+          .prepare(`SELECT id, roblox_username, deleted_at FROM accounts WHERE id IN (?, ?, ?)`)
+          .all(createdIds[0], createdIds[1], createdIds[2]) as Array<{
+          id: string;
+          roblox_username: string;
+          deleted_at: string | null;
+        }>;
+        const byUser = new Map(rowsAfter.map((r) => [r.roblox_username, r.deleted_at]));
+        expect(byUser.get('wsrb_acc_1')).not.toBeNull();
+        expect(byUser.get('wsrb_acc_2')).not.toBeNull();
+        expect(byUser.get('wsrb_acc_3')).toBeNull();
+      } finally {
+        WsrbSyncService.stopScheduler();
+        await new Promise<void>((resolve) => mockWsrb.close(() => resolve()));
       }
     });
   });

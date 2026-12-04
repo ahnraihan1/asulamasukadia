@@ -17,8 +17,20 @@ import {
   Globe,
   Send,
   RefreshCw,
+  FolderUp,
 } from 'lucide-react';
-import { AccountItem, PaginatedMeta, UserInfo, VaultHubSyncStatus } from '../api.js';
+import {
+  AccountItem,
+  PaginatedMeta,
+  UserInfo,
+  VaultHubSyncStatus,
+  WsrbAccountLimitInfo,
+  WsrbFolderSummary,
+  WsrbLineFormat,
+  WsrbProxyMode,
+  WsrbPushOrder,
+  WsrbSyncStatus,
+} from '../api.js';
 import { getStatusBadgeClasses } from './types.js';
 
 function formatAccountCreatedAt(iso: string | null | undefined): {
@@ -107,6 +119,26 @@ interface AccountsViewProps {
   onTestVaultHub?: (cfg: { hubUrl: string; hubSecret?: string }) => void;
   onPushVaultHubNow?: () => void;
   onRegenerateVaultHubSecret?: () => void;
+  wsrbSyncStatus?: WsrbSyncStatus | null;
+  wsrbFolders?: WsrbFolderSummary[];
+  wsrbAccountLimit?: WsrbAccountLimitInfo | null;
+  wsrbBusy?: boolean;
+  onLoadWsrbFolders?: (override?: { apiKey?: string }) => void;
+  onSaveWsrbConfig?: (cfg: {
+    enabled: boolean;
+    apiKey?: string;
+    folderId: number | null;
+    folderName?: string | null;
+    folderKind?: string | null;
+    intervalMinutes: number;
+    maxAccountsPerRun: number;
+    lineFormat: WsrbLineFormat;
+    proxyMode: WsrbProxyMode;
+    startOnImport: boolean;
+    order: WsrbPushOrder;
+    deleteLocalAfterPush: boolean;
+  }) => void;
+  onPushWsrbNow?: () => void;
   onCopyToast?: (msg: string) => void;
 }
 
@@ -153,6 +185,13 @@ export function AccountsView({
   onTestVaultHub,
   onPushVaultHubNow,
   onRegenerateVaultHubSecret,
+  wsrbSyncStatus,
+  wsrbFolders = [],
+  wsrbAccountLimit,
+  wsrbBusy,
+  onLoadWsrbFolders,
+  onSaveWsrbConfig,
+  onPushWsrbNow,
   onCopyToast,
 }: AccountsViewProps) {
   const shiftPressedRef = useRef(false);
@@ -169,6 +208,31 @@ export function AccountsView({
   const [hubSecretDraft, setHubSecretDraft] = useState('');
   const [hubLabelDraft, setHubLabelDraft] = useState('VPS-2');
   const [hubDeleteLocalDraft, setHubDeleteLocalDraft] = useState(true);
+
+  const [wsrbPanelOpen, setWsrbPanelOpen] = useState(false);
+  const [wsrbEnabledDraft, setWsrbEnabledDraft] = useState(false);
+  const [wsrbApiKeyDraft, setWsrbApiKeyDraft] = useState('');
+  const [wsrbFolderIdDraft, setWsrbFolderIdDraft] = useState<string>('');
+  const [wsrbIntervalDraft, setWsrbIntervalDraft] = useState<number>(5);
+  const [wsrbMaxPerRunDraft, setWsrbMaxPerRunDraft] = useState<number>(200);
+  const [wsrbFormatDraft, setWsrbFormatDraft] = useState<WsrbLineFormat>('USER_PASS_COOKIE');
+  const [wsrbProxyModeDraft, setWsrbProxyModeDraft] = useState<WsrbProxyMode>('auto');
+  const [wsrbStartDraft, setWsrbStartDraft] = useState<boolean>(true);
+  const [wsrbOrderDraft, setWsrbOrderDraft] = useState<WsrbPushOrder>('oldest');
+  const [wsrbDeleteLocalDraft, setWsrbDeleteLocalDraft] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (!wsrbSyncStatus) return;
+    setWsrbEnabledDraft(wsrbSyncStatus.enabled);
+    setWsrbFolderIdDraft(wsrbSyncStatus.folderId ? String(wsrbSyncStatus.folderId) : '');
+    setWsrbIntervalDraft(wsrbSyncStatus.intervalMinutes || 5);
+    setWsrbMaxPerRunDraft(wsrbSyncStatus.maxAccountsPerRun ?? 200);
+    setWsrbFormatDraft(wsrbSyncStatus.lineFormat || 'USER_PASS_COOKIE');
+    setWsrbProxyModeDraft(wsrbSyncStatus.proxyMode || 'auto');
+    setWsrbStartDraft(wsrbSyncStatus.startOnImport !== false);
+    setWsrbOrderDraft(wsrbSyncStatus.order || 'oldest');
+    setWsrbDeleteLocalDraft(wsrbSyncStatus.deleteLocalAfterPush !== false);
+  }, [wsrbSyncStatus]);
 
   useEffect(() => {
     if (!vaultHubStatus) return;
@@ -598,6 +662,365 @@ export function AccountsView({
                         className="rounded-lg bg-emerald-500 px-3 py-1 font-mono text-[11px] font-bold text-zinc-950 hover:bg-emerald-400 cursor-pointer disabled:opacity-50"
                       >
                         SIMPAN
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* AUTO-PUSH ACCOUNTS VAULT -> WSRB (W SERVICE) FOLDER */}
+      {(user.role === 'ADMIN' || user.role === 'OPERATOR') && wsrbSyncStatus && (
+        <div className="border-b border-zinc-800/80 bg-emerald-950/15 px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setWsrbPanelOpen((o) => !o)}
+              className="inline-flex items-center gap-2 font-mono text-xs font-bold text-emerald-300 hover:text-emerald-200 cursor-pointer"
+            >
+              <FolderUp className="h-3.5 w-3.5 shrink-0" />
+              <span>Auto-Push ke WSRB (W Service · 1 Folder · Auto Hapus Lokal)</span>
+            </button>
+
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+              {wsrbSyncStatus.enabled ? (
+                <span className="rounded-full border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-0.5 text-emerald-300 font-bold">
+                  ON · Tiap {wsrbSyncStatus.intervalMinutes}m →{' '}
+                  {wsrbSyncStatus.folderName || `Folder #${wsrbSyncStatus.folderId ?? '?'}`} ·
+                  Antrean: {wsrbSyncStatus.pendingVaultCount}
+                </span>
+              ) : (
+                <span className="text-zinc-400">
+                  {wsrbSyncStatus.totalPushedCount > 0
+                    ? `OFF (Total terkirim: ${wsrbSyncStatus.totalPushedCount} akun) — klik untuk atur`
+                    : 'Klik untuk atur pengiriman otomatis ke folder WSRB (wsrb.org)'}
+                </span>
+              )}
+              {wsrbSyncStatus.hasApiKey && wsrbSyncStatus.folderId && onPushWsrbNow && (
+                <button
+                  type="button"
+                  disabled={wsrbBusy || wsrbSyncStatus.pushInFlight}
+                  onClick={onPushWsrbNow}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
+                >
+                  {wsrbBusy || wsrbSyncStatus.pushInFlight ? (
+                    <RefreshCw className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Send className="h-3 w-3" />
+                  )}
+                  <span>KIRIM SEKARANG ({wsrbSyncStatus.pendingVaultCount})</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {wsrbSyncStatus.lastPushError && (
+            <div className="mt-2 rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-1.5 text-[11px] text-rose-200">
+              <strong>Error WSRB:</strong> {wsrbSyncStatus.lastPushError}
+            </div>
+          )}
+
+          {wsrbPanelOpen && (
+            <div className="mt-3 rounded-xl border border-emerald-500/25 bg-zinc-950/75 p-3.5 space-y-3">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {/* Kolom Kiri: API Key & Pilih 1 Folder */}
+                <div className="space-y-2.5">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between font-mono text-[11px]">
+                      <span className="text-zinc-300 font-semibold">
+                        1. API Key WSRB (<code>ws_live_...</code>)
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] ${
+                          wsrbSyncStatus.hasApiKey
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-amber-500/20 text-amber-300'
+                        }`}
+                      >
+                        {wsrbSyncStatus.hasApiKey
+                          ? `TERSIMPAN (${wsrbSyncStatus.apiKeyHint || 'siap'})`
+                          : 'BELUM DIISI'}
+                      </span>
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="password"
+                        value={wsrbApiKeyDraft}
+                        onChange={(e) => setWsrbApiKeyDraft(e.target.value)}
+                        placeholder={
+                          wsrbSyncStatus.hasApiKey
+                            ? 'API Key sudah terenkripsi (isi baru untuk ganti)...'
+                            : 'Tempel ws_live_... dari wsrb.org/api-keys'
+                        }
+                        className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                      />
+                      {onLoadWsrbFolders && (
+                        <button
+                          type="button"
+                          disabled={wsrbBusy}
+                          onClick={() =>
+                            onLoadWsrbFolders(
+                              wsrbApiKeyDraft.trim() ? { apiKey: wsrbApiKeyDraft.trim() } : {}
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-2.5 py-1.5 font-mono text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${wsrbBusy ? 'animate-spin' : ''}`} />
+                          <span>MUAT FOLDER</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between font-mono text-[11px]">
+                      <span className="text-zinc-300 font-semibold">2. Pilih 1 Folder Tujuan WSRB</span>
+                      {wsrbAccountLimit?.limit !== undefined && (
+                        <span className="text-[10px] text-cyan-300">
+                          Limit WSRB: {wsrbAccountLimit.current ?? 0}/{wsrbAccountLimit.limit}
+                        </span>
+                      )}
+                    </div>
+                    {wsrbFolders.length > 0 ? (
+                      <select
+                        value={wsrbFolderIdDraft}
+                        onChange={(e) => setWsrbFolderIdDraft(e.target.value)}
+                        className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-[11px] text-zinc-100 focus:border-emerald-500 focus:outline-none"
+                      >
+                        <option value="">-- Pilih Folder WSRB --</option>
+                        {wsrbFolders.map((f) => (
+                          <option key={f.id} value={String(f.id)}>
+                            #{f.id} [{f.kind.toUpperCase()}
+                            {f.game ? ` • ${f.game}` : ''}] {f.name} ({f.accountCount} akun)
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={1}
+                          value={wsrbFolderIdDraft}
+                          onChange={(e) => setWsrbFolderIdDraft(e.target.value)}
+                          placeholder="Klik MUAT FOLDER atau ketik Folder ID..."
+                          className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                        />
+                        {wsrbSyncStatus.folderName && (
+                          <span className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-[10px] text-emerald-300 shrink-0">
+                            {wsrbSyncStatus.folderName}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1 font-mono text-[11px]">
+                      <span className="text-zinc-400 block">Interval (Menit)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={1440}
+                        value={wsrbIntervalDraft}
+                        onChange={(e) =>
+                          setWsrbIntervalDraft(Math.max(1, Math.min(1440, Number(e.target.value) || 1)))
+                        }
+                        className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-zinc-100"
+                      />
+                    </label>
+                    <label className="space-y-1 font-mono text-[11px]">
+                      <span className="text-zinc-400 block">Maks Akun / Kirim (0=Semua)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={5000}
+                        value={wsrbMaxPerRunDraft}
+                        onChange={(e) =>
+                          setWsrbMaxPerRunDraft(Math.max(0, Math.min(5000, Number(e.target.value) || 0)))
+                        }
+                        className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-zinc-100"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1 font-mono text-[10px]">
+                    <span className="text-zinc-500 mr-1">Cepat:</span>
+                    {[1, 5, 10, 15, 20, 30].map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setWsrbIntervalDraft(m)}
+                        className={`rounded border px-2 py-0.5 cursor-pointer ${
+                          wsrbIntervalDraft === m
+                            ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200 font-bold'
+                            : 'border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                        }`}
+                      >
+                        {m}m
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Kolom Kanan: Format, Proxy, Auto-Hapus & Status */}
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-3 gap-2 font-mono text-[11px]">
+                    <label className="space-y-1">
+                      <span className="text-zinc-400 block">Format Baris</span>
+                      <select
+                        value={wsrbFormatDraft}
+                        onChange={(e) => setWsrbFormatDraft(e.target.value as WsrbLineFormat)}
+                        className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-[11px] text-zinc-100"
+                      >
+                        <option value="USER_PASS_COOKIE">user:pass:cookie</option>
+                        <option value="USER_COOKIE">user:cookie</option>
+                        <option value="COOKIE_ONLY">cookie saja</option>
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-zinc-400 block">Proxy WSRB</span>
+                      <select
+                        value={wsrbProxyModeDraft}
+                        onChange={(e) => setWsrbProxyModeDraft(e.target.value as WsrbProxyMode)}
+                        className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-[11px] text-zinc-100"
+                      >
+                        <option value="auto">Auto</option>
+                        <option value="none">None</option>
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-zinc-400 block">Urutan</span>
+                      <select
+                        value={wsrbOrderDraft}
+                        onChange={(e) => setWsrbOrderDraft(e.target.value as WsrbPushOrder)}
+                        className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-[11px] text-zinc-100"
+                      >
+                        <option value="oldest">Terlama (FIFO)</option>
+                        <option value="newest">Terbaru (LIFO)</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="space-y-1.5 rounded-lg border border-zinc-800 bg-zinc-900/50 p-2.5 font-mono text-[11px]">
+                    <label className="flex items-center gap-2 text-emerald-300 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={wsrbEnabledDraft}
+                        onChange={(e) => setWsrbEnabledDraft(e.target.checked)}
+                        className="accent-emerald-500"
+                      />
+                      <span>Aktifkan Auto-Push Otomatis tiap {wsrbIntervalDraft} menit</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={wsrbDeleteLocalDraft}
+                        onChange={(e) => setWsrbDeleteLocalDraft(e.target.checked)}
+                        className="accent-emerald-500"
+                      />
+                      <span>Auto-hapus akun dari Accounts Vault setelah diterima WSRB</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={wsrbStartDraft}
+                        onChange={(e) => setWsrbStartDraft(e.target.checked)}
+                        className="accent-emerald-500"
+                      />
+                      <span>Langsung jalankan akun di WSRB (start: true)</span>
+                    </label>
+                  </div>
+
+                  <div className="rounded-lg border border-zinc-800/90 bg-zinc-900/40 px-2.5 py-2 font-mono text-[10px] text-zinc-400 space-y-0.5">
+                    <div>
+                      Terakhir kirim:{' '}
+                      <strong className="text-zinc-200">
+                        {wsrbSyncStatus.lastPushAt
+                          ? new Date(wsrbSyncStatus.lastPushAt).toLocaleString('id-ID')
+                          : 'Belum pernah'}
+                      </strong>{' '}
+                      • Total terkirim:{' '}
+                      <strong className="text-emerald-300">{wsrbSyncStatus.totalPushedCount}</strong>
+                    </div>
+                    {wsrbSyncStatus.lastPushAt && (
+                      <div>
+                        Hasil terakhir: +{wsrbSyncStatus.lastPushAdded} baru ·{' '}
+                        {wsrbSyncStatus.lastPushDuplicates} duplikat ·{' '}
+                        {wsrbSyncStatus.lastPushDeleted} dihapus lokal ·{' '}
+                        {wsrbSyncStatus.lastPushWaiting} menunggu slot
+                        {wsrbSyncStatus.lastPushRejected > 0 && (
+                          <span className="text-amber-300">
+                            {' '}
+                            · {wsrbSyncStatus.lastPushRejected} ditolak (tetap aman di Vault
+                            {wsrbSyncStatus.lastRejectedReason
+                              ? `: ${wsrbSyncStatus.lastRejectedReason}`
+                              : ''}
+                            )
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {wsrbSyncStatus.enabled && wsrbSyncStatus.nextRunAt && (
+                      <div className="text-emerald-300/90">
+                        Jadwal kirim berikutnya:{' '}
+                        {new Date(wsrbSyncStatus.nextRunAt).toLocaleTimeString('id-ID')}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    {onPushWsrbNow && (
+                      <button
+                        type="button"
+                        disabled={
+                          wsrbBusy ||
+                          wsrbSyncStatus.pushInFlight ||
+                          !wsrbSyncStatus.hasApiKey ||
+                          !wsrbSyncStatus.folderId
+                        }
+                        onClick={onPushWsrbNow}
+                        className="rounded-lg border border-emerald-500/45 bg-emerald-500/15 px-3 py-1.5 font-mono text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer disabled:opacity-45"
+                      >
+                        KIRIM SEKARANG ({wsrbSyncStatus.pendingVaultCount})
+                      </button>
+                    )}
+                    {onSaveWsrbConfig && (
+                      <button
+                        type="button"
+                        disabled={wsrbBusy}
+                        onClick={() => {
+                          const parsedFolderId = Number(wsrbFolderIdDraft) || null;
+                          const matchedFolder = wsrbFolders.find((f) => f.id === parsedFolderId);
+                          onSaveWsrbConfig({
+                            enabled: wsrbEnabledDraft,
+                            apiKey: wsrbApiKeyDraft.trim() || undefined,
+                            folderId: parsedFolderId,
+                            folderName:
+                              matchedFolder?.name ??
+                              (parsedFolderId === wsrbSyncStatus.folderId
+                                ? wsrbSyncStatus.folderName
+                                : null),
+                            folderKind:
+                              matchedFolder?.kind ??
+                              (parsedFolderId === wsrbSyncStatus.folderId
+                                ? wsrbSyncStatus.folderKind
+                                : null),
+                            intervalMinutes: wsrbIntervalDraft,
+                            maxAccountsPerRun: wsrbMaxPerRunDraft,
+                            lineFormat: wsrbFormatDraft,
+                            proxyMode: wsrbProxyModeDraft,
+                            startOnImport: wsrbStartDraft,
+                            order: wsrbOrderDraft,
+                            deleteLocalAfterPush: wsrbDeleteLocalDraft,
+                          });
+                          setWsrbApiKeyDraft('');
+                        }}
+                        className="rounded-lg bg-emerald-500 px-3.5 py-1.5 font-mono text-[11px] font-black text-zinc-950 hover:bg-emerald-400 cursor-pointer disabled:opacity-50"
+                      >
+                        SIMPAN PENGATURAN WSRB
                       </button>
                     )}
                   </div>
