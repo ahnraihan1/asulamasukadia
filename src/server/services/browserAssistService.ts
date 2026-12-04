@@ -37,6 +37,7 @@ import {
   CustomFirefoxExtensionsInfo,
   getMasterCamoufoxProfileStatus,
   getMasterFirefoxProfileStatus,
+  harvestStaticCdnCache2ToSharedAsync,
   hasOmoApiKeyInCamoufoxProfile,
   hasRecentRobloxHomeVisitAsync,
   injectCustomFirefoxExtensionsIntoProfile,
@@ -48,6 +49,7 @@ import {
   purgePoisonedRoblox301CacheAsync,
   readRoblosecurityFromProfile,
   readRoblosecurityIfChangedAsync,
+  seedWorkerStaticCache2FromSharedAsync,
   setWorkerLoopbackCookieInSqlite,
 } from './firefoxManualCapture.js';
 import {
@@ -3828,6 +3830,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
           baseline = readRoblosecurityFromProfile(profileDirToUse);
         }
+        // Seed cache2 aset statis steril (js/css/images.rbxcdn.com + font) untuk worker dingin agar hemat ~4,5 MB/worker
+        if (dataSaver) {
+          await seedWorkerStaticCache2FromSharedAsync(profileDirToUse, this.getProfilesRootDir()).catch(
+            () => 0
+          );
+        }
         // Suntikkan ekstensi .xpi drop-in dari data/firefox_extensions/ ke profil worker sebelum dibuka
         injectCustomFirefoxExtensionsIntoProfile(profileDirToUse);
         await new Promise<void>((r) => setImmediate(r));
@@ -4232,6 +4240,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         if (fastErrorReason && /roblox\.cn|ip china/i.test(fastErrorReason)) {
           // Hapus penuh disk cache cache2/ jika sampai terkena redirect 301 permanen ke roblox.cn
           clearFirefoxDiskCache(profileDirToUse);
+        } else if (dataSaver) {
+          await harvestStaticCdnCache2ToSharedAsync(profileDirToUse, this.getProfilesRootDir()).catch(
+            () => 0
+          );
         }
         return this.updateStatus(candidate.id, {
           status: fastErrorReason ? 'ERROR' : timedOut ? 'TIMEOUT' : 'CANCELED',
@@ -4282,6 +4294,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       await new Promise((r) => setTimeout(r, 100));
       await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
+      if (dataSaver) {
+        await harvestStaticCdnCache2ToSharedAsync(profileDirToUse, this.getProfilesRootDir()).catch(
+          () => 0
+        );
+      }
 
       return this.updateStatus(candidate.id, {
         status: 'COMPLETED',
@@ -4371,6 +4388,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         targetProfileDir = prepared.profileDir;
         if (prepared.mode === 'SYNCED_MAIN') {
           this.cleanFirefoxWorkerRobloxTraces(targetProfileDir);
+          if (dataSaver) {
+            await seedWorkerStaticCache2FromSharedAsync(
+              targetProfileDir,
+              this.getProfilesRootDir()
+            ).catch(() => 0);
+          }
         }
         effectiveVariantLabel =
           prepared.mode === 'DIRECT_MAIN'

@@ -1077,6 +1077,13 @@ export function buildFirefoxDataSaverPrefs(enabled = true): string[] {
     'user_pref("browser.newtabpage.activity-stream.showSponsored", false);',
     'user_pref("browser.newtabpage.activity-stream.showSponsoredTopSites", false);',
     'user_pref("browser.newtabpage.activity-stream.discoverystream.enabled", false);',
+    'user_pref("browser.newtabpage.activity-stream.showWeather", false);',
+    'user_pref("browser.newtabpage.activity-stream.system.showWeather", false);',
+    'user_pref("browser.newtabpage.activity-stream.feeds.weatherfeed", false);',
+    'user_pref("browser.newtabpage.activity-stream.telemetry", false);',
+    'user_pref("browser.newtabpage.activity-stream.feeds.telemetry", false);',
+    'user_pref("browser.search.suggest.enabled", false);',
+    'user_pref("browser.urlbar.suggest.weather", false);',
     'user_pref("browser.urlbar.merino.enabled", false);',
     'user_pref("browser.urlbar.suggest.quicksuggest.sponsored", false);',
     'user_pref("browser.urlbar.suggest.quicksuggest.nonsponsored", false);',
@@ -1128,6 +1135,12 @@ export function buildFirefoxDataSaverPrefs(enabled = true): string[] {
     'user_pref("extensions.blocklist.enabled", false);',
     'user_pref("extensions.getAddons.cache.enabled", false);',
     'user_pref("services.settings.poll_interval", 31536000);',
+    'user_pref("services.settings.server", "");',
+    // Matikan OCSP live ping & unduhan filter CRLite agar tidak membuang koneksi/kuota proxy per sesi TLS
+    'user_pref("security.OCSP.enabled", 0);',
+    'user_pref("security.OCSP.require", false);',
+    'user_pref("security.remote_settings.crlite_filters.enabled", false);',
+    'user_pref("security.pki.crlite_mode", 0);',
     // Optimasi RAM & proses OS untuk 50-100+ worker (tiap worker hanya membuka 1 tab CreateAccount):
     // tetap menjaga Canvas/WebGL/Arkose 100% natural tanpa spoofing.
     'user_pref("dom.ipc.processCount", 1);',

@@ -375,6 +375,9 @@ const TRACKING_HOST_PREFILTER_PATTERNS = [
 const SAFE_STATIC_ROBLOX_CDN_HOST_RE =
   /^(?:js|css|images|static|t\d+|tr|c\d+|fts)\.rbxcdn\.com$|^cdn\.foundation\.roblox\.com$/i;
 
+const SHARED_SEED_STATIC_CDN_HOST_RE =
+  /^(?:js|css|images|static)\.rbxcdn\.com$|^cdn\.foundation\.roblox\.com$/i;
+
 export function matchesTrackingDomain(hostOrOrigin: string): boolean {
   const cleaned = hostOrOrigin.trim().toLowerCase().replace(/^\.+/, '');
   if (!cleaned) return false;
@@ -1113,14 +1116,62 @@ export async function readRoblosecurityIfChangedAsync(
 }
 
 /**
- * Menghapus entri disk cache Firefox (`cache2/entries/`) yang teracuni redirect permanen
- * `HTTP/1.1 301 Moved Permanently -> https://www.roblox.cn/home` (biasanya berukuran < 16 KB)
- * tanpa menghapus cache aset statis JS/CSS/font agar kuota proxy tetap hemat.
+ * Menghapus entri disk cache Firefox (`cache2/entries/`) milik anti-bot (PerimeterX/HUMAN, Arkose/FunCaptcha),
+ * API/HTML/telemetri Roblox (`apis.roblox.com`, `auth.roblox.com`, `www.roblox.com`), serta redirect permanen
+ * `HTTP/1.1 301 Moved Permanently -> https://www.roblox.cn/home`, sambil mempertahankan aset statis CDN aman
+ * (`*.rbxcdn.com`, `cdn.foundation.roblox.com`) agar kuota proxy tetap hemat.
  *
- * Jika jumlah file cache2 membengkak ekstrem (> 2.000 file dari profil lama 1 GB), langsung
- * bersihkan folder `cache2/` sekali agar tidak memblokir event loop dengan puluhan ribu `statSync`.
+ * Catatan ukuran trailer: Firefox modern menyimpan rantai sertifikat TLS (`security-info`) + header HTTP
+ * di trailer biner dengan panjang tipikal 11–20 KB (`metaStart === 0` untuk respons body 0-byte).
+ * Karena itu batas baca awal disetel ke 32 KB dengan fallback dinamis hingga 128 KB.
  */
-const CACHE2_TAIL_SCAN_BYTES = 8192;
+const CACHE2_TAIL_SCAN_BYTES = 32768;
+const CACHE2_MAX_TRAILER_BYTES = 131072;
+const CACHE2_EMERGENCY_NUKE_ENTRIES = 5000;
+const CACHE2_SOFT_MAX_ENTRIES = 600;
+const CACHE2_SOFT_KEEP_ENTRIES = 400;
+const SHARED_STATIC_CACHE2_MIN_SEED_ENTRIES = 40;
+const SHARED_STATIC_CACHE2_HARVEST_TARGET = 100;
+const SHARED_STATIC_CACHE2_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+
+interface ParsedCache2Metadata {
+  meta: string;
+  host: string | null;
+  keyStr: string | null;
+  hasSetCookie: boolean;
+  hasChinaRedirect: boolean;
+}
+
+function extractCache2Metadata(tailBuf: Buffer, totalSize: number): ParsedCache2Metadata {
+  if (tailBuf.length === 0) {
+    return { meta: '', host: null, keyStr: null, hasSetCookie: false, hasChinaRedirect: false };
+  }
+
+  let meta = '';
+  if (totalSize >= 8 && tailBuf.length >= 4) {
+    const metaStart = tailBuf.readUInt32BE(tailBuf.length - 4);
+    const metaLen = totalSize - metaStart;
+    if (metaStart >= 0 && metaStart < totalSize - 4 && metaLen > 4 && metaLen <= tailBuf.length) {
+      meta = tailBuf.subarray(tailBuf.length - metaLen, tailBuf.length - 4).toString('latin1');
+    }
+  }
+  if (!meta) {
+    // Fallback untuk file entri kecil sintetis (mis. pengujian) tanpa binary trailer Firefox
+    if (totalSize > 16384) {
+      return { meta: '', host: null, keyStr: null, hasSetCookie: false, hasChinaRedirect: false };
+    }
+    meta = tailBuf.toString('latin1');
+  }
+
+  const hasChinaRedirect = /roblox\.cn/i.test(meta);
+  const keyMatch = meta.match(/(O\^[^\x00]+|:[a-z]+:\/\/[^\x00\r\n]+)/i);
+  const keyStr = keyMatch ? keyMatch[1] : null;
+  const urlMatch = keyStr ? keyStr.match(/:(https?:\/\/([^/\x00\r\n\s:]+)[^\x00\r\n\s]*)/i) : null;
+  const host = urlMatch ? urlMatch[2].toLowerCase() : null;
+  const hasSetCookie = /set-cookie:/i.test(meta);
+
+  return { meta, host, keyStr, hasSetCookie, hasChinaRedirect };
+}
 
 /**
  * Mengevaluasi trailer metadata entri disk cache Firefox (`cache2/entries/<hash>`).
@@ -1129,77 +1180,87 @@ const CACHE2_TAIL_SCAN_BYTES = 8192;
  * serta redirect China (`roblox.cn`) agar ETag / `ic.px-cloud.net/bd/sync.html` tidak melacak lintas-akun,
  * sambil mempertahankan aset statis CDN aman (`*.rbxcdn.com`, `cdn.foundation.roblox.com`) demi hemat kuota.
  */
-function shouldPurgeCache2Tail(tailBuf: Buffer, totalSize: number): boolean {
-  if (tailBuf.length === 0) return false;
-
-  let meta = '';
-  if (totalSize >= 8 && tailBuf.length >= 4) {
-    const metaStart = tailBuf.readUInt32BE(tailBuf.length - 4);
-    const metaLen = totalSize - metaStart;
-    if (metaStart > 0 && metaLen > 4 && metaLen <= tailBuf.length) {
-      meta = tailBuf.subarray(tailBuf.length - metaLen, tailBuf.length - 4).toString('latin1');
-    }
-  }
-  if (!meta) {
-    // Fallback untuk file entri kecil sintetis (mis. pengujian) tanpa binary trailer Firefox
-    if (totalSize > 16384) return false;
-    meta = tailBuf.toString('latin1');
-  }
-
-  if (/roblox\.cn/i.test(meta)) {
+function shouldPurgeCache2Meta(parsed: ParsedCache2Metadata): boolean {
+  if (!parsed.meta) return false;
+  if (parsed.hasChinaRedirect) {
     return true;
   }
-
-  const keyMatch = meta.match(/(O\^[^\x00]+|:[a-z]+:\/\/[^\x00\r\n]+)/i);
-  if (!keyMatch) {
+  if (!parsed.keyStr || !parsed.host) {
     return false;
   }
-
-  const keyStr = keyMatch[1];
-  const urlMatch = keyStr.match(/:(https?:\/\/([^/\x00\r\n\s:]+)[^\x00\r\n\s]*)/i);
-  if (!urlMatch) {
-    return false;
-  }
-
-  const host = urlMatch[2].toLowerCase();
-  const isTrackingRelated = matchesTrackingDomain(host) || TRACKING_URL_REGEX.test(keyStr);
+  const isTrackingRelated =
+    matchesTrackingDomain(parsed.host) || TRACKING_URL_REGEX.test(parsed.keyStr);
   if (!isTrackingRelated) {
     return false;
   }
-
   // Pertahankan HANYA aset statis CDN aman tanpa Set-Cookie untuk hemat kuota proxy
-  if (SAFE_STATIC_ROBLOX_CDN_HOST_RE.test(host) && !/set-cookie:/i.test(meta)) {
+  if (SAFE_STATIC_ROBLOX_CDN_HOST_RE.test(parsed.host) && !parsed.hasSetCookie) {
     return false;
   }
-
   return true;
 }
 
-function readTrailingBytesSync(filePath: string, totalSize: number, maxBytes: number): Buffer {
-  const len = Math.min(totalSize, maxBytes);
-  const start = Math.max(0, totalSize - len);
-  const buf = Buffer.allocUnsafe(len);
+function isSafeSharedStaticCdnCache2Meta(parsed: ParsedCache2Metadata): boolean {
+  return Boolean(
+    parsed.meta &&
+      !parsed.hasChinaRedirect &&
+      !parsed.hasSetCookie &&
+      parsed.host &&
+      SHARED_SEED_STATIC_CDN_HOST_RE.test(parsed.host)
+  );
+}
+
+function readCache2TailSync(filePath: string, totalSize: number): Buffer {
+  const initialLen = Math.min(totalSize, CACHE2_TAIL_SCAN_BYTES);
+  const initialStart = Math.max(0, totalSize - initialLen);
   const fd = fs.openSync(filePath, 'r');
   try {
-    const bytesRead = fs.readSync(fd, buf, 0, len, start);
-    return bytesRead === len ? buf : buf.subarray(0, bytesRead);
+    const buf = Buffer.allocUnsafe(initialLen);
+    const bytesRead = fs.readSync(fd, buf, 0, initialLen, initialStart);
+    const initialBuf = bytesRead === initialLen ? buf : buf.subarray(0, bytesRead);
+    if (totalSize >= 8 && initialBuf.length >= 4) {
+      const metaStart = initialBuf.readUInt32BE(initialBuf.length - 4);
+      const metaLen = totalSize - metaStart;
+      if (
+        metaStart >= 0 &&
+        metaStart < totalSize - 4 &&
+        metaLen > initialBuf.length &&
+        metaLen <= CACHE2_MAX_TRAILER_BYTES
+      ) {
+        const fullBuf = Buffer.allocUnsafe(metaLen);
+        const fullRead = fs.readSync(fd, fullBuf, 0, metaLen, metaStart);
+        return fullRead === metaLen ? fullBuf : fullBuf.subarray(0, fullRead);
+      }
+    }
+    return initialBuf;
   } finally {
     fs.closeSync(fd);
   }
 }
 
-async function readTrailingBytesAsync(
-  filePath: string,
-  totalSize: number,
-  maxBytes: number
-): Promise<Buffer> {
-  const len = Math.min(totalSize, maxBytes);
-  const start = Math.max(0, totalSize - len);
-  const buf = Buffer.allocUnsafe(len);
+async function readCache2TailAsync(filePath: string, totalSize: number): Promise<Buffer> {
+  const initialLen = Math.min(totalSize, CACHE2_TAIL_SCAN_BYTES);
+  const initialStart = Math.max(0, totalSize - initialLen);
   const fh = await fs.promises.open(filePath, 'r');
   try {
-    const { bytesRead } = await fh.read(buf, 0, len, start);
-    return bytesRead === len ? buf : buf.subarray(0, bytesRead);
+    const buf = Buffer.allocUnsafe(initialLen);
+    const { bytesRead } = await fh.read(buf, 0, initialLen, initialStart);
+    const initialBuf = bytesRead === initialLen ? buf : buf.subarray(0, bytesRead);
+    if (totalSize >= 8 && initialBuf.length >= 4) {
+      const metaStart = initialBuf.readUInt32BE(initialBuf.length - 4);
+      const metaLen = totalSize - metaStart;
+      if (
+        metaStart >= 0 &&
+        metaStart < totalSize - 4 &&
+        metaLen > initialBuf.length &&
+        metaLen <= CACHE2_MAX_TRAILER_BYTES
+      ) {
+        const fullBuf = Buffer.allocUnsafe(metaLen);
+        const fullRes = await fh.read(fullBuf, 0, metaLen, metaStart);
+        return fullRes.bytesRead === metaLen ? fullBuf : fullBuf.subarray(0, fullRes.bytesRead);
+      }
+    }
+    return initialBuf;
   } finally {
     await fh.close();
   }
@@ -1210,8 +1271,9 @@ async function readTrailingBytesAsync(
  * API/HTML/telemetri Roblox, serta redirect permanen `roblox.cn`, sambil mempertahankan aset statis
  * CDN aman (`*.rbxcdn.com` / `cdn.foundation.roblox.com`) agar kuota proxy tetap hemat.
  *
- * Jika jumlah file cache2 membengkak ekstrem (> 2.000 file dari profil lama), langsung
- * bersihkan folder `cache2/` sekali agar tidak memblokir event loop.
+ * Jika jumlah file tersisa melewati ambang lunak (> 600 file), hanya entri terlama yang dipangkas
+ * ke 400 file agar aset panas JS/CSS/font tidak pernah terhapus massal. Ambang darurat (> 5.000 file)
+ * hanya aktif untuk profil lawas yang membengkak ekstrem.
  */
 export function purgePoisonedRoblox301Cache(profileDir: string): number {
   const cache2Dir = path.join(profileDir, 'cache2');
@@ -1221,22 +1283,38 @@ export function purgePoisonedRoblox301Cache(profileDir: string): number {
   let removed = 0;
   try {
     const entries = fs.readdirSync(entriesDir);
-    if (entries.length > 2000) {
+    if (entries.length > CACHE2_EMERGENCY_NUKE_ENTRIES) {
       fs.rmSync(cache2Dir, { recursive: true, force: true });
       return entries.length;
     }
+    const keptEntries: Array<{ fullPath: string; mtimeMs: number }> = [];
     for (const name of entries) {
       const fullPath = path.join(entriesDir, name);
       try {
         const st = fs.statSync(fullPath);
         if (!st.isFile() || st.size === 0) continue;
-        const tailBuf = readTrailingBytesSync(fullPath, st.size, CACHE2_TAIL_SCAN_BYTES);
-        if (shouldPurgeCache2Tail(tailBuf, st.size)) {
+        const tailBuf = readCache2TailSync(fullPath, st.size);
+        const parsed = extractCache2Metadata(tailBuf, st.size);
+        if (shouldPurgeCache2Meta(parsed)) {
           fs.rmSync(fullPath, { force: true });
           removed++;
+        } else {
+          keptEntries.push({ fullPath, mtimeMs: st.mtimeMs });
         }
       } catch {
         // ignore locked/vanished cache entry
+      }
+    }
+    if (keptEntries.length > CACHE2_SOFT_MAX_ENTRIES) {
+      keptEntries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+      const excessCount = keptEntries.length - CACHE2_SOFT_KEEP_ENTRIES;
+      for (let i = 0; i < excessCount; i++) {
+        try {
+          fs.rmSync(keptEntries[i].fullPath, { force: true });
+          removed++;
+        } catch {
+          // ignore locked/vanished entry
+        }
       }
     }
     if (removed > 0) {
@@ -1268,12 +1346,13 @@ export async function purgePoisonedRoblox301CacheAsync(profileDir: string): Prom
     return 0;
   }
 
-  if (entries.length > 2000) {
+  if (entries.length > CACHE2_EMERGENCY_NUKE_ENTRIES) {
     await fs.promises.rm(cache2Dir, { recursive: true, force: true }).catch(() => {});
     return entries.length;
   }
 
   let removed = 0;
+  const keptEntries: Array<{ fullPath: string; mtimeMs: number }> = [];
   for (let i = 0; i < entries.length; i++) {
     if (i > 0 && i % 64 === 0) {
       await new Promise<void>((r) => setImmediate(r));
@@ -1282,13 +1361,32 @@ export async function purgePoisonedRoblox301CacheAsync(profileDir: string): Prom
     try {
       const st = await fs.promises.stat(fullPath);
       if (!st.isFile() || st.size === 0) continue;
-      const tailBuf = await readTrailingBytesAsync(fullPath, st.size, CACHE2_TAIL_SCAN_BYTES);
-      if (shouldPurgeCache2Tail(tailBuf, st.size)) {
+      const tailBuf = await readCache2TailAsync(fullPath, st.size);
+      const parsed = extractCache2Metadata(tailBuf, st.size);
+      if (shouldPurgeCache2Meta(parsed)) {
         await fs.promises.rm(fullPath, { force: true });
         removed++;
+      } else {
+        keptEntries.push({ fullPath, mtimeMs: st.mtimeMs });
       }
     } catch {
       // ignore locked/vanished cache entry
+    }
+  }
+
+  if (keptEntries.length > CACHE2_SOFT_MAX_ENTRIES) {
+    keptEntries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const excessCount = keptEntries.length - CACHE2_SOFT_KEEP_ENTRIES;
+    for (let i = 0; i < excessCount; i++) {
+      if (i > 0 && i % 64 === 0) {
+        await new Promise<void>((r) => setImmediate(r));
+      }
+      try {
+        await fs.promises.rm(keptEntries[i].fullPath, { force: true });
+        removed++;
+      } catch {
+        // ignore locked/vanished entry
+      }
     }
   }
 
@@ -1300,6 +1398,173 @@ export async function purgePoisonedRoblox301CacheAsync(profileDir: string): Prom
     );
   }
   return removed;
+}
+
+export function getSharedStaticCache2EntriesDir(profilesRootDir?: string): string {
+  const baseRoot = profilesRootDir || path.resolve(process.cwd(), 'data', 'worker_profiles');
+  return path.resolve(baseRoot, '..', 'shared_roblox_static_cache2', 'entries');
+}
+
+/**
+ * Menyimpan salinan steril aset CDN statis Roblox (`js|css|images|static.rbxcdn.com` &
+ * `cdn.foundation.roblox.com` TANPA Set-Cookie dan TANPA roblox.cn) dari 1 worker yang sudah hangat
+ * ke folder bersama `data/shared_roblox_static_cache2/entries` agar worker dingin lainnya (#2..#20+)
+ * tidak mengunduh ulang ~4,5 MB JS/CSS/font masing-masing melalui proxy berbayar.
+ */
+export async function harvestStaticCdnCache2ToSharedAsync(
+  sourceProfileDir: string,
+  profilesRootDir?: string,
+  forceRefresh = false
+): Promise<number> {
+  const srcEntriesDir = path.join(sourceProfileDir, 'cache2', 'entries');
+  let srcNames: string[];
+  try {
+    srcNames = await fs.promises.readdir(srcEntriesDir);
+  } catch {
+    return 0;
+  }
+  if (srcNames.length < SHARED_STATIC_CACHE2_MIN_SEED_ENTRIES) return 0;
+
+  const sharedEntriesDir = getSharedStaticCache2EntriesDir(profilesRootDir);
+  if (!forceRefresh) {
+    try {
+      const existing = await fs.promises.readdir(sharedEntriesDir);
+      if (existing.length >= SHARED_STATIC_CACHE2_HARVEST_TARGET) {
+        const dirStat = await fs.promises.stat(sharedEntriesDir);
+        if (Date.now() - dirStat.mtimeMs < SHARED_STATIC_CACHE2_MAX_AGE_MS) {
+          return 0;
+        }
+      }
+    } catch {
+      // belum ada folder shared — lanjut buat & isi
+    }
+  }
+
+  try {
+    await fs.promises.mkdir(sharedEntriesDir, { recursive: true, mode: 0o700 });
+  } catch {
+    return 0;
+  }
+
+  let copied = 0;
+  const maxScan = Math.min(srcNames.length, 400);
+  for (let i = 0; i < maxScan; i++) {
+    if (i > 0 && i % 48 === 0) {
+      await new Promise<void>((r) => setImmediate(r));
+    }
+    const name = srcNames[i];
+    const srcPath = path.join(srcEntriesDir, name);
+    const dstPath = path.join(sharedEntriesDir, name);
+    try {
+      const st = await fs.promises.stat(srcPath);
+      if (!st.isFile() || st.size < 64) continue;
+      const tailBuf = await readCache2TailAsync(srcPath, st.size);
+      const parsed = extractCache2Metadata(tailBuf, st.size);
+      if (!isSafeSharedStaticCdnCache2Meta(parsed)) continue;
+      if (fs.existsSync(dstPath)) continue;
+      const tmpPath = `${dstPath}.tmp.${process.pid}.${i}`;
+      await fs.promises.copyFile(srcPath, tmpPath);
+      await fs.promises.rename(tmpPath, dstPath).catch(async () => {
+        await fs.promises.rm(tmpPath, { force: true }).catch(() => {});
+      });
+      copied++;
+    } catch {
+      // ignore locked/vanished entry
+    }
+  }
+  return copied;
+}
+
+/**
+ * Mengisi awal `cache2/entries` pada profil worker Firefox/Camoufox yang masih dingin (< 40 entri)
+ * dari cache statis CDN bersama (`data/shared_roblox_static_cache2/entries`), atau memanen otomatis
+ * dari worker saudara yang sudah hangat jika folder bersama belum terisi.
+ * Hemat ~4,5 MB kuota proxy per worker baru (tanpa cookie, tanpa data anti-bot/PX/Arkose).
+ */
+export async function seedWorkerStaticCache2FromSharedAsync(
+  targetProfileDir: string,
+  profilesRootDir?: string
+): Promise<number> {
+  if (isFirefoxProfileLocked(targetProfileDir)) return 0;
+  const targetCache2Dir = path.join(targetProfileDir, 'cache2');
+  const targetEntriesDir = path.join(targetCache2Dir, 'entries');
+  try {
+    const existingTarget = await fs.promises.readdir(targetEntriesDir);
+    if (existingTarget.length >= SHARED_STATIC_CACHE2_MIN_SEED_ENTRIES) {
+      return 0;
+    }
+  } catch {
+    // belum punya cache2/entries — layak di-seed
+  }
+
+  const sharedEntriesDir = getSharedStaticCache2EntriesDir(profilesRootDir);
+  let sharedNames: string[] = [];
+  try {
+    sharedNames = (await fs.promises.readdir(sharedEntriesDir)).filter((n) => !n.includes('.tmp.'));
+  } catch {
+    sharedNames = [];
+  }
+
+  // Jika shared cache masih dingin namun ada worker saudara yang sudah hangat, panen aset statis sterilnya sekali
+  if (sharedNames.length < SHARED_STATIC_CACHE2_MIN_SEED_ENTRIES && profilesRootDir) {
+    try {
+      const targetBase = path.basename(targetProfileDir).toLowerCase();
+      const siblings = await fs.promises.readdir(profilesRootDir);
+      for (const sib of siblings) {
+        const lower = sib.toLowerCase();
+        if (lower === targetBase) continue;
+        if (!lower.startsWith('firefox_main_sync_worker_') && !lower.startsWith('camoufox_sync_worker_')) {
+          continue;
+        }
+        const sibDir = path.join(profilesRootDir, sib);
+        const harvested = await harvestStaticCdnCache2ToSharedAsync(sibDir, profilesRootDir);
+        if (harvested >= SHARED_STATIC_CACHE2_MIN_SEED_ENTRIES) {
+          sharedNames = (await fs.promises.readdir(sharedEntriesDir)).filter(
+            (n) => !n.includes('.tmp.')
+          );
+          break;
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  if (sharedNames.length < SHARED_STATIC_CACHE2_MIN_SEED_ENTRIES) {
+    return 0;
+  }
+
+  try {
+    await fs.promises.mkdir(targetEntriesDir, { recursive: true, mode: 0o700 });
+  } catch {
+    return 0;
+  }
+
+  let seeded = 0;
+  for (let i = 0; i < sharedNames.length; i++) {
+    if (i > 0 && i % 48 === 0) {
+      await new Promise<void>((r) => setImmediate(r));
+    }
+    const name = sharedNames[i];
+    const srcPath = path.join(sharedEntriesDir, name);
+    const dstPath = path.join(targetEntriesDir, name);
+    if (fs.existsSync(dstPath)) continue;
+    try {
+      await fs.promises.copyFile(srcPath, dstPath);
+      seeded++;
+    } catch {
+      // ignore transient copy error
+    }
+  }
+
+  if (seeded > 0) {
+    await Promise.all(
+      ['index', 'index.log', 'index.tmp'].map((idxFile) =>
+        fs.promises.rm(path.join(targetCache2Dir, idxFile), { force: true }).catch(() => {})
+      )
+    );
+  }
+  return seeded;
 }
 
 /**

@@ -53,14 +53,18 @@ import {
   createOrSyncMasterFirefoxProfile,
   getMasterCamoufoxProfileStatus,
   getMasterFirefoxProfileStatus,
+  getSharedStaticCache2EntriesDir,
+  harvestStaticCdnCache2ToSharedAsync,
   hasRecentRobloxHomeVisit,
   hasRecentRobloxHomeVisitAsync,
   injectBundledCamoufoxExtensionsIntoProfile,
   injectCustomFirefoxExtensionsIntoProfile,
   listCustomFirefoxExtensions,
   purgePoisonedRoblox301Cache,
+  purgePoisonedRoblox301CacheAsync,
   readRoblosecurityIfChangedAsync,
   readXpiManifestMetadata,
+  seedWorkerStaticCache2FromSharedAsync,
   setWorkerLoopbackCookieInSqlite,
 } from '../src/server/services/firefoxManualCapture.js';
 import {
@@ -5477,6 +5481,166 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });
         fs.rmSync(customChromeExtRoot, { recursive: true, force: true });
         fs.rmSync(fpProfileDir, { recursive: true, force: true });
+      }
+    });
+
+    it('purges 15KB-trailer & 0-byte Firefox cache2 anti-bot entries while preserving & sharing static CDN cache2 and blocking OCSP/Mozilla', async () => {
+      const makeRealisticCache2Entry = (params: {
+        bodyBytes: number;
+        url: string;
+        extraHeaders?: string;
+        trailerPadBytes?: number;
+      }): Buffer => {
+        const body = Buffer.alloc(params.bodyBytes, 0x41);
+        const keyHeader = `O^partitionKey=%28https%2Croblox.com%29,:${params.url}\x00`;
+        const secInfoPad = 'S'.repeat(params.trailerPadBytes ?? 14500);
+        const respHead = `response-head\x00HTTP/2 200\r\ncache-control: public, max-age=31536000\r\n${
+          params.extraHeaders || ''
+        }\r\n\x00`;
+        const metaBuf = Buffer.from(
+          `\x00\x00\x00\x03${keyHeader}security-info\x00${secInfoPad}\x00${respHead}`,
+          'latin1'
+        );
+        const metaStartBuf = Buffer.alloc(4);
+        metaStartBuf.writeUInt32BE(body.length, 0);
+        return Buffer.concat([body, metaBuf, metaStartBuf]);
+      };
+
+      const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-cache2-opt-'));
+      const profilesRoot = path.join(tmpRoot, 'worker_profiles');
+      const w1 = path.join(profilesRoot, 'firefox_main_sync_worker_1');
+      const w2 = path.join(profilesRoot, 'firefox_main_sync_worker_2');
+      const w1Entries = path.join(w1, 'cache2', 'entries');
+      fs.mkdirSync(w1Entries, { recursive: true });
+      fs.mkdirSync(w2, { recursive: true });
+
+      try {
+        // 1) Tulis 45 aset CDN statis bersih dengan trailer biner realistis ~15 KB (di atas batas lama 8 KB)
+        for (let i = 0; i < 45; i++) {
+          const host =
+            i % 4 === 0
+              ? 'js.rbxcdn.com'
+              : i % 4 === 1
+                ? 'css.rbxcdn.com'
+                : i % 4 === 2
+                  ? 'images.rbxcdn.com'
+                  : 'cdn.foundation.roblox.com';
+          fs.writeFileSync(
+            path.join(w1Entries, `CDN_${String(i).padStart(4, '0')}`),
+            makeRealisticCache2Entry({
+              bodyBytes: 1024,
+              url: `https://${host}/asset_${i}.js`,
+              trailerPadBytes: 14800,
+            })
+          );
+        }
+
+        // 2) Tulis entri anti-bot / API / Set-Cookie dengan trailer ~15 KB + entri body 0-byte (metaStart === 0)
+        const purgeTargets: Array<{ name: string; buf: Buffer }> = [
+          {
+            name: 'PX_MAIN_JS',
+            buf: makeRealisticCache2Entry({
+              bodyBytes: 2048,
+              url: 'https://client.px-cloud.net/PXbf8PROpW/main.min.js',
+              trailerPadBytes: 15200,
+            }),
+          },
+          {
+            name: 'ARKOSE_API',
+            buf: makeRealisticCache2Entry({
+              bodyBytes: 1500,
+              url: 'https://roblox-api.arkoselabs.com/fc/gc/?token=abc',
+              trailerPadBytes: 14900,
+            }),
+          },
+          {
+            name: 'APIS_RCS_FETCH',
+            buf: makeRealisticCache2Entry({
+              bodyBytes: 4096,
+              url: 'https://apis.roblox.com/rotating-client-service/v1/fetch?challengeId=xyz',
+              trailerPadBytes: 15500,
+            }),
+          },
+          {
+            name: 'APIS_ZERO_BODY_META0',
+            buf: makeRealisticCache2Entry({
+              bodyBytes: 0, // metaStart === 0 (dulu gagal dibaca karena cek metaStart > 0!)
+              url: 'https://apis.roblox.com/rotating-client-service/v1/submit',
+              trailerPadBytes: 16200,
+            }),
+          },
+          {
+            name: 'CDN_WITH_SET_COOKIE',
+            buf: makeRealisticCache2Entry({
+              bodyBytes: 512,
+              url: 'https://js.rbxcdn.com/poisoned.js',
+              extraHeaders: 'set-cookie: _px3=trackme; Path=/\r\n',
+              trailerPadBytes: 14600,
+            }),
+          },
+        ];
+        for (const t of purgeTargets) {
+          fs.writeFileSync(path.join(w1Entries, t.name), t.buf);
+        }
+
+        // Jalankan purge async -> seluruh 5 entri anti-bot/API/0-byte/Set-Cookie harus terhapus, 45 CDN statis tetap utuh!
+        const purged = await purgePoisonedRoblox301CacheAsync(w1);
+        expect(purged).toBe(5);
+        for (const t of purgeTargets) {
+          expect(fs.existsSync(path.join(w1Entries, t.name))).toBe(false);
+        }
+        expect(fs.readdirSync(w1Entries).length).toBe(45);
+
+        // 3) Seed otomatis worker #2 yang masih dingin dari sibling worker #1 via shared static cache2
+        const seeded = await seedWorkerStaticCache2FromSharedAsync(w2, profilesRoot);
+        expect(seeded).toBe(45);
+        expect(fs.readdirSync(path.join(w2, 'cache2', 'entries')).length).toBe(45);
+        expect(fs.readdirSync(getSharedStaticCache2EntriesDir(profilesRoot)).length).toBe(45);
+
+        // 4) Uji pemangkasan lunak LRU (> 600 file -> pangkas terlama jadi 400 tanpa hapus seluruh cache2)
+        const w3 = path.join(profilesRoot, 'firefox_main_sync_worker_3');
+        const w3Entries = path.join(w3, 'cache2', 'entries');
+        fs.mkdirSync(w3Entries, { recursive: true });
+        const sampleCdnBuf = makeRealisticCache2Entry({
+          bodyBytes: 256,
+          url: 'https://js.rbxcdn.com/hot.js',
+          trailerPadBytes: 12000,
+        });
+        const baseSec = Math.floor(Date.now() / 1000) - 1000;
+        for (let i = 0; i < 620; i++) {
+          const fp = path.join(w3Entries, `LRU_${String(i).padStart(4, '0')}`);
+          fs.writeFileSync(fp, sampleCdnBuf);
+          const t = baseSec + i;
+          fs.utimesSync(fp, t, t);
+        }
+        const trimmed = purgePoisonedRoblox301Cache(w3);
+        expect(trimmed).toBe(220);
+        expect(fs.readdirSync(w3Entries).length).toBe(400);
+        // Entri terlama (0000) terhapus, entri terbaru (0619) tetap dipertahankan
+        expect(fs.existsSync(path.join(w3Entries, 'LRU_0000'))).toBe(false);
+        expect(fs.existsSync(path.join(w3Entries, 'LRU_0619'))).toBe(true);
+
+        // 5) Verifikasi OCSP / CRL / Mozilla suffix blocker & Firefox Data Saver prefs baru
+        expect(isBlockedByDataSaver('ocsp.digicert.com', { dataSaver: true })).toBe(true);
+        expect(isBlockedByDataSaver('r10.o.lencr.org', { dataSaver: true })).toBe(true);
+        expect(isBlockedByDataSaver('ocsp.sca1b.amazontrust.com', { dataSaver: true })).toBe(true);
+        expect(isBlockedByDataSaver('sync.services.mozilla.com', { dataSaver: true })).toBe(true);
+        expect(isBlockedByDataSaver('api.accounts.firefox.com', { dataSaver: true })).toBe(true);
+        expect(isBlockedByDataSaver('telemetry.prod.mozaws.net', { dataSaver: true })).toBe(true);
+        // Pastikan domain Roblox signup / PerimeterX / Arkose / CDN font tetap LOLOS 100%
+        expect(isBlockedByDataSaver('apis.roblox.com', { dataSaver: true })).toBe(false);
+        expect(isBlockedByDataSaver('auth.roblox.com', { dataSaver: true })).toBe(false);
+        expect(isBlockedByDataSaver('client.px-cloud.net', { dataSaver: true })).toBe(false);
+        expect(isBlockedByDataSaver('roblox-api.arkoselabs.com', { dataSaver: true })).toBe(false);
+        expect(isBlockedByDataSaver('cdn.foundation.roblox.com', { dataSaver: true })).toBe(false);
+
+        const ffPrefs = buildFirefoxDataSaverPrefs(true);
+        expect(ffPrefs).toContain('user_pref("security.OCSP.enabled", 0);');
+        expect(ffPrefs).toContain('user_pref("security.remote_settings.crlite_filters.enabled", false);');
+        expect(ffPrefs).toContain('user_pref("services.settings.server", "");');
+        expect(ffPrefs).toContain('user_pref("browser.newtabpage.activity-stream.showWeather", false);');
+      } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
       }
     });
   });
