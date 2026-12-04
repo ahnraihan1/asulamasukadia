@@ -64,6 +64,7 @@ import {
   readRoblosecurityIfChangedAsync,
   readXpiManifestMetadata,
   setWorkerLoopbackCookieInSqlite,
+  wipeAllBrowserHistoryAndSiteDataKeepExtensions,
 } from '../src/server/services/firefoxManualCapture.js';
 import {
   isBlockedByDataSaver,
@@ -5529,6 +5530,58 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(bgOff).toContain('const STRIP_DECORATIVE_MEDIA = false;');
       expect(contentOff).toContain('var RAGE_STRIP_BG_ENABLED = false;');
       expect(contentOff).toContain('function haltHomeAndSignal()');
+    });
+
+    it('wipes all browser history, cookies, and site storage for Camoufox while keeping extensions and moz-extension storage', () => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-cam-zero-hist-'));
+      try {
+        // Seed browser history, favicons, formhistory, cookies, site storage, AND extension files + moz-extension IDB
+        fs.writeFileSync(path.join(tmpDir, 'places.sqlite'), 'fake-history', 'utf8');
+        fs.writeFileSync(path.join(tmpDir, 'favicons.sqlite'), 'fake-favicons', 'utf8');
+        fs.writeFileSync(path.join(tmpDir, 'formhistory.sqlite'), 'fake-form', 'utf8');
+        fs.writeFileSync(path.join(tmpDir, 'cookies.sqlite'), 'fake-cookies', 'utf8');
+        fs.writeFileSync(path.join(tmpDir, 'SiteSecurityServiceState.txt'), 'fake-hsts', 'utf8');
+        fs.mkdirSync(path.join(tmpDir, 'extensions'), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, 'extensions', 'omocaptcha.xpi'), 'xpi-bytes', 'utf8');
+        fs.mkdirSync(path.join(tmpDir, 'storage', 'default', 'moz-extension+++abc-123', 'idb'), {
+          recursive: true,
+        });
+        fs.writeFileSync(
+          path.join(tmpDir, 'storage', 'default', 'moz-extension+++abc-123', 'idb', 'key.sqlite'),
+          'omo-api-key',
+          'utf8'
+        );
+        fs.mkdirSync(path.join(tmpDir, 'storage', 'default', 'https+++www.google.com'), {
+          recursive: true,
+        });
+        fs.writeFileSync(
+          path.join(tmpDir, 'storage', 'default', 'https+++www.google.com', 'data.txt'),
+          'site-data',
+          'utf8'
+        );
+
+        wipeAllBrowserHistoryAndSiteDataKeepExtensions(tmpDir);
+
+        // 0 history / 0 cookies / 0 site storage
+        expect(fs.existsSync(path.join(tmpDir, 'places.sqlite'))).toBe(false);
+        expect(fs.existsSync(path.join(tmpDir, 'favicons.sqlite'))).toBe(false);
+        expect(fs.existsSync(path.join(tmpDir, 'formhistory.sqlite'))).toBe(false);
+        expect(fs.existsSync(path.join(tmpDir, 'cookies.sqlite'))).toBe(false);
+        expect(fs.existsSync(path.join(tmpDir, 'SiteSecurityServiceState.txt'))).toBe(false);
+        expect(
+          fs.existsSync(path.join(tmpDir, 'storage', 'default', 'https+++www.google.com'))
+        ).toBe(false);
+
+        // Extensions & moz-extension storage 100% preserved
+        expect(fs.existsSync(path.join(tmpDir, 'extensions', 'omocaptcha.xpi'))).toBe(true);
+        expect(
+          fs.existsSync(
+            path.join(tmpDir, 'storage', 'default', 'moz-extension+++abc-123', 'idb', 'key.sqlite')
+          )
+        ).toBe(true);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     });
   });
 });

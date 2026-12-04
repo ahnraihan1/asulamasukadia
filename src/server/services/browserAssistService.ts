@@ -49,6 +49,7 @@ import {
   readRoblosecurityFromProfile,
   readRoblosecurityIfChangedAsync,
   setWorkerLoopbackCookieInSqlite,
+  wipeAllBrowserHistoryAndSiteDataKeepExtensions,
 } from './firefoxManualCapture.js';
 import {
   allocateEvomiStickyToken,
@@ -834,6 +835,9 @@ export class BrowserAssistService {
       profileDir: masterCamDir,
       apiKey: effectiveKey,
     });
+
+    // Pastikan kunjungan omocaptcha.com/?api_key=... tidak meninggalkan history/cookie apa pun di Master Camoufox
+    wipeAllBrowserHistoryAndSiteDataKeepExtensions(masterCamDir);
 
     return {
       status: this.getCamoufoxStatus(),
@@ -3805,7 +3809,13 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             workerFolderPrefix,
           });
           profileDirToUse = prep.profileDir;
-          if (prep.usedMasterProfile && prep.fastResetApplied) {
+          if (isCamoufox) {
+            // Camoufox: wajib 0 history, 0 cookie situs, 0 web storage situs — HANYA ekstensi & storage ekstensi
+            wipeAllBrowserHistoryAndSiteDataKeepExtensions(profileDirToUse);
+            await purgePoisonedRoblox301CacheAsync(profileDirToUse);
+            setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
+            baseline = null;
+          } else if (prep.usedMasterProfile && prep.fastResetApplied) {
             // Master Profile seharusnya steril; tetap verifikasi tidak ada sisa .ROBLOSECURITY, storage.sqlite origin, atau cache anti-bot sebelum launch
             clearRobloxOriginFromStorageSqlite(profileDirToUse);
             await purgePoisonedRoblox301CacheAsync(profileDirToUse);
@@ -3827,9 +3837,16 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             fs.mkdirSync(predictedSyncDir, { recursive: true, mode: 0o700 });
           }
           profileDirToUse = predictedSyncDir;
-          await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
-          setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
-          baseline = readRoblosecurityFromProfile(profileDirToUse);
+          if (isCamoufox) {
+            wipeAllBrowserHistoryAndSiteDataKeepExtensions(profileDirToUse);
+            await purgePoisonedRoblox301CacheAsync(profileDirToUse);
+            setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
+            baseline = null;
+          } else {
+            await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
+            setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
+            baseline = readRoblosecurityFromProfile(profileDirToUse);
+          }
         }
         // Suntikkan ekstensi .xpi drop-in dari data/firefox_extensions/ ke profil worker sebelum dibuka
         injectCustomFirefoxExtensionsIntoProfile(profileDirToUse);
@@ -4232,7 +4249,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       }
 
       if (!cookie) {
-        await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
+        if (isCamoufox) {
+          wipeAllBrowserHistoryAndSiteDataKeepExtensions(profileDirToUse);
+          await purgePoisonedRoblox301CacheAsync(profileDirToUse);
+        } else {
+          await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
+        }
         if (fastErrorReason && /roblox\.cn|ip china/i.test(fastErrorReason)) {
           // Hapus penuh disk cache cache2/ jika sampai terkena redirect 301 permanen ke roblox.cn
           clearFirefoxDiskCache(profileDirToUse);
@@ -4285,7 +4307,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       this.appendExportFile(formattedLine);
 
       await new Promise((r) => setTimeout(r, 100));
-      await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
+      if (isCamoufox) {
+        wipeAllBrowserHistoryAndSiteDataKeepExtensions(profileDirToUse);
+        await purgePoisonedRoblox301CacheAsync(profileDirToUse);
+      } else {
+        await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
+      }
 
       return this.updateStatus(candidate.id, {
         status: 'COMPLETED',

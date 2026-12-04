@@ -1318,6 +1318,99 @@ export function clearFirefoxDiskCache(profileDir: string): boolean {
 }
 
 /**
+ * Menghapus 100% history browser, bookmark backup, favicon, formhistory, cookie situs,
+ * web storage situs, HSTS, izin situs, dan sessionstore pada profil Camoufox
+ * sehingga benar-benar 0 history & 0 jejak browsing — HANYA menyisakan ekstensi (.xpi)
+ * beserta storage native ekstensi (`storage/<bucket>/moz-extension+++*`, API key OMOcaptcha, dll.).
+ */
+export function wipeAllBrowserHistoryAndSiteDataKeepExtensions(profileDir: string): void {
+  if (!profileDir || !fs.existsSync(profileDir)) return;
+
+  const filesAndDirsToWipe = [
+    'places.sqlite',
+    'places.sqlite-wal',
+    'places.sqlite-shm',
+    'favicons.sqlite',
+    'favicons.sqlite-wal',
+    'favicons.sqlite-shm',
+    'bookmarkbackups',
+    'formhistory.sqlite',
+    'formhistory.sqlite-wal',
+    'formhistory.sqlite-shm',
+    'cookies.sqlite',
+    'cookies.sqlite-wal',
+    'cookies.sqlite-shm',
+    'cookies.sqlite.bak',
+    'webappsstore.sqlite',
+    'webappsstore.sqlite-wal',
+    'webappsstore.sqlite-shm',
+    'permissions.sqlite',
+    'permissions.sqlite-wal',
+    'permissions.sqlite-shm',
+    'content-prefs.sqlite',
+    'content-prefs.sqlite-wal',
+    'content-prefs.sqlite-shm',
+    'SiteSecurityServiceState.txt',
+    'SiteSecurityServiceState.bin',
+    'AlternateServices.txt',
+    'SecurityPreloadState.txt',
+    'protections.sqlite',
+    'bounce-tracking-protection.sqlite',
+    'enumerate_devices.txt',
+    'serviceworker.txt',
+    'downloads.sqlite',
+    'sessionstore.jsonlz4',
+    'sessionstore-backups',
+    'sessionCheckpoints.json',
+    'thumbnails',
+  ];
+
+  for (const rel of filesAndDirsToWipe) {
+    const p = path.join(profileDir, rel);
+    if (fs.existsSync(p)) {
+      try {
+        fs.rmSync(p, { recursive: true, force: true });
+      } catch {
+        // ignore locked files
+      }
+    }
+  }
+
+  // Hapus seluruh origin website di storage/{default,permanent,temporary} KECUALI moz-extension+++* dan chrome
+  for (const bucket of ['default', 'permanent', 'temporary']) {
+    const bdir = path.join(profileDir, 'storage', bucket);
+    if (!fs.existsSync(bdir)) continue;
+    try {
+      for (const entry of fs.readdirSync(bdir)) {
+        if (entry.startsWith('moz-extension+++') || entry === 'chrome') continue;
+        try {
+          fs.rmSync(path.join(bdir, entry), { recursive: true, force: true });
+        } catch {
+          // ignore locked entry
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  for (const lsFile of ['ls-archive.sqlite', 'ls-archive.sqlite-wal', 'ls-archive.sqlite-shm']) {
+    const lp = path.join(profileDir, 'storage', lsFile);
+    if (fs.existsSync(lp)) {
+      try {
+        fs.rmSync(lp, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  if (!isFirefoxProfileLocked(profileDir)) {
+    removeStaleFirefoxSessionFiles(profileDir);
+  }
+}
+
+/**
  * Versi async bertahap dari pembersihan jejak Roblox/Arkose/PX di profil worker dengan yield event loop
  * di antara langkah SQLite agar puluhan worker tidak memacetkan HTTP server lokal & proxy bridge.
  */
@@ -2182,6 +2275,7 @@ export function createOrSyncMasterCamoufoxProfile(params: {
   stripIncompatibleCamoufoxExtensionStorage(masterCamDir, CAMOUFOX_MAX_IDB_USER_VERSION);
   injectBundledCamoufoxExtensionsIntoProfile(masterCamDir);
   sanitizeFirefoxProfileForMaster(masterCamDir);
+  wipeAllBrowserHistoryAndSiteDataKeepExtensions(masterCamDir);
   purgePoisonedRoblox301Cache(masterCamDir);
 
   for (const stale of [
