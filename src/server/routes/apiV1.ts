@@ -242,6 +242,7 @@ const generateSchema = z.object({
   quantity: z.coerce.number().int().min(1).default(10),
   prefix: z
     .string()
+    .trim()
     .max(15)
     .regex(/^[a-zA-Z0-9_]*$/, 'Prefix may only contain letters, numbers, or underscore')
     .optional()
@@ -598,10 +599,11 @@ apiV1Router.get(
 const batchStartSchema = z.object({
   usernamePrefix: z
     .string()
+    .trim()
     .max(15)
     .regex(/^[a-zA-Z0-9_]*$/, 'Prefix username hanya boleh huruf/angka/underscore')
     .optional()
-    .default('rbx'),
+    .default(''),
   usernameLength: z.coerce.number().int().min(3).max(20).optional().default(12),
   passwordPrefix: z.string().max(32).optional().default(''),
   passwordLength: z.coerce.number().int().min(12).max(64).optional().default(16),

@@ -406,7 +406,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   htmlFor="gen-prefix"
                   className="mb-1 block font-mono text-[11px] text-zinc-400"
                 >
-                  Prefix Username
+                  Prefix Username <span className="text-zinc-500">(Opsional)</span>
                 </label>
                 <input
                   id="gen-prefix"
@@ -414,9 +414,14 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   maxLength={15}
                   value={genPrefix}
                   onChange={(e) => setGenPrefix(e.target.value)}
-                  placeholder="Contoh: rbx"
+                  placeholder="Kosongkan = Username Random"
                   className={INPUT_CLS}
                 />
+                {!genPrefix.trim() && (
+                  <p className="mt-1 font-mono text-[10px] text-emerald-400/90">
+                    Mode Random aktif — username acak unik tiap akun
+                  </p>
+                )}
               </div>
               <div>
                 <label

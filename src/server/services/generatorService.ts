@@ -197,20 +197,54 @@ function buildHumanizedSegment(len: number, hasPrefix: boolean): string {
   if (len <= 10) {
     const digLen = crypto.randomInt(2, 4); // 2 atau 3 digit natural di belakang
     const wordBudget = len - digLen;
+    const capFirst = hasPrefix || crypto.randomInt(0, 100) < 75;
     if (wordBudget >= 7) {
-      const w1 = Math.floor(wordBudget / 2);
-      const w2 = wordBudget - w1;
-      return buildPronounceableWord(w1, true, 85) + buildPronounceableWord(w2, true, 85) + buildHumanDigits(digLen);
+      const useUnderscore = !hasPrefix && crypto.randomInt(0, 100) < 20;
+      const effBudget = useUnderscore ? wordBudget - 1 : wordBudget;
+      const w1 = Math.floor(effBudget / 2);
+      const w2 = effBudget - w1;
+      const sep = useUnderscore ? '_' : '';
+      return (
+        buildPronounceableWord(w1, capFirst, 85) +
+        sep +
+        buildPronounceableWord(w2, !useUnderscore && capFirst, 85) +
+        buildHumanDigits(digLen)
+      );
     }
-    return buildPronounceableWord(wordBudget, true, 85) + buildHumanDigits(digLen);
+    return buildPronounceableWord(wordBudget, capFirst, 85) + buildHumanDigits(digLen);
   }
 
-  // Panjang segmen >= 11: [Kata1(4..5)][Kata2(4..6)][2..3 digit]
+  // Panjang segmen >= 11: pecah menjadi 2-3 kata natural (3..6 huruf) + opsional '_' (saat tanpa prefix) + 2..3 digit
   const digLen = crypto.randomInt(2, 4);
   const wordBudget = len - digLen;
-  const w1 = Math.min(5, Math.max(4, Math.floor(wordBudget / 2)));
-  const w2 = wordBudget - w1;
-  return buildPronounceableWord(w1, true, 85) + buildPronounceableWord(w2, true, 85) + buildHumanDigits(digLen);
+  const capFirst = hasPrefix || crypto.randomInt(0, 100) < 75;
+  if (wordBudget >= 12) {
+    const useUnderscore = !hasPrefix && crypto.randomInt(0, 100) < 25;
+    const effBudget = useUnderscore ? wordBudget - 1 : wordBudget;
+    const w1 = Math.min(6, Math.max(3, Math.floor(effBudget / 3)));
+    const rem = effBudget - w1;
+    const w2 = Math.min(6, Math.max(3, Math.floor(rem / 2)));
+    const w3 = rem - w2;
+    const sep = useUnderscore ? '_' : '';
+    return (
+      buildPronounceableWord(w1, capFirst, 85) +
+      sep +
+      buildPronounceableWord(w2, !useUnderscore && capFirst, 85) +
+      buildPronounceableWord(w3, capFirst, 85) +
+      buildHumanDigits(digLen)
+    );
+  }
+  const useUnderscore = !hasPrefix && wordBudget >= 8 && crypto.randomInt(0, 100) < 20;
+  const effBudget = useUnderscore ? wordBudget - 1 : wordBudget;
+  const w1 = Math.min(6, Math.max(4, Math.floor(effBudget / 2)));
+  const w2 = effBudget - w1;
+  const sep = useUnderscore ? '_' : '';
+  return (
+    buildPronounceableWord(w1, capFirst, 85) +
+    sep +
+    buildPronounceableWord(w2, !useUnderscore && capFirst, 85) +
+    buildHumanDigits(digLen)
+  );
 }
 
 export class GeneratorService {
@@ -316,7 +350,7 @@ export class GeneratorService {
       }
       const candidate = `${cleanPrefix}${randomMid}${cleanSuffix}`;
       if (!fallback) fallback = candidate;
-      if (/^\d+$/.test(candidate)) continue;
+      if (!this.validateUsernameCandidate(candidate).valid) continue;
       if (!isRiskyRobloxUsername(candidate)) {
         return candidate;
       }

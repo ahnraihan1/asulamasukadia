@@ -80,7 +80,7 @@ export function App() {
 
   // Generator & Multi-Worker Configuration (persisted in localStorage)
   const [genQuantity, setGenQuantity] = useState<number>(() => Number(savedCfg.genQuantity) || 5);
-  const [genPrefix, setGenPrefix] = useState<string>(() => savedCfg.genPrefix ?? 'rbx');
+  const [genPrefix, setGenPrefix] = useState<string>(() => savedCfg.genPrefix ?? '');
   const [genSuffix] = useState('');
   const [genLength, setGenLength] = useState<number>(() => Number(savedCfg.genLength) || 12);
   const [genPasswordPrefix, setGenPasswordPrefix] = useState<string>(
@@ -1447,7 +1447,7 @@ export function App() {
         method: 'POST',
         body: JSON.stringify({
           quantity: genQuantity,
-          prefix: genPrefix,
+          prefix: genPrefix.trim(),
           suffix: genSuffix,
           length: genLength,
           passwordPrefix: genPasswordPrefix,
@@ -2177,7 +2177,7 @@ export function App() {
           selectedRemoteNode.nodeId,
           'BATCH_START',
           {
-            usernamePrefix: genPrefix,
+            usernamePrefix: genPrefix.trim(),
             usernameLength: genLength,
             passwordPrefix: genPasswordPrefix,
             passwordLength: genPasswordLength,
@@ -2233,7 +2233,7 @@ export function App() {
       const res = await api.request<BatchRunState>('/registration/batch-start', {
         method: 'POST',
         body: JSON.stringify({
-          usernamePrefix: genPrefix,
+          usernamePrefix: genPrefix.trim(),
           usernameLength: genLength,
           passwordPrefix: genPasswordPrefix,
           passwordLength: genPasswordLength,

@@ -5384,6 +5384,35 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(stickyBridgeSrc).toContain('!/;sessid\\./i.test(user)');
         expect(stickyBridgeSrc).toContain('let nextPort = 10000 + crypto.randomInt(0, 10001);');
         expect(stickyBridgeSrc).toContain('Proxy CONNECT HTTP ${code || \'error\'}${detail}');
+
+        // 14) Username random otomatis saat prefix kosong ('') di semua panjang 3..20 & API default
+        for (const targetLen of [3, 6, 10, 12, 16, 20]) {
+          const randUser = GeneratorService.buildCandidateString('', '', targetLen);
+          expect(randUser).toHaveLength(targetLen);
+          expect(GeneratorService.validateUsernameCandidate(randUser).valid).toBe(true);
+        }
+        const randBatch = GeneratorService.generateBatch({
+          quantity: 15,
+          prefix: '',
+          suffix: '',
+          length: 12,
+        });
+        expect(randBatch.candidates).toHaveLength(15);
+        const firstChars = new Set(
+          randBatch.candidates.map((c) => c.candidateUsername[0].toLowerCase())
+        );
+        expect(firstChars.size).toBeGreaterThan(2);
+        for (const c of randBatch.candidates) {
+          expect(c.prefix).toBeNull();
+          expect(c.candidateUsername).toHaveLength(12);
+          expect(GeneratorService.validateUsernameCandidate(c.candidateUsername).valid).toBe(true);
+        }
+
+        const apiV1Src = fs.readFileSync(
+          path.resolve(process.cwd(), 'src', 'server', 'routes', 'apiV1.ts'),
+          'utf8'
+        );
+        expect(apiV1Src).not.toContain(".default('rbx')");
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });
