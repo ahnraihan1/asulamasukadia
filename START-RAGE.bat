@@ -2,7 +2,6 @@
 title RAGE - Roblox Account Generator Engine
 cd /d "%~dp0"
 set "PATH=%PATH%;%LOCALAPPDATA%\Programs\nodejs;C:\Program Files\nodejs"
-if not defined UV_THREADPOOL_SIZE set "UV_THREADPOOL_SIZE=16"
 
 echo ==========================================================
 echo   RAGE // ROBLOX ACCOUNT GENERATOR ENGINE (PORTABLE)
