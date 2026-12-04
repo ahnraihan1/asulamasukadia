@@ -708,6 +708,26 @@ apiV1Router.post(
 );
 
 apiV1Router.post(
+  '/registration/fingerprint-chromium/omo-api-key',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler((req, res) => {
+    const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    const result = BrowserAssistService.saveAndInjectFingerprintChromiumOmoApiKey(apiKey);
+    db.logActivity({
+      userId: req.user?.id ?? null,
+      action: 'SET_FINGERPRINT_CHROMIUM_OMO_KEY',
+      entityType: 'FINGERPRINT_CHROMIUM',
+      details: { verified: result.verified, configured: result.status.omoApiKeyConfigured },
+    });
+    res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
+apiV1Router.post(
   '/registration/camoufox/install',
   requireAuth,
   requireRole('ADMIN', 'OPERATOR'),
@@ -2168,6 +2188,7 @@ const vaultHubCommandSchema = z.object({
     'SYNC_MASTER_PROFILE',
     'INSTALL_CAMOUFOX',
     'INSTALL_FINGERPRINT_CHROMIUM',
+    'SET_FINGERPRINT_CHROMIUM_OMO_KEY',
     'OPEN_CAMOUFOX_MASTER_SETUP',
     'SET_CAMOUFOX_OMO_KEY',
     'RESET_PROFILES',

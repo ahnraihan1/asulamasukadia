@@ -1066,7 +1066,10 @@ export async function launchChromeFingerprintAppCdp(params: {
     );
   }
   if (params.loadExtensionPaths && params.loadExtensionPaths.length > 0) {
-    args.push(`--load-extension=${params.loadExtensionPaths.join(',')}`);
+    args.push(
+      '--enable-unsafe-extension-debugging',
+      `--load-extension=${params.loadExtensionPaths.join(',')}`
+    );
   }
 
   if (headless) {
@@ -1106,6 +1109,35 @@ export async function launchChromeFingerprintAppCdp(params: {
     const cdp = await ctx.newCDPSession(page);
     await cdp.send('Page.enable').catch(() => {});
     await cdp.send('Network.enable').catch(() => {});
+
+    // Pastikan ekstensi unpacked (OMOcaptcha MV3, Violentmonkey MV3, custom) selalu termuat:
+    // di unbranded Fingerprint Chromium, --load-extension sudah memuat langsung saat startup;
+    // di Google Chrome 142+ yang mengabaikan --load-extension, gunakan fallback CDP Extensions.loadUnpacked!
+    if (params.loadExtensionPaths && params.loadExtensionPaths.length > 0) {
+      const waitSwUntil = Date.now() + 450;
+      const hasBundledSw = () =>
+        ctx
+          .serviceWorkers()
+          .some(
+            (sw) =>
+              sw.url().includes('background_165') ||
+              sw.url().includes('/sw.js')
+          );
+      while (!hasBundledSw() && Date.now() < waitSwUntil) {
+        await new Promise((r) => setTimeout(r, 90));
+      }
+      if (!hasBundledSw()) {
+        try {
+          const browserCdp = await browser.newBrowserCDPSession();
+          for (const extDir of params.loadExtensionPaths) {
+            await browserCdp.send('Extensions.loadUnpacked' as any, { path: extDir }).catch(() => {});
+          }
+          await browserCdp.detach().catch(() => {});
+        } catch {
+          // non-fatal bila versi Chromium tidak mendukung Extensions.loadUnpacked
+        }
+      }
+    }
 
     const modeTag = headless ? 'Headless CDP' : compactApp ? 'Compact App' : 'Headed CDP';
     const session: PersistentChromeAppWorker = {

@@ -97,6 +97,7 @@ interface GeneratorWorkspaceProps {
   setFingerprintChromiumHeadless: (v: boolean) => void;
   installingFingerprintChromium: boolean;
   onInstallFingerprintChromium: (replace?: boolean) => void;
+  onInjectFingerprintChromiumOmoApiKey: () => void;
   chromeFingerprintUseGeoIp: boolean;
   setChromeFingerprintUseGeoIp: (v: boolean) => void;
   chromeFingerprintHeadless: boolean;
@@ -221,6 +222,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setFingerprintChromiumHeadless,
     installingFingerprintChromium,
     onInstallFingerprintChromium,
+    onInjectFingerprintChromiumOmoApiKey,
     chromeFingerprintUseGeoIp,
     setChromeFingerprintUseGeoIp,
     chromeFingerprintHeadless,
@@ -901,9 +903,73 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                         </span>
                       </label>
                       <div className="pl-5 font-mono text-[10px] text-zinc-400">
-                        1 Akun = 1 Seed C++ baru (--fingerprint) • 0 History &amp; 0 Cookie situs
-                        (hanya ekstensi Chrome di <code>data/chrome_extensions/</code>) • Autofill
-                        0-Klik &amp; stop otomatis di /home.
+                        1 Akun = 1 Seed C++ baru (--fingerprint) • 0 History &amp; 0 Cookie situs •
+                        Autofill 0-Klik &amp; stop otomatis di /home.
+                      </div>
+                    </div>
+
+                    {/* Built-in Extensions (OMOcaptcha MV3 + Violentmonkey MV3) & Instant OMO API Key Injection */}
+                    <div className="border-t border-emerald-500/20 pt-2.5 space-y-2.5">
+                      <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/25 px-2.5 py-2 space-y-1">
+                        <div className="font-mono text-[11px] font-semibold text-emerald-300">
+                          ✓ Ekstensi Bawaan Ter-Inject Langsung (0 Setup Manual)
+                        </div>
+                        <div className="font-mono text-[10px] text-zinc-300">
+                          • <strong>OMOcaptcha MV3 (v1.8.3)</strong> — auto-solve FunCaptcha &amp; PerimeterX
+                          <br />• <strong>Violentmonkey MV3 (v2.50.0)</strong> + <strong>RAGE Autofill 0-Klik</strong> bawaan
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-2.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] font-semibold text-zinc-200">
+                            API Key OMOcaptcha (Auto-Inject ke configs.json)
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
+                              firefoxProfileInfo?.fingerprintChromium?.omoApiKeyConfigured
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-amber-500/20 text-amber-300'
+                            }`}
+                          >
+                            {firefoxProfileInfo?.fingerprintChromium?.omoApiKeyConfigured
+                              ? `TERPASANG (${firefoxProfileInfo.fingerprintChromium.omoApiKeyHint || 'siap'})`
+                              : 'BELUM DIISI'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="password"
+                            value={camoufoxOmoApiKey}
+                            onChange={(e) => setCamoufoxOmoApiKey(e.target.value)}
+                            placeholder={
+                              firefoxProfileInfo?.fingerprintChromium?.omoApiKeyConfigured
+                                ? 'Sudah tersimpan (isi baru untuk ganti API Key)...'
+                                : 'Tempel API Key OMOcaptcha di sini...'
+                            }
+                            className="flex-1 min-w-[200px] rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 font-mono text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={injectingCamoufoxOmoKey}
+                            onClick={onInjectFingerprintChromiumOmoApiKey}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-50 cursor-pointer shrink-0"
+                          >
+                            {injectingCamoufoxOmoKey ? (
+                              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Sparkles className="h-3.5 w-3.5" />
+                            )}
+                            <span>
+                              {injectingCamoufoxOmoKey
+                                ? 'MENYIMPAN...'
+                                : 'SIMPAN & INJECT API KEY'}
+                            </span>
+                          </button>
+                        </div>
+                        <div className="font-mono text-[10px] text-zinc-400">
+                          Berbagi API Key terenkripsi yang sama dengan Camoufox — jika sudah pernah diisi di Camoufox, langsung otomatis aktif di Fingerprint Chromium.
+                        </div>
                       </div>
                     </div>
                   </div>

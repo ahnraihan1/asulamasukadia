@@ -771,6 +771,7 @@ export function App() {
         | 'RESET_PROFILES'
         | 'INSTALL_CAMOUFOX'
         | 'INSTALL_FINGERPRINT_CHROMIUM'
+        | 'SET_FINGERPRINT_CHROMIUM_OMO_KEY'
         | 'OPEN_CAMOUFOX_MASTER_SETUP'
         | 'SET_CAMOUFOX_OMO_KEY'
         | 'GET_STATE',
@@ -1683,6 +1684,61 @@ export function App() {
       window.clearInterval(timer);
     };
   }, [user, isControllingRemote, firefoxProfileInfo?.fingerprintChromium?.installing, showToast]);
+
+  const handleInjectFingerprintChromiumOmoApiKey = async () => {
+    if (injectingCamoufoxOmoKey) return;
+    const cleanKey = camoufoxOmoApiKey.trim();
+    const alreadySaved = Boolean(
+      effectiveFirefoxProfileInfo?.fingerprintChromium?.omoApiKeyConfigured
+    );
+    if (!cleanKey && !alreadySaved) {
+      showToast('error', 'Masukkan API Key OMOcaptcha terlebih dahulu.');
+      return;
+    }
+    setInjectingCamoufoxOmoKey(true);
+    try {
+      if (isControllingRemote && selectedRemoteNode) {
+        const res = await dispatchRemoteVpsCommand<{
+          status: FingerprintChromiumStatus;
+          verified: boolean;
+        }>(selectedRemoteNode.nodeId, 'SET_FINGERPRINT_CHROMIUM_OMO_KEY', {
+          apiKey: cleanKey,
+        });
+        setCamoufoxOmoApiKey('');
+        showToast(
+          'success',
+          res.data?.verified
+            ? `[${selectedRemoteNode.vpsLabel}] API Key OMOcaptcha ter-inject instan ke OMOcaptcha MV3 Fingerprint Chromium!`
+            : `[${selectedRemoteNode.vpsLabel}] API Key OMOcaptcha tersimpan.`
+        );
+        return;
+      }
+      const res = await api.request<{
+        status: FingerprintChromiumStatus;
+        verified: boolean;
+      }>('/registration/fingerprint-chromium/omo-api-key', {
+        method: 'POST',
+        body: JSON.stringify({ apiKey: cleanKey }),
+      });
+      setFirefoxProfileInfo((prev) =>
+        prev ? { ...prev, fingerprintChromium: res.data.status } : prev
+      );
+      setCamoufoxOmoApiKey('');
+      showToast(
+        'success',
+        res.data.verified
+          ? 'API Key OMOcaptcha terenkripsi & langsung ter-inject ke OMOcaptcha MV3! Semua worker Fingerprint Chromium langsung siap.'
+          : 'API Key OMOcaptcha tersimpan.'
+      );
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Gagal menyuntikkan API Key OMOcaptcha'
+      );
+    } finally {
+      setInjectingCamoufoxOmoKey(false);
+    }
+  };
 
   const handleInstallCamoufox = async (replace = false) => {
     if (installingCamoufox) return;
@@ -3107,6 +3163,9 @@ export function App() {
           }
           onInstallFingerprintChromium={(replace) =>
             void handleInstallFingerprintChromium(replace)
+          }
+          onInjectFingerprintChromiumOmoApiKey={() =>
+            void handleInjectFingerprintChromiumOmoApiKey()
           }
           chromeFingerprintUseGeoIp={chromeFingerprintUseGeoIp}
           setChromeFingerprintUseGeoIp={setChromeFingerprintUseGeoIp}

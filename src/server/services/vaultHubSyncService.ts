@@ -18,6 +18,7 @@ export type RemoteWorkerCommandAction =
   | 'SYNC_MASTER_PROFILE'
   | 'INSTALL_CAMOUFOX'
   | 'INSTALL_FINGERPRINT_CHROMIUM'
+  | 'SET_FINGERPRINT_CHROMIUM_OMO_KEY'
   | 'OPEN_CAMOUFOX_MASTER_SETUP'
   | 'SET_CAMOUFOX_OMO_KEY'
   | 'RESET_PROFILES'
@@ -1213,6 +1214,15 @@ export class VaultHubSyncService {
             value: BrowserAssistService.getFirefoxProfileInfo(),
           };
           return { commandId: cmd.commandId, ok: true, data: status };
+        }
+        case 'SET_FINGERPRINT_CHROMIUM_OMO_KEY': {
+          const apiKey = typeof cmd.payload.apiKey === 'string' ? cmd.payload.apiKey : '';
+          const result = BrowserAssistService.saveAndInjectFingerprintChromiumOmoApiKey(apiKey);
+          this.cachedFirefoxProfileInfo = {
+            at: Date.now(),
+            value: BrowserAssistService.getFirefoxProfileInfo(),
+          };
+          return { commandId: cmd.commandId, ok: true, data: result };
         }
         case 'OPEN_CAMOUFOX_MASTER_SETUP': {
           const src =

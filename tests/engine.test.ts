@@ -35,7 +35,9 @@ import {
 } from '../src/server/services/chromeFingerprintService.js';
 import {
   buildFingerprintChromiumLaunchArgs,
+  ensureBundledChromiumExtensionsPrepared,
   FingerprintChromiumService,
+  syncWorkerOmoExtensionSettingsState,
   wipeChromiumHistoryKeepExtensions,
 } from '../src/server/services/fingerprintChromiumService.js';
 import {
@@ -5673,6 +5675,56 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(ffInfoRes.status).toBe(200);
       expect(ffInfoRes.body.data.fingerprintChromium).toBeDefined();
       expect(ffInfoRes.body.data.fingerprintChromium.platformSupported).toBe(true);
+      expect(ffInfoRes.body.data.fingerprintChromium.bundledExtensionsReady).toBe(true);
+
+      // Bundled MV3 OMOcaptcha + Violentmonkey auto-injection & API key configs.json verification
+      const bundled = ensureBundledChromiumExtensionsPrepared('UNIT_TEST_OMO_KEY_XYZ');
+      expect(bundled.bundledExtensionsReady).toBe(true);
+      expect(bundled.omoApiKeyInjected).toBe(true);
+      expect(bundled.omoDir).toBeTruthy();
+      expect(bundled.violentmonkeyDir).toBeTruthy();
+
+      const omoManifest = JSON.parse(
+        fs.readFileSync(path.join(bundled.omoDir!, 'manifest.json'), 'utf8')
+      );
+      expect(omoManifest.manifest_version).toBe(3);
+      expect(omoManifest.background?.service_worker).toBe('contents/background_165.bundle.js');
+      expect(omoManifest.browser_specific_settings).toBeUndefined();
+
+      const omoCfg = JSON.parse(
+        fs.readFileSync(path.join(bundled.omoDir!, 'configs.json'), 'utf8')
+      );
+      expect(omoCfg.api_key).toBe('UNIT_TEST_OMO_KEY_XYZ');
+      expect(omoCfg.power_on).toBe(true);
+
+      const vmManifest = JSON.parse(
+        fs.readFileSync(path.join(bundled.violentmonkeyDir!, 'manifest.json'), 'utf8')
+      );
+      expect(vmManifest.manifest_version).toBe(3);
+      expect(vmManifest.background?.service_worker).toBe('sw.js');
+
+      // Reset configs.json back to clean placeholder after test
+      ensureBundledChromiumExtensionsPrepared('');
+
+      // Verify syncWorkerOmoExtensionSettingsState resets Local Extension Settings only when key hash changes
+      const tmpOmoSync = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-omo-hash-'));
+      try {
+        const lesFile = path.join(tmpOmoSync, 'Default', 'Local Extension Settings', 'ext', 'a.log');
+        fs.mkdirSync(path.dirname(lesFile), { recursive: true });
+        fs.writeFileSync(lesFile, 'old', 'utf8');
+        syncWorkerOmoExtensionSettingsState(tmpOmoSync, 'hash_v1');
+        expect(fs.existsSync(lesFile)).toBe(false);
+
+        fs.mkdirSync(path.dirname(lesFile), { recursive: true });
+        fs.writeFileSync(lesFile, 'kept', 'utf8');
+        syncWorkerOmoExtensionSettingsState(tmpOmoSync, 'hash_v1');
+        expect(fs.existsSync(lesFile)).toBe(true);
+
+        syncWorkerOmoExtensionSettingsState(tmpOmoSync, 'hash_v2');
+        expect(fs.existsSync(lesFile)).toBe(false);
+      } finally {
+        fs.rmSync(tmpOmoSync, { recursive: true, force: true });
+      }
     });
   });
 });

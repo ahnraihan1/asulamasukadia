@@ -183,6 +183,9 @@ export interface FingerprintChromiumStatus {
   installProgressText: string | null;
   installError: string | null;
   platformSupported: boolean;
+  bundledExtensionsReady?: boolean;
+  omoApiKeyConfigured?: boolean;
+  omoApiKeyHint?: string | null;
 }
 
 export interface CamoufoxStatus {

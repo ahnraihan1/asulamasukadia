@@ -13,8 +13,10 @@ import { JobManager } from '../queue/jobManager.js';
 import { GeneratorService, GeneratedCandidateDTO } from './generatorService.js';
 import {
   buildFingerprintChromiumLaunchArgs,
+  ensureBundledChromiumExtensionsPrepared,
   FingerprintChromiumService,
   FingerprintChromiumStatus,
+  syncWorkerOmoExtensionSettingsState,
   wipeChromiumHistoryKeepExtensions,
 } from './fingerprintChromiumService.js';
 import {
@@ -746,11 +748,61 @@ export class BrowserAssistService {
   }
 
   public static getFingerprintChromiumStatus(): FingerprintChromiumStatus {
-    return FingerprintChromiumService.getStatus();
+    const base = FingerprintChromiumService.getStatus();
+    const keyMeta = this.getSavedCamoufoxOmoKeyMeta();
+    const bundled = ensureBundledChromiumExtensionsPrepared(this.getSavedCamoufoxOmoKeyRaw());
+    return {
+      ...base,
+      bundledExtensionsReady: bundled.bundledExtensionsReady,
+      omoApiKeyConfigured: keyMeta.configured,
+      omoApiKeyHint: keyMeta.hint,
+    };
   }
 
   public static startFingerprintChromiumInstall(replace = false): FingerprintChromiumStatus {
-    return FingerprintChromiumService.startInstallInBackground(replace);
+    const st = FingerprintChromiumService.startInstallInBackground(replace);
+    const full = this.getFingerprintChromiumStatus();
+    return {
+      ...st,
+      bundledExtensionsReady: full.bundledExtensionsReady,
+      omoApiKeyConfigured: full.omoApiKeyConfigured,
+      omoApiKeyHint: full.omoApiKeyHint,
+    };
+  }
+
+  /**
+   * Menyimpan API Key OMOcaptcha secara terenkripsi (dibagikan bersama Camoufox) dan langsung
+   * menyuntikkannya ke `data/chrome_bundled_extensions/omocaptcha/configs.json` (< 5ms)
+   * sehingga seluruh worker Fingerprint Chromium & Chrome Fingerprint langsung aktif otomatis.
+   */
+  public static saveAndInjectFingerprintChromiumOmoApiKey(apiKey?: string): {
+    status: FingerprintChromiumStatus;
+    verified: boolean;
+  } {
+    const provided = (apiKey || '').trim();
+    const effectiveKey = provided || this.getSavedCamoufoxOmoKeyRaw() || '';
+    if (!effectiveKey) {
+      throw new Error('Masukkan API Key OMOcaptcha terlebih dahulu.');
+    }
+
+    if (provided) {
+      const encrypted = CredentialVault.encryptSecret(provided);
+      const now = new Date().toISOString();
+      const payload = JSON.stringify({ encryptedApiKey: encrypted, updatedAt: now });
+      db.raw
+        .prepare(
+          `INSERT INTO system_settings (key, value_json, updated_at)
+           VALUES ('camoufox_omo_api_key', ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+        )
+        .run(payload, now);
+    }
+
+    const prepared = ensureBundledChromiumExtensionsPrepared(effectiveKey);
+    return {
+      status: this.getFingerprintChromiumStatus(),
+      verified: Boolean(prepared.omoApiKeyInjected && prepared.bundledExtensionsReady),
+    };
   }
 
   private static getSavedCamoufoxOmoKeyRaw(): string | null {
@@ -858,6 +910,9 @@ export class BrowserAssistService {
 
     // Pastikan kunjungan omocaptcha.com/?api_key=... tidak meninggalkan history/cookie apa pun di Master Camoufox
     wipeAllBrowserHistoryAndSiteDataKeepExtensions(masterCamDir);
+
+    // Sinkronkan juga API key yang sama ke paket OMOcaptcha MV3 milik Fingerprint Chromium
+    ensureBundledChromiumExtensionsPrepared(effectiveKey);
 
     return {
       status: this.getCamoufoxStatus(),
@@ -2295,9 +2350,18 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         wipeChromiumHistoryKeepExtensions(fpProfileDir);
 
         const fpExtInfo = this.syncChromeExtensionsToWorkerProfile(fpProfileDir);
-        const fpCustomExtPaths = fpExtInfo.extensions
-          .filter((e) => e.source === 'CUSTOM_DIR')
-          .map((e) => e.path);
+        const bundledChromExt = ensureBundledChromiumExtensionsPrepared(
+          this.getSavedCamoufoxOmoKeyRaw()
+        );
+        syncWorkerOmoExtensionSettingsState(fpProfileDir, bundledChromExt.omoKeyHash);
+        const fpCustomExtPaths = Array.from(
+          new Set([
+            ...bundledChromExt.extensionPaths,
+            ...fpExtInfo.extensions
+              .filter((e) => e.source === 'CUSTOM_DIR')
+              .map((e) => e.path),
+          ])
+        );
 
         const fpLaunch = buildFingerprintChromiumLaunchArgs({
           geo,
@@ -2396,9 +2460,18 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         dataSaver
       );
       const appExtInfo = this.syncChromeExtensionsToWorkerProfile(appProfileDir);
-      const appCustomExtPaths = appExtInfo.extensions
-        .filter((e) => e.source === 'CUSTOM_DIR')
-        .map((e) => e.path);
+      const appBundledExt = ensureBundledChromiumExtensionsPrepared(
+        this.getSavedCamoufoxOmoKeyRaw()
+      );
+      syncWorkerOmoExtensionSettingsState(appProfileDir, appBundledExt.omoKeyHash);
+      const appCustomExtPaths = Array.from(
+        new Set([
+          ...appBundledExt.extensionPaths,
+          ...appExtInfo.extensions
+            .filter((e) => e.source === 'CUSTOM_DIR')
+            .map((e) => e.path),
+        ])
+      );
 
       try {
         const appSession = await this.withBrowserLaunchGate(async () => {

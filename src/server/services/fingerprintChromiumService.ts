@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
+import zlib from 'node:zlib';
 
 import type { ChromeGeoIpInfo } from './chromeFingerprintService.js';
 
@@ -15,6 +16,18 @@ export interface FingerprintChromiumStatus {
   installProgressText: string | null;
   installError: string | null;
   platformSupported: boolean;
+  bundledExtensionsReady?: boolean;
+  omoApiKeyConfigured?: boolean;
+  omoApiKeyHint?: string | null;
+}
+
+export interface BundledChromiumExtensionsResult {
+  extensionPaths: string[];
+  omoDir: string | null;
+  violentmonkeyDir: string | null;
+  omoApiKeyInjected: boolean;
+  omoKeyHash: string;
+  bundledExtensionsReady: boolean;
 }
 
 interface ReleaseAssetInfo {
@@ -275,6 +288,272 @@ export function buildFingerprintChromiumLaunchArgs(params: {
   }
 
   return { seed, args, hardwareConcurrency };
+}
+
+/**
+ * Ekstraktor ZIP murni Node.js (`node:zlib`) untuk mengekstrak paket ekstensi MV3
+ * (`omocaptcha@gmail.com.xpi` & `violentmonkey-mv3.zip`) tanpa memanggil proses eksternal.
+ */
+function extractZipToDirSync(
+  zipPath: string,
+  destDir: string,
+  options?: { skipPrefixes?: string[] }
+): void {
+  const buf = fs.readFileSync(zipPath);
+  const skipPrefixes = (options?.skipPrefixes ?? []).map((p) => p.toLowerCase());
+
+  // Cari End of Central Directory (PK\x05\x06) dari belakang
+  let eocdOffset = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
+    if (
+      buf[i] === 0x50 &&
+      buf[i + 1] === 0x4b &&
+      buf[i + 2] === 0x05 &&
+      buf[i + 3] === 0x06
+    ) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error(`Archive ZIP/XPI tidak valid: ${zipPath}`);
+  }
+
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+  const resolvedDest = path.resolve(destDir);
+  fs.mkdirSync(resolvedDest, { recursive: true, mode: 0o700 });
+
+  let pos = cdOffset;
+  for (let i = 0; i < totalEntries; i++) {
+    if (pos + 46 > buf.length || buf.readUInt32LE(pos) !== 0x02014b50) break;
+    const compression = buf.readUInt16LE(pos + 10);
+    const compressedSize = buf.readUInt32LE(pos + 20);
+    const nameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const localHeaderOffset = buf.readUInt32LE(pos + 42);
+    const rawName = buf
+      .subarray(pos + 46, pos + 46 + nameLen)
+      .toString('utf8')
+      .replace(/\\/g, '/');
+    pos += 46 + nameLen + extraLen + commentLen;
+
+    if (!rawName || rawName.endsWith('/')) continue;
+    const lowerName = rawName.toLowerCase();
+    if (skipPrefixes.some((p) => lowerName.startsWith(p))) continue;
+
+    const outPath = path.resolve(resolvedDest, rawName);
+    if (!outPath.startsWith(resolvedDest + path.sep) && outPath !== resolvedDest) {
+      continue;
+    }
+
+    if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      continue;
+    }
+    const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const compData = buf.subarray(dataStart, dataStart + compressedSize);
+
+    let fileData: Buffer;
+    if (compression === 0) {
+      fileData = compData;
+    } else if (compression === 8) {
+      fileData = zlib.inflateRawSync(compData);
+    } else {
+      continue;
+    }
+
+    fs.mkdirSync(path.dirname(outPath), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(outPath, fileData);
+  }
+}
+
+function stripLeadingSlash(p: unknown): string {
+  return typeof p === 'string' ? p.replace(/^\/+/, '') : '';
+}
+
+export function getBundledChromeExtensionsAssetPaths(): {
+  omoXpiPath: string;
+  violentmonkeyZipPath: string;
+} {
+  return {
+    omoXpiPath: path.resolve(process.cwd(), 'assets', 'camoufox_extensions', 'omocaptcha@gmail.com.xpi'),
+    violentmonkeyZipPath: path.resolve(process.cwd(), 'assets', 'chrome_extensions', 'violentmonkey-mv3.zip'),
+  };
+}
+
+export function getBundledChromeUnpackedRootDir(): string {
+  return path.resolve(process.cwd(), 'data', 'chrome_bundled_extensions');
+}
+
+/**
+ * Menyiapkan ekstensi bawaan Chrome MV3 (OMOcaptcha + Violentmonkey MV3) secara otomatis
+ * ke `data/chrome_bundled_extensions/{omocaptcha,violentmonkey}` untuk di-inject langsung
+ * lewat `--load-extension` pada setiap worker Fingerprint Chromium (dan Chrome Fingerprint).
+ *
+ * - OMOcaptcha MV3: mengonversi `background.scripts` Firefox -> `background.service_worker` Chrome MV3
+ *   serta menyuntikkan `api_key` OMOcaptcha langsung ke `configs.json` (0ms aktif tanpa buka omocaptcha.com!).
+ * - Violentmonkey MV3: mengekstrak paket resmi Manifest V3 (`minimum_chrome_version: 135.0`).
+ */
+export function ensureBundledChromiumExtensionsPrepared(
+  omoApiKey?: string | null
+): BundledChromiumExtensionsResult {
+  const { omoXpiPath, violentmonkeyZipPath } = getBundledChromeExtensionsAssetPaths();
+  const unpackedRoot = getBundledChromeUnpackedRootDir();
+  const omoDir = path.join(unpackedRoot, 'omocaptcha');
+  const vmDir = path.join(unpackedRoot, 'violentmonkey');
+  const cleanKey = (omoApiKey || '').trim();
+  const omoKeyHash = crypto
+    .createHash('sha256')
+    .update(cleanKey || 'NO_KEY')
+    .digest('hex')
+    .slice(0, 16);
+
+  const extensionPaths: string[] = [];
+  let resolvedOmoDir: string | null = null;
+  let resolvedVmDir: string | null = null;
+  let omoApiKeyInjected = false;
+
+  // 1) OMOcaptcha MV3 (konversi 100% native Chrome MV3 + auto-inject api_key ke configs.json)
+  if (fs.existsSync(omoXpiPath)) {
+    const omoManifestPath = path.join(omoDir, 'manifest.json');
+    const omoMarkerPath = path.join(omoDir, '.rage-omo-mv3-ver');
+    const expectedVer = '1.8.3-chrome-mv3-v1';
+    const needsExtract =
+      !fs.existsSync(omoManifestPath) ||
+      !fs.existsSync(omoMarkerPath) ||
+      fs.readFileSync(omoMarkerPath, 'utf8').trim() !== expectedVer;
+
+    if (needsExtract) {
+      if (fs.existsSync(omoDir)) {
+        fs.rmSync(omoDir, { recursive: true, force: true });
+      }
+      extractZipToDirSync(omoXpiPath, omoDir, { skipPrefixes: ['meta-inf/'] });
+      if (fs.existsSync(omoManifestPath)) {
+        const manifest = JSON.parse(fs.readFileSync(omoManifestPath, 'utf8')) as Record<string, any>;
+        delete manifest.browser_specific_settings;
+        if (manifest.background && Array.isArray(manifest.background.scripts) && manifest.background.scripts[0]) {
+          manifest.background = {
+            service_worker: stripLeadingSlash(manifest.background.scripts[0]),
+          };
+        }
+        if (manifest.icons && typeof manifest.icons === 'object') {
+          for (const k of Object.keys(manifest.icons)) {
+            manifest.icons[k] = stripLeadingSlash(manifest.icons[k]);
+          }
+        }
+        if (manifest.action && typeof manifest.action === 'object' && manifest.action.default_icon) {
+          if (typeof manifest.action.default_icon === 'string') {
+            manifest.action.default_icon = stripLeadingSlash(manifest.action.default_icon);
+          }
+        }
+        if (Array.isArray(manifest.content_scripts)) {
+          for (const cs of manifest.content_scripts) {
+            if (Array.isArray(cs.js)) {
+              cs.js = cs.js.map((j: string) => stripLeadingSlash(j));
+            }
+          }
+        }
+        fs.writeFileSync(omoManifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+      }
+      fs.writeFileSync(omoMarkerPath, expectedVer, 'utf8');
+    }
+
+    // Suntikkan API key OMOcaptcha ke configs.json agar terbaca instan saat service worker OMOcaptcha start
+    const configsPath = path.join(omoDir, 'configs.json');
+    if (fs.existsSync(configsPath)) {
+      try {
+        const cfg = JSON.parse(fs.readFileSync(configsPath, 'utf8')) as Record<string, any>;
+        const targetApiKey = cleanKey || 'YOUR_CLIEN_KEY';
+        if (cfg.api_key !== targetApiKey || cfg.power_on !== true) {
+          cfg.api_key = targetApiKey;
+          cfg.power_on = true;
+          fs.writeFileSync(configsPath, JSON.stringify(cfg, null, 2), 'utf8');
+        }
+        omoApiKeyInjected = Boolean(cleanKey);
+      } catch {
+        // ignore malformed configs.json
+      }
+    }
+
+    if (fs.existsSync(omoManifestPath)) {
+      resolvedOmoDir = omoDir;
+      extensionPaths.push(omoDir);
+    }
+  }
+
+  // 2) Violentmonkey MV3 (resmi Chrome MV3)
+  if (fs.existsSync(violentmonkeyZipPath)) {
+    const vmManifestPath = path.join(vmDir, 'manifest.json');
+    const vmMarkerPath = path.join(vmDir, '.rage-vm-mv3-ver');
+    const expectedVmVer = '2.50.0-mv3-v1';
+    const needsExtract =
+      !fs.existsSync(vmManifestPath) ||
+      !fs.existsSync(vmMarkerPath) ||
+      fs.readFileSync(vmMarkerPath, 'utf8').trim() !== expectedVmVer;
+
+    if (needsExtract) {
+      if (fs.existsSync(vmDir)) {
+        fs.rmSync(vmDir, { recursive: true, force: true });
+      }
+      extractZipToDirSync(violentmonkeyZipPath, vmDir);
+      if (fs.existsSync(vmManifestPath)) {
+        try {
+          const manifest = JSON.parse(fs.readFileSync(vmManifestPath, 'utf8')) as Record<string, any>;
+          if (manifest.action && typeof manifest.action === 'object') {
+            delete manifest.action.browser_style;
+          }
+          delete manifest.browser_specific_settings;
+          fs.writeFileSync(vmManifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+        } catch {
+          // ignore
+        }
+      }
+      fs.writeFileSync(vmMarkerPath, expectedVmVer, 'utf8');
+    }
+
+    if (fs.existsSync(vmManifestPath)) {
+      resolvedVmDir = vmDir;
+      extensionPaths.push(vmDir);
+    }
+  }
+
+  return {
+    extensionPaths,
+    omoDir: resolvedOmoDir,
+    violentmonkeyDir: resolvedVmDir,
+    omoApiKeyInjected,
+    omoKeyHash,
+    bundledExtensionsReady: Boolean(resolvedOmoDir && resolvedVmDir),
+  };
+}
+
+/**
+ * Memastikan `Default/Local Extension Settings` direset ketika API Key OMOcaptcha baru saja diisi
+ * atau diubah, sehingga service worker OMOcaptcha otomatis membaca ulang `configs.json` pada startup.
+ */
+export function syncWorkerOmoExtensionSettingsState(profileDir: string, omoKeyHash: string): void {
+  if (!profileDir) return;
+  fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  const markerPath = path.join(profileDir, '.rage-omo-applied-hash');
+  const prevHash = fs.existsSync(markerPath) ? fs.readFileSync(markerPath, 'utf8').trim() : '';
+  if (prevHash === omoKeyHash) return;
+
+  const extSettingsDir = path.join(profileDir, 'Default', 'Local Extension Settings');
+  if (fs.existsSync(extSettingsDir)) {
+    try {
+      fs.rmSync(extSettingsDir, { recursive: true, force: true });
+    } catch {
+      // ignore locked files
+    }
+  }
+  try {
+    fs.writeFileSync(markerPath, omoKeyHash, 'utf8');
+  } catch {
+    // ignore
+  }
 }
 
 /**
