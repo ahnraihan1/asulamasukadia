@@ -102,7 +102,7 @@ export function ensureCamoufoxRageAutofillAddon(
       name: validWorkerId
         ? `RAGE Autofill Worker #${validWorkerId} (Camoufox Built-in)`
         : 'RAGE Autofill (Camoufox Built-in)',
-      version: '1.5.8',
+      version: '1.5.9',
       description: 'Autofill & kontrol worker Roblox CreateAccount 0-Klik bawaan RAGE untuk Camoufox',
       browser_specific_settings: {
         gecko: {
@@ -121,10 +121,12 @@ export function ensureCamoufoxRageAutofillAddon(
             'https://www.roblox.com/createaccount*',
             'https://www.roblox.com/*/CreateAccount*',
             'https://www.roblox.com/*/createaccount*',
+            'https://www.roblox.com/*',
             'https://web.roblox.com/CreateAccount*',
             'https://web.roblox.com/createaccount*',
             'https://web.roblox.com/*/CreateAccount*',
             'https://web.roblox.com/*/createaccount*',
+            'https://web.roblox.com/*',
             'https://www.roblox.com/home*',
             'https://www.roblox.com/*/home*',
             'https://web.roblox.com/home*',

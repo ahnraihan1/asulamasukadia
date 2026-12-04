@@ -327,10 +327,10 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
       };
 
       var findContinueBtn = function() {
-        var direct = document.querySelector('button[aria-label="Continue"], form[data-testid="signup-form-v2"] button[type="submit"]');
+        var direct = document.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"], form[data-testid="signup-form-v2"] button[type="submit"]');
         if (direct) return direct;
         return Array.from(document.querySelectorAll('button')).find(function(b) {
-          return /^(Continue|Next|Lanjutkan|Teruskan|ดำเนินการต่อ|ถัดไป|Tiếp tục|Continuar|Continuer|Weiter|Continua|次へ|続行|계속|계속하기|继续|繼續|Продолжить|Kontynuuj|Devam|Devam Et|Doorgaan)$/i.test((b.textContent || '').trim());
+          return /^(Continue|Next|Lanjutkan|Teruskan|ดำเนินการต่อ|ถัดไป|Tiếp tục|Continuar|Avançar|Prosseguir|Próximo|Continuer|Weiter|Continua|次へ|続行|계속|계속하기|继续|繼續|Продолжить|Kontynuuj|Devam|Devam Et|Doorgaan)$/i.test((b.textContent || '').trim());
         }) || null;
       };
 
@@ -347,11 +347,11 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
       };
 
       var findAddPasswordBtn = function() {
-        var direct = document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
+        var direct = document.querySelector('button[aria-label="Add password"], button[aria-label="Adicionar senha"], button[aria-label="Adicionar uma senha"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
         if (direct) return direct;
         var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document;
         return Array.from(panel2.querySelectorAll('button')).find(function(b) {
-          return /^(Add password|Sign Up|Create Account|Tambahkan kata sandi|Tambah kata sandi|Daftar|เพิ่มรหัสผ่าน|ลงทะเบียน|สมัครสมาชิก|Thêm mật khẩu|Đăng ký|Adicionar senha|Cadastrar-se|Criar conta|Añadir contraseña|Agregar contraseña|Regístrate|Registrarse|Ajouter un mot de passe|S'inscrire|Passwort hinzufügen|Registrieren|Aggiungi password|Registrati|パスワードを追加|新規登録|비밀번호 추가|회원가입|添加密码|注册|註冊|Добавить пароль|Регистрация|Dodaj hasło|Zarejestruj się|Şifre ekle|Kaydol)$/i.test((b.textContent || '').trim());
+          return /^(Add password|Sign Up|Create Account|Tambahkan kata sandi|Tambah kata sandi|Daftar|เพิ่มรหัสผ่าน|ลงทะเบียน|สมัครสมาชิก|Thêm mật khẩu|Đăng ký|Adicionar senha|Adicionar uma senha|Definir senha|Cadastrar-se|Cadastre-se|Criar conta|Criar uma conta|Añadir contraseña|Agregar contraseña|Regístrate|Registrarse|Ajouter un mot de passe|S'inscrire|Passwort hinzufügen|Registrieren|Aggiungi password|Registrati|パスワードを追加|新規登録|비밀번호 추가|회원가입|添加密码|注册|註冊|Добавить пароль|Регистрация|Dodaj hasło|Zarejestruj się|Şifre ekle|Kaydol)$/i.test((b.textContent || '').trim());
         }) || null;
       };
 
@@ -359,7 +359,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         var direct = document.querySelector('#signup-button');
         if (direct) return direct;
         var textMatch = Array.from(document.querySelectorAll('button')).find(function(b) {
-          return /^(Sign Up|Daftar|ลงทะเบียน|สมัครสมาชิก|Đăng ký|Cadastrar-se|Criar conta|Regístrate|Registrarse|S'inscrire|Registrieren|Registrati|新規登録|회원가입|注册|註冊|Регистрация|Zarejestruj się|Kaydol|Aanmelden)$/i.test((b.textContent || '').trim());
+          return /^(Sign Up|Daftar|ลงทะเบียน|สมัครสมาชิก|Đăng ký|Cadastrar-se|Cadastre-se|Criar conta|Criar uma conta|Regístrate|Registrarse|S'inscrire|Registrieren|Registrati|新規登録|회원가입|注册|註冊|Регистрация|Zarejestruj się|Kaydol|Aanmelden)$/i.test((b.textContent || '').trim());
         });
         if (textMatch) return textMatch;
         return document.querySelector('button[type="submit"]');
@@ -380,7 +380,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         if (v1Err && (v1Err.textContent || '').trim().length > 0) return true;
         var scope = document.querySelector('[data-testid="signup-v2-form-panel"]') || (userEl.closest && userEl.closest('form')) || userEl.parentElement;
         var scopeText = readFastText(scope);
-        return /(?:This username is already in use|Username is already in use|Username not appropriate for Roblox|Username is not appropriate|Usernames can only|Username must be|Birthday must be set first|Nama pengguna ini sudah digunakan|ชื่อผู้ใช้นี้ถูกใช้ไปแล้ว|ชื่อผู้ใช้ไม่เหมาะสม|Este nome de usuário já está em uso|Este nombre de usuario ya está en uso|Ce nom d'utilisateur est déjà utilisé|Dieser Benutzername wird bereits verwendet|Tên người dùng này đã được sử dụng|このユーザー名はすでに使用されています|이미 사용 중인 사용자 이름)/i.test(scopeText);
+        return /(?:This username is already in use|Username is already in use|Username not appropriate for Roblox|Username is not appropriate|Usernames can only|Username must be|Birthday must be set first|Nama pengguna ini sudah digunakan|ชื่อผู้ใช้นี้ถูกใช้ไปแล้ว|ชื่อผู้ใช้ไม่เหมาะสม|Este nome de usuário já está em uso|Nome de usuário já está em uso|não é apropriado para|nomes de usuário só podem|nome de usuário deve|A data de nascimento deve|Este nombre de usuario ya está en uso|Ce nom d'utilisateur est déjà utilisé|Dieser Benutzername wird bereits verwendet|Tên người dùng này đã được sử dụng|このユーザー名はすでに使用されています|이미 사용 중인 사용자 이름)/i.test(scopeText);
       };
 
       var mutateSafeUsername = function(curr, attemptNum) {
@@ -643,7 +643,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                                   var captcha = document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
                                   var panel2El = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document.querySelector('[role="alert"]');
                                   var panelErrTxt = readFastText(panel2El);
-                                  var hasFatalStep2Err = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts/i.test(panelErrTxt);
+                                  var hasFatalStep2Err = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts|something went wrong\\.?\\s*please try again|ocorreu um erro desconhecido|tente novamente mais tarde|muitas tentativas|algo deu errado|ocurrió un error desconocido|demasiados intentos|terjadi kesalahan tidak diketahui|ขออภัย!?\\s*เกิดข้อผิดพลาด|ลองอีกครั้งในภายหลัง|une erreur inconnue s'est produite|ein unbekannter fehler ist aufgetreten|đã xảy ra lỗi không xác định|不明なエラーが発生しました|알 수 없는 오류가 발생했습니다/i.test(panelErrTxt);
                                   if (!curBtn || curBtn.disabled || curBtn.getAttribute('aria-busy') === 'true' || captcha || hasFatalStep2Err) {
                                     clearInterval(wdApTimer);
                                     clearInterval(subTimer);
@@ -836,7 +836,7 @@ export async function runRobloxAutofillInMarionette(
           document.querySelector('#signup-username, input[name="signupUsername"]') &&
           (Array.from(document.querySelectorAll('select')).some(function(s){return s.options.length>=12;}) ||
            document.querySelector('select#MonthDropdown, #MonthDropdown select')) &&
-          (document.querySelector('button[aria-label="Continue"], form[data-testid="signup-form-v2"] button[type="submit"]') ||
+          (document.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"], form[data-testid="signup-form-v2"] button[type="submit"]') ||
            (document.querySelector('#signup-password, input[name="signupPassword"]') &&
             document.querySelector('#signup-button, button[type="submit"]')))
         );`
@@ -946,8 +946,8 @@ export async function runRobloxAutofillInMarionette(
   await session
     .executeScript(
       `var target = arguments[0];
-       var gRe = target === 'MALE' ? /^(Male|Pria|Laki-laki|ชาย|Nam|男性|남성)$/i : /^(Female|Wanita|Perempuan|หญิง|Nữ|女性|여성)$/i;
-       var allRe = /^(Male|Female|Pria|Wanita|Laki-laki|Perempuan|ชาย|หญิง|Nam|Nữ|男性|女性|남성|여성)$/i;
+       var gRe = target === 'MALE' ? /^(Male|Pria|Laki-laki|Masculino|ชาย|Nam|男性|남성)$/i : /^(Female|Wanita|Perempuan|Feminino|Femenino|หญิง|Nữ|女性|여성)$/i;
+       var allRe = /^(Male|Female|Pria|Wanita|Laki-laki|Perempuan|Masculino|Feminino|Femenino|ชาย|หญิง|Nam|Nữ|男性|女性|남성|여성)$/i;
        var btns = Array.from(document.querySelectorAll('button')).filter(function(b){var t=(b.textContent||'').trim(); var al=(b.getAttribute('aria-label')||'').trim(); return allRe.test(t)||allRe.test(al);});
        var m = btns.find(function(b){var t=(b.textContent||'').trim(); var al=(b.getAttribute('aria-label')||'').trim(); return gRe.test(t)||gRe.test(al);});
        if(m){ m.click(); } else {
@@ -960,7 +960,7 @@ export async function runRobloxAutofillInMarionette(
 
   const hasContinue = await session
     .executeScript<boolean>(
-      `return Boolean(document.querySelector('button[aria-label="Continue"], form[data-testid="signup-form-v2"] button[type="submit"]'));`
+      `return Boolean(document.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"], form[data-testid="signup-form-v2"] button[type="submit"]'));`
     )
     .catch(() => false);
 
@@ -973,8 +973,8 @@ export async function runRobloxAutofillInMarionette(
          var v1t=(v1&&v1.textContent||'').trim();
          var sc=(document.querySelector('[data-testid="signup-v2-form-panel"]')|| (u&&u.closest&&u.closest('form')) || (u&&u.parentElement));
          var tx=(sc&&typeof sc.textContent==='string'?sc.textContent:'')||'';
-         var bdayErr=/Birthday must be set first|Tanggal lahir harus diisi|ต้องตั้งค่าวันเกิด/i.test(tx);
-         var msgErr=/(?:This username is already in use|Username is already in use|Username not appropriate for Roblox|Username is not appropriate|Usernames can only|Username must be|Birthday must be set first|Nama pengguna ini sudah digunakan|ชื่อผู้ใช้นี้ถูกใช้ไปแล้ว)/i.test(tx);
+         var bdayErr=/Birthday must be set first|Tanggal lahir harus diisi|ต้องตั้งค่าวันเกิด|A data de nascimento|Fecha de nacimiento/i.test(tx);
+         var msgErr=/(?:This username is already in use|Username is already in use|Username not appropriate for Roblox|Username is not appropriate|Usernames can only|Username must be|Birthday must be set first|Nama pengguna ini sudah digunakan|ชื่อผู้ใช้นี้ถูกใช้ไปแล้ว|Este nome de usuário já está em uso|Nome de usuário já está em uso|não é apropriado para|A data de nascimento)/i.test(tx);
          return { hasErr: Boolean(inv || v1t.length>0 || msgErr), bdayErr: bdayErr };`
       )
       .catch(() => ({ hasErr: false, bdayErr: false }));
@@ -1006,7 +1006,7 @@ export async function runRobloxAutofillInMarionette(
 
       const ready = await session
         .executeScript<boolean>(
-          `var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');} return Boolean(b && !b.disabled);`
+          `var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|Cadastrar-se|Cadastre-se|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');} return Boolean(b && !b.disabled);`
         )
         .catch(() => false);
       if (ready) {
@@ -1018,7 +1018,7 @@ export async function runRobloxAutofillInMarionette(
         } else {
           await session
             .executeScript(
-              `var b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');
+              `var b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|Cadastrar-se|Cadastre-se|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');
                if(b && !b.disabled){ b.click(); }`
             )
             .catch(() => { });
@@ -1028,7 +1028,7 @@ export async function runRobloxAutofillInMarionette(
           await new Promise((r) => setTimeout(r, 1200));
           const btnGone = await session
             .executeScript<boolean>(
-              `var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');}
+              `var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|Cadastrar-se|Cadastre-se|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');}
                var cap=document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
                return (!b || b.disabled || b.getAttribute('aria-busy')==='true') || Boolean(cap);`
             )
@@ -1040,7 +1040,7 @@ export async function runRobloxAutofillInMarionette(
           await session
             .executeScript(
               `var useSubmit = arguments[0];
-               var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');}
+               var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|Cadastrar-se|Cadastre-se|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');}
                if(b && !b.disabled){
                  if(useSubmit && b.form && typeof b.form.requestSubmit==='function'){ try{b.form.requestSubmit(b);}catch(_){b.click();} }
                  else { b.click(); }
@@ -1236,7 +1236,7 @@ export async function runRobloxAutofillInMarionette(
                    var cap=document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
                    var p2=document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document.querySelector('[role="alert"]');
                    var errTxt=(p2 && typeof p2.textContent==='string' ? p2.textContent : '') || '';
-                   var fatal=/sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts/i.test(errTxt);
+                   var fatal=/sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts|ocorreu um erro desconhecido|tente novamente mais tarde|muitas tentativas|algo deu errado/i.test(errTxt);
                    return !b || b.getAttribute('aria-busy')==='true' || Boolean(cap) || fatal;`
                 )
                 .catch(() => false);
@@ -1439,7 +1439,8 @@ export function buildFirefoxUserContentStripBgCss(): string {
     '  url-prefix("https://www.roblox.com/createaccount"),',
     '  url-prefix("https://web.roblox.com/CreateAccount"),',
     '  url-prefix("https://web.roblox.com/createaccount"),',
-    '  regexp("https://(www|web)\\\\.roblox\\\\.com/[a-zA-Z-]{2,7}/[Cc]reate[Aa]ccount.*") {',
+    '  regexp("https://(www|web)\\\\.roblox\\\\.com/[a-zA-Z-]{2,7}/[Cc]reate[Aa]ccount.*"),',
+    '  regexp("https://(www|web)\\\\.roblox\\\\.com/([a-zA-Z-]{2,7}/?)?(\\\\?.*)?") {',
     ...ROBLOX_STRIP_DECORATIVE_BG_CSS.split('\n').map((line) => `  ${line}`),
     '}',
     '',
@@ -1457,7 +1458,7 @@ export function buildStripDecorativeBgInitScript(): string {
   try {
     if (window.top !== window.self) return;
     if (!/(?:^|\\.)roblox\\.com$/i.test(location.hostname)) return;
-    if (!/createaccount/i.test(location.pathname)) return;
+    if (!/createaccount|signup/i.test(location.pathname) && !/^\\/(?:[a-z]{2}(?:-[a-z]{2,4})?\\/?)?$/i.test(location.pathname)) return;
     var inject = function() {
       if (document.getElementById('rage-strip-bg-style')) return;
       var st = document.createElement('style');
@@ -1482,16 +1483,20 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.5.8
-// @description  Isi otomatis form CreateAccount Roblox per-worker (1x klik anti double-submit, 0-reflow modal/error watcher, sync mutasi username, toleran proxy lambat & multi-bahasa)
+// @version      1.5.9
+// @updateURL    ${cleanBase}/api/v1/registration/rage-autofill.user.js
+// @downloadURL  ${cleanBase}/api/v1/registration/rage-autofill.user.js
+// @description  Isi otomatis form CreateAccount Roblox per-worker (1x klik anti double-submit, 0-reflow modal/error watcher, sync mutasi username, toleran proxy lambat & multi-bahasa termasuk PT-BR /pt)
 // @match        https://www.roblox.com/CreateAccount*
 // @match        https://www.roblox.com/createaccount*
 // @match        https://www.roblox.com/*/CreateAccount*
 // @match        https://www.roblox.com/*/createaccount*
+// @match        https://www.roblox.com/*
 // @match        https://web.roblox.com/CreateAccount*
 // @match        https://web.roblox.com/createaccount*
 // @match        https://web.roblox.com/*/CreateAccount*
 // @match        https://web.roblox.com/*/createaccount*
+// @match        https://web.roblox.com/*
 // @match        https://www.roblox.com/home*
 // @match        https://www.roblox.com/*/home*
 // @match        https://web.roblox.com/home*
@@ -1579,9 +1584,9 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
 
   function hasTryAgainModalErrorText(txt) {
     if (!txt) return false;
-    var hasTryAgain = /please\\s+try\\s+again/i.test(txt);
+    var hasTryAgain = /please\\s+try\\s+again|tente\\s+novamente|inténtalo\\s+de\\s+nuevo|coba\\s+lagi/i.test(txt);
     if (!hasTryAgain) return false;
-    return /reference\\s*id|verify\\s+you['’]?re\\s+human|hold\\s+the\\s+button|something\\s+went\\s+wrong/i.test(txt);
+    return /reference\\s*id|id\\s+de\\s+referência|verify\\s+you['’]?re\\s+human|verifique\\s+(?:que|se)\\s+você\\s+é\\s+humano|hold\\s+the\\s+button|mantenha\\s+o\\s+botão\\s+pressionado|something\\s+went\\s+wrong|algo\\s+deu\\s+errado|terjadi\\s+kesalahan/i.test(txt);
   }
 
   // Jika berjalan di dalam child iframe, pantau teks error "Please try again" secara ringan (0-reflow, 1500ms, maks 200 tick) lalu lapor ke window.top
@@ -1615,6 +1620,18 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     return;
   }
 
+  // Guard jalur halaman: karena @match mencakup https://www.roblox.com/* (untuk /pt, /es, /, dll.),
+  // jalankan skrip HANYA pada halaman signup/CreateAccount, /home, atau redirect roblox.cn
+  var curPath = location.pathname || '/';
+  var isRobloxCnHost = /(?:^|\\.)roblox\\.cn$/i.test(location.hostname);
+  var isHomePath = /(?:^|\\/)home(?:\\/|$)/i.test(curPath);
+  var isSignupPath =
+    /createaccount|signup/i.test(curPath) ||
+    /^\\/(?:[a-z]{2}(?:-[a-z]{2,4})?\\/?)?$/i.test(curPath);
+  if (!isRobloxCnHost && !isHomePath && !isSignupPath) {
+    return;
+  }
+
   // Cegah eksekusi ganda bila ekstensi native RAGE Camoufox & Violentmonkey sama-sama aktif
   try {
     var rootEl = document.documentElement;
@@ -1624,9 +1641,9 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     }
   } catch (_e) {}
 
-  // Hemat kuota proxy: hilangkan gambar latar kolase game & badge store di CreateAccount sejak document_start
+  // Hemat kuota proxy: hilangkan gambar latar kolase game & badge store di CreateAccount / landing signup sejak document_start
   try {
-    if (/createaccount/i.test(location.pathname) && !document.getElementById('rage-strip-bg-style')) {
+    if (isSignupPath && !isHomePath && !document.getElementById('rage-strip-bg-style')) {
       var bgStyle = document.createElement('style');
       bgStyle.id = 'rage-strip-bg-style';
       bgStyle.textContent = ${JSON.stringify(ROBLOX_STRIP_DECORATIVE_BG_CSS)};
@@ -1802,7 +1819,7 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     var retryAtMs = 0;
     var watchTicks = 0;
     var errSignalSent = false;
-    var fatalErrRegex = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts\\.?\\s*please try again|something went wrong\\.?\\s*please try again|terjadi kesalahan tidak diketahui|ขออภัย!?\\s*เกิดข้อผิดพลาด|ลองอีกครั้งในภายหลัง|ocorreu um erro desconhecido|ocurrió un error desconocido|une erreur inconnue s'est produite|ein unbekannter fehler ist aufgetreten|đã xảy ra lỗi không xác định|不明なエラーが発生しました|알 수 없는 오류가 발생했습니다/i;
+    var fatalErrRegex = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts\\.?\\s*please try again|something went wrong\\.?\\s*please try again|terjadi kesalahan tidak diketahui|ขออภัย!?\\s*เกิดข้อผิดพลาด|ลองอีกครั้งในภายหลัง|ocorreu um erro desconhecido|tente novamente mais tarde|muitas tentativas|algo deu errado\\.?\\s*tente novamente|desculpe!?\\s*ocorreu um erro|ocurrió un error desconocido|demasiados intentos|une erreur inconnue s'est produite|ein unbekannter fehler ist aufgetreten|đã xảy ra lỗi không xác định|不明なエラーが発生しました|알 수 없는 오류가 발생했습니다/i;
 
     var errWatch = setInterval(function() {
       watchTicks++;
@@ -1827,7 +1844,7 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
         setTimeout(function() {
           if (errSignalSent || homeHalted || /\\/home/i.test(location.pathname)) return;
           if (document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]')) return;
-          var apBtn = document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"], #signup-button');
+          var apBtn = document.querySelector('button[aria-label="Add password"], button[aria-label="Adicionar senha"], button[aria-label="Adicionar uma senha"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"], #signup-button');
           if (apBtn && !apBtn.disabled) {
             try { apBtn.click(); } catch (_e) {}
           }
@@ -1859,8 +1876,8 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     fetchAttempt++;
     var activeWid = resolveWorkerId() || initialWorkerId;
     var q = activeWid
-      ? ('?workerId=' + encodeURIComponent(activeWid) + '&v=1.5.8')
-      : '?v=1.5.8';
+      ? ('?workerId=' + encodeURIComponent(activeWid) + '&v=1.5.9')
+      : '?v=1.5.9';
     GM_xmlhttpRequest({
       method: 'GET',
       url: '${cleanBase}/api/v1/registration/manual-autofill-json' + q,
@@ -1933,7 +1950,7 @@ export function buildManualUserscriptSource(bridgeBaseUrl = 'http://127.0.0.1:40
     var uReady = Boolean(document.querySelector('#signup-username, input[name="signupUsername"]'));
     var selReady = Array.from(document.querySelectorAll('select')).some(function(s) { return s.options.length >= 12; });
     var layoutBtnReady = Boolean(
-      document.querySelector('button[aria-label="Continue"], form[data-testid="signup-form-v2"] button[type="submit"]') ||
+      document.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"], form[data-testid="signup-form-v2"] button[type="submit"]') ||
       (document.querySelector('#signup-password, input[name="signupPassword"]') &&
        document.querySelector('#signup-button, button[type="submit"]'))
     );

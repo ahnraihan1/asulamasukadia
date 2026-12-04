@@ -898,7 +898,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         .get('/api/v1/registration/rage-autofill.user.js')
         .set('Host', '127.0.0.1:4000');
       expect(res.status).toBe(200);
-      expect(res.text).toContain('1.5.8');
+      expect(res.text).toContain('1.5.9');
       expect(res.text).toContain('document-start');
       expect(res.text).toContain('window.stop()');
       expect(res.text).not.toContain('rw=');
@@ -2408,9 +2408,9 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         await new Promise<void>((resolve) => mockServer.close(() => resolve()));
       }
 
-      // 2) Verify userscript v1.5.8 includes 0-reflow modal-only error watcher, username mutation sync, roblox.cn fast-abort, & pushState hook
+      // 2) Verify userscript v1.5.9 includes 0-reflow modal-only error watcher, username mutation sync, roblox.cn fast-abort, & pushState hook
       const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.5.8');
+      expect(us).toContain('@version      1.5.9');
       expect(us).toContain('https://www.roblox.cn/*');
       expect(us).toContain('manual-error-signal');
       expect(us).toContain('manual-username-update');
@@ -5472,6 +5472,18 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
           'utf8'
         );
         expect(fillerSrc).toContain('await page.mouse.move(x1, y1, { steps: 5 })');
+
+        // 18) Brazilian Portuguese (pt-BR) Violentmonkey @match (/pt root), buttons, modal & Step 2 error handling
+        const ptUs = buildManualUserscriptSource('http://127.0.0.1:4000');
+        expect(ptUs).toContain('@version      1.5.9');
+        expect(ptUs).toContain('@updateURL    http://127.0.0.1:4000/api/v1/registration/rage-autofill.user.js');
+        expect(ptUs).toContain('// @match        https://www.roblox.com/*');
+        expect(ptUs).toContain('button[aria-label="Continuar"]');
+        expect(ptUs).toContain('button[aria-label="Adicionar senha"]');
+        expect(ptUs).toContain('Cadastre-se');
+        expect(ptUs).toContain('ocorreu um erro desconhecido');
+        expect(ptUs).toContain('tente\\s+novamente');
+        expect(() => new Function('GM_xmlhttpRequest', ptUs)).not.toThrow();
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });
