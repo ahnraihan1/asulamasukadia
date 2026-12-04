@@ -634,6 +634,7 @@ const batchStartSchema = z.object({
   camoufoxHeadless: z.boolean().optional().default(false),
   chromeFingerprintUseGeoIp: z.boolean().optional().default(true),
   chromeFingerprintHeadless: z.boolean().optional().default(false),
+  chromeFingerprintCompactApp: z.boolean().optional().default(true),
   useProxy: z.boolean().optional().default(false),
   proxyList: z.array(z.string()).optional().default([]),
   proxyDataSaver: z.boolean().optional().default(true),

@@ -117,6 +117,9 @@ export function App() {
   const [chromeFingerprintHeadless, setChromeFingerprintHeadless] = useState<boolean>(
     () => Boolean(savedCfg.chromeFingerprintHeadless)
   );
+  const [chromeFingerprintCompactApp, setChromeFingerprintCompactApp] = useState<boolean>(
+    () => savedCfg.chromeFingerprintCompactApp ?? true
+  );
   const [installingCamoufox, setInstallingCamoufox] = useState(false);
   const [openingCamoufoxSetup, setOpeningCamoufoxSetup] = useState(false);
   const [camoufoxOmoApiKey, setCamoufoxOmoApiKey] = useState('');
@@ -1328,6 +1331,7 @@ export function App() {
           camoufoxHeadless,
           chromeFingerprintUseGeoIp,
           chromeFingerprintHeadless,
+          chromeFingerprintCompactApp,
           useProxy,
           proxyText,
           proxyDataSaver,
@@ -1362,6 +1366,7 @@ export function App() {
     camoufoxHeadless,
     chromeFingerprintUseGeoIp,
     chromeFingerprintHeadless,
+    chromeFingerprintCompactApp,
     useProxy,
     proxyText,
     proxyDataSaver,
@@ -2202,6 +2207,7 @@ export function App() {
             camoufoxHeadless,
             chromeFingerprintUseGeoIp,
             chromeFingerprintHeadless,
+            chromeFingerprintCompactApp,
             useProxy: effectiveUseProxy,
             proxyList,
             proxyDataSaver,
@@ -2258,6 +2264,7 @@ export function App() {
           camoufoxHeadless,
           chromeFingerprintUseGeoIp,
           chromeFingerprintHeadless,
+          chromeFingerprintCompactApp,
           useProxy,
           proxyList,
           proxyDataSaver,
@@ -2987,6 +2994,8 @@ export function App() {
           setChromeFingerprintUseGeoIp={setChromeFingerprintUseGeoIp}
           chromeFingerprintHeadless={chromeFingerprintHeadless}
           setChromeFingerprintHeadless={setChromeFingerprintHeadless}
+          chromeFingerprintCompactApp={chromeFingerprintCompactApp}
+          setChromeFingerprintCompactApp={setChromeFingerprintCompactApp}
           installingCamoufox={
             installingCamoufox || Boolean(effectiveFirefoxProfileInfo?.camoufox?.installing)
           }

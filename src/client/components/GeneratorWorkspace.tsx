@@ -95,6 +95,8 @@ interface GeneratorWorkspaceProps {
   setChromeFingerprintUseGeoIp: (v: boolean) => void;
   chromeFingerprintHeadless: boolean;
   setChromeFingerprintHeadless: (v: boolean) => void;
+  chromeFingerprintCompactApp: boolean;
+  setChromeFingerprintCompactApp: (v: boolean) => void;
   installingCamoufox: boolean;
   onInstallCamoufox: (replace?: boolean) => void;
   openingCamoufoxSetup: boolean;
@@ -211,6 +213,8 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setChromeFingerprintUseGeoIp,
     chromeFingerprintHeadless,
     setChromeFingerprintHeadless,
+    chromeFingerprintCompactApp,
+    setChromeFingerprintCompactApp,
     installingCamoufox,
     onInstallCamoufox,
     openingCamoufoxSetup,
@@ -863,11 +867,26 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                           worker.
                         </div>
                       )}
+
+                      <label className="flex items-start gap-2 pt-1.5 font-mono text-[11px] text-emerald-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={chromeFingerprintCompactApp}
+                          onChange={(e) => setChromeFingerprintCompactApp(e.target.checked)}
+                          className="mt-0.5 accent-emerald-400"
+                        />
+                        <span>
+                          <strong>Compact App Mode (<code>--app</code>) &amp; Fast Reuse</strong>{' '}
+                          (Jendela tipis tanpa address/tab bar rapi 5×4, jeda gelap{' '}
+                          <code>data:text/html</code> antar-akun ~0,2 dtk rotasi CDP, autofill 100%
+                          dari Node.js tanpa Violentmonkey)
+                        </span>
+                      </label>
                     </div>
 
                     <div className="rounded-lg border border-cyan-500/20 bg-zinc-950/55 px-2.5 py-2 font-mono text-[10px] text-zinc-300 leading-relaxed">
                       • <strong>1 Akun = 1 Fingerprint Unik</strong>: UA + Client Hints (<code>sec-ch-ua</code>), WebGL GPU per-OS, Canvas &amp; AudioContext noise deterministik, CPU/RAM, layar, &amp; <code>navigator.webdriver</code> bersih.
-                      <br />• <strong>Autofill + Cookie Capture Otomatis</strong>: Form diisi otomatis (multi-bahasa) &amp; <code>.ROBLOSECURITY</code> langsung diambil begitu selesai daftar.
+                      <br />• <strong>Autofill 100% Node.js (Tanpa Ekstensi)</strong>: Form diisi langsung via Node.js/CDP dengan gerakan pointer &amp; ketikan human (tidak butuh Violentmonkey), + tangkap <code>.ROBLOSECURITY</code> otomatis.
                     </div>
                   </div>
                 )}

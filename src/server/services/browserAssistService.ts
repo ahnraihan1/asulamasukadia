@@ -80,12 +80,18 @@ import {
 } from './robloxFormFiller.js';
 import { CamoufoxService, CamoufoxStatus, resolveProxyExitIp } from './camoufoxService.js';
 import {
+  applyChromeFingerprintAndResetSession,
   buildChromeCdpUserAgentOverride,
   buildChromeFingerprintInitScript,
   ChromeFingerprintProfile,
   ChromeRuntimeStatus,
+  closePersistentChromeAppWorker,
   detectChromeRuntimeStatus,
   generateChromeFingerprintProfile,
+  isPersistentChromeAppWorkerAlive,
+  launchChromeFingerprintAppCdp,
+  parkChromeAppWorkerIdle,
+  PersistentChromeAppWorker,
   resolveGeoIpProfileForProxy,
 } from './chromeFingerprintService.js';
 
@@ -206,6 +212,7 @@ export interface BatchRegistrationConfig {
   camoufoxHeadless?: boolean;
   chromeFingerprintUseGeoIp?: boolean;
   chromeFingerprintHeadless?: boolean;
+  chromeFingerprintCompactApp?: boolean;
   useProxy: boolean;
   proxyList: string[];
   proxyDataSaver?: boolean;
@@ -290,6 +297,7 @@ export class BrowserAssistService {
   private static activeContexts = new Map<string, BrowserContext>();
   private static activeMarionetteSessions = new Map<string, FirefoxMarionetteSession>();
   private static persistentManualBridges = new Map<number, LocalProxyBridge>();
+  private static persistentChromeAppWorkers = new Map<number, PersistentChromeAppWorker>();
   private static manualHomeRedirectSignals = new Map<number, number>();
   private static manualCapturedCookies = new Map<number, { at: number; cookie: string }>();
   private static manualErrorSignals = new Map<number, { at: number; reason: string }>();
@@ -2132,6 +2140,13 @@ akan otomatis memuat semua ekstensi yang ada di sini.
    * Launches an isolated persistent worker profile context using the selected browser variant
    * (Google Chrome, Microsoft Edge, Mozilla Firefox, or Chromium).
    */
+  private static async closeAllPersistentChromeAppWorkers(): Promise<void> {
+    const sessions = Array.from(this.persistentChromeAppWorkers.values());
+    this.persistentChromeAppWorkers.clear();
+    if (sessions.length === 0) return;
+    await Promise.all(sessions.map((s) => closePersistentChromeAppWorker(s).catch(() => {})));
+  }
+
   private static async launchIsolatedWorkerContext(params: {
     variant: 'CHROME' | 'CHROME_FINGERPRINT' | 'EDGE' | 'FIREFOX' | 'CHROMIUM';
     workerId: number;
@@ -2143,35 +2158,46 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     tileRect?: WindowRect | null;
     chromeFingerprintUseGeoIp?: boolean;
     chromeFingerprintHeadless?: boolean;
+    chromeFingerprintCompactApp?: boolean;
   }): Promise<{
     context: BrowserContext;
     effectiveVariant: string;
     profileDir: string;
     bridge: LocalProxyBridge | null;
     fingerprintProfile?: ChromeFingerprintProfile | null;
+    reusableChromeApp?: PersistentChromeAppWorker | null;
   }> {
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = params.proxyBlockHeavyMedia ?? false;
     const isChromeFingerprint = params.variant === 'CHROME_FINGERPRINT';
     const useHeadless = isChromeFingerprint && Boolean(params.chromeFingerprintHeadless);
+    const useCompactApp = isChromeFingerprint && (params.chromeFingerprintCompactApp ?? true);
     const tileRect = useHeadless ? null : (params.tileRect ?? null);
     let bridge: LocalProxyBridge | null = null;
     let proxyOption: { server: string; username?: string; password?: string } | undefined;
 
+    let prefetchedGeo: Awaited<ReturnType<typeof resolveGeoIpProfileForProxy>> = null;
     if (params.proxy) {
       bridge = await this.getOrStartWorkerBridge(params.workerId, params.proxy, {
         dataSaver,
         blockHeavyMedia,
       });
       if (isChromeFingerprint && bridge && !this.stopRequested) {
-        const precheck = await bridge.precheckRobloxAccess({
-          maxRotations: 8,
-          timeoutMs: 6500,
-        });
+        const wantGeo = params.chromeFingerprintUseGeoIp ?? true;
+        const [precheck, maybeGeo] = await Promise.all([
+          bridge.precheckRobloxAccess({
+            maxRotations: 8,
+            timeoutMs: 6500,
+          }),
+          wantGeo ? resolveGeoIpProfileForProxy(bridge.url, 4500).catch(() => null) : Promise.resolve(null),
+        ]);
         if (!precheck.ok) {
           throw new Error(
             `Pre-check proxy gagal (${precheck.reason || 'IP China / proxy mati'}) setelah ${precheck.rotated + 1} IP — batal buka Chrome Fingerprint.`
           );
+        }
+        if (precheck.rotated === 0 && maybeGeo) {
+          prefetchedGeo = maybeGeo;
         }
       }
       proxyOption = bridge
@@ -2185,8 +2211,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
     let fingerprintProfile: ChromeFingerprintProfile | null = null;
     if (isChromeFingerprint) {
-      let geo = null;
-      if ((params.chromeFingerprintUseGeoIp ?? true) && proxyOption?.server) {
+      let geo = prefetchedGeo;
+      if (!geo && (params.chromeFingerprintUseGeoIp ?? true) && proxyOption?.server) {
         try {
           geo = await resolveGeoIpProfileForProxy(proxyOption.server, 5500);
         } catch {
@@ -2198,6 +2224,101 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         tileRect,
         headless: useHeadless,
       });
+    }
+
+    // Jalur Cepat Compact App Mode (--app=data:text/html,...) + CDP Fast Window Reuse (~170ms antar-akun)
+    // tanpa tutup-buka Chrome dan autofill 100% langsung dari Node.js (tanpa ekstensi Violentmonkey!)
+    if (isChromeFingerprint && useCompactApp && fingerprintProfile) {
+      const targetProxyServer = proxyOption?.server ?? null;
+      const existingApp = this.persistentChromeAppWorkers.get(params.workerId) ?? null;
+      if (
+        existingApp &&
+        isPersistentChromeAppWorkerAlive(existingApp) &&
+        existingApp.headless === useHeadless &&
+        existingApp.compactApp === !useHeadless &&
+        existingApp.proxyServer === targetProxyServer
+      ) {
+        try {
+          await applyChromeFingerprintAndResetSession(existingApp, {
+            profile: fingerprintProfile,
+            dataSaver,
+            blockHeavyMedia,
+          });
+          return {
+            context: existingApp.context,
+            effectiveVariant: existingApp.executableLabel,
+            profileDir: existingApp.profileDir,
+            bridge,
+            fingerprintProfile,
+            reusableChromeApp: existingApp,
+          };
+        } catch {
+          this.persistentChromeAppWorkers.delete(params.workerId);
+          await closePersistentChromeAppWorker(existingApp).catch(() => {});
+        }
+      } else if (existingApp) {
+        this.persistentChromeAppWorkers.delete(params.workerId);
+        await closePersistentChromeAppWorker(existingApp).catch(() => {});
+      }
+
+      const appProfileDir = this.prepareWorkerProfileDir(
+        params.variant,
+        params.workerId,
+        params.clearProfile,
+        dataSaver
+      );
+      const appExtInfo = this.syncChromeExtensionsToWorkerProfile(appProfileDir);
+      const appCustomExtPaths = appExtInfo.extensions
+        .filter((e) => e.source === 'CUSTOM_DIR')
+        .map((e) => e.path);
+
+      try {
+        const appSession = await this.withBrowserLaunchGate(async () => {
+          const launchedApp = await launchChromeFingerprintAppCdp({
+            workerId: params.workerId,
+            profileDir: appProfileDir,
+            proxyServer: targetProxyServer,
+            headless: useHeadless,
+            compactApp: !useHeadless,
+            tileRect,
+            dataSaver,
+            blockHeavyMedia,
+            loadExtensionPaths: appCustomExtPaths,
+            initialLocale: fingerprintProfile!.locale,
+          });
+          if ((params.totalWorkers ?? 1) >= 6) {
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          return launchedApp;
+        });
+
+        await applyChromeFingerprintAndResetSession(appSession, {
+          profile: fingerprintProfile,
+          dataSaver,
+          blockHeavyMedia,
+        });
+        this.persistentChromeAppWorkers.set(params.workerId, appSession);
+
+        if (tileRect && !useHeadless) {
+          void applyWin32WindowRect({
+            processName: appSession.processName,
+            matchToken: path.basename(appProfileDir),
+            spawnedPid: appSession.childPid,
+            rect: tileRect,
+          });
+        }
+
+        return {
+          context: appSession.context,
+          effectiveVariant: appSession.executableLabel,
+          profileDir: appProfileDir,
+          bridge,
+          fingerprintProfile,
+          reusableChromeApp: appSession,
+        };
+      } catch {
+        // Fallback otomatis ke launchPersistentContext standar bila CDP App Mode gagal pada mesin tertentu
+      }
     }
 
     const profileDir = this.prepareWorkerProfileDir(
@@ -2541,6 +2662,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const camoufoxHeadless = Boolean(config.camoufoxHeadless);
     const chromeFingerprintUseGeoIp = config.chromeFingerprintUseGeoIp ?? true;
     const chromeFingerprintHeadless = Boolean(config.chromeFingerprintHeadless);
+    const chromeFingerprintCompactApp = config.chromeFingerprintCompactApp ?? true;
     const isFirefoxMainOrManual =
       browserVariant === 'FIREFOX_MANUAL' ||
       browserVariant === 'CAMOUFOX_MANUAL' ||
@@ -2675,6 +2797,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         camoufoxHeadless,
         chromeFingerprintUseGeoIp,
         chromeFingerprintHeadless,
+        chromeFingerprintCompactApp,
         proxyDataSaver: config.proxyDataSaver ?? true,
         proxyBlockHeavyMedia: config.proxyBlockHeavyMedia ?? false,
         autoSplitWindow,
@@ -2867,6 +2990,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           camoufoxHeadless,
           chromeFingerprintUseGeoIp,
           chromeFingerprintHeadless,
+          chromeFingerprintCompactApp,
           proxy: assignedProxy,
           proxyDataSaver: config.proxyDataSaver ?? true,
           proxyBlockHeavyMedia: config.proxyBlockHeavyMedia ?? false,
@@ -2981,6 +3105,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         for (const b of leftoverBridges) {
           b.close();
         }
+        void this.closeAllPersistentChromeAppWorkers();
       }
       this.batchState.updatedAt = new Date().toISOString();
     });
@@ -3064,6 +3189,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     await Promise.all([
       ...contexts.map((c) => c.close().catch(() => {})),
       ...marionettes.map((m) => m.close().catch(() => {})),
+      this.closeAllPersistentChromeAppWorkers(),
     ]);
 
     return this.batchState;
@@ -3191,6 +3317,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     camoufoxHeadless?: boolean;
     chromeFingerprintUseGeoIp?: boolean;
     chromeFingerprintHeadless?: boolean;
+    chromeFingerprintCompactApp?: boolean;
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
@@ -3224,8 +3351,33 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     }
 
     let context: BrowserContext | null = null;
+    let reusableChromeApp: PersistentChromeAppWorker | null = null;
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = params.proxyBlockHeavyMedia ?? false;
+
+    const releaseOrParkSession = async (keepAliveForReuse: boolean): Promise<void> => {
+      if (reusableChromeApp) {
+        if (
+          keepAliveForReuse &&
+          this.batchState.running &&
+          !this.stopRequested &&
+          isPersistentChromeAppWorkerAlive(reusableChromeApp)
+        ) {
+          await parkChromeAppWorkerIdle(reusableChromeApp);
+          return;
+        }
+        if (this.persistentChromeAppWorkers.get(workerId) === reusableChromeApp) {
+          this.persistentChromeAppWorkers.delete(workerId);
+        }
+        await closePersistentChromeAppWorker(reusableChromeApp).catch(() => {});
+        reusableChromeApp = null;
+        return;
+      }
+      if (context) {
+        await context.close().catch(() => {});
+        context = null;
+      }
+    };
 
     this.updateStatus(candidate.id, {
       candidateId: candidate.id,
@@ -3249,11 +3401,15 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         tileRect: params.tileRect ?? null,
         chromeFingerprintUseGeoIp: params.chromeFingerprintUseGeoIp,
         chromeFingerprintHeadless: params.chromeFingerprintHeadless,
+        chromeFingerprintCompactApp: params.chromeFingerprintCompactApp,
       });
       context = launched.context;
-      this.activeContexts.set(candidate.id, context);
+      reusableChromeApp = launched.reusableChromeApp ?? null;
+      if (!reusableChromeApp) {
+        this.activeContexts.set(candidate.id, context);
+      }
 
-      if (dataSaver || blockHeavyMedia) {
+      if (!reusableChromeApp && (dataSaver || blockHeavyMedia)) {
         await context.addInitScript(buildStripDecorativeBgInitScript());
         await context.route('**/*', (route) => {
           try {
@@ -3277,23 +3433,36 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         });
       }
 
-      if (clearProfile) {
+      if (!reusableChromeApp && clearProfile) {
         await context.clearCookies().catch(() => {});
       }
 
       const existingPages = context.pages();
-      const page = existingPages.length > 0 ? existingPages[0] : await context.newPage();
+      const page =
+        reusableChromeApp && !reusableChromeApp.page.isClosed()
+          ? reusableChromeApp.page
+          : existingPages.length > 0
+            ? existingPages[0]
+            : await context.newPage();
 
       await page.goto(RegistrationService.OFFICIAL_ROBLOX_SIGNUP_URL, {
         waitUntil: 'domcontentloaded',
         timeout: 45000,
       });
 
-      // Deteksi redirect China (roblox.cn) langsung setelah goto
+      // Deteksi halaman error jaringan ("This site can't be reached") atau redirect China (roblox.cn) langsung setelah goto
+      const landedUrl = page.url();
+      if (/^chrome-error:\/\//i.test(landedUrl)) {
+        await releaseOrParkSession(true);
+        return this.updateStatus(candidate.id, {
+          status: 'ERROR',
+          message: `Worker #${workerId} [${launched.effectiveVariant}]: Halaman gagal dimuat (proxy putus / This site can't be reached) — rotasi proxy.`,
+        });
+      }
       try {
-        const landedHost = new URL(page.url()).hostname;
+        const landedHost = new URL(landedUrl).hostname;
         if (/(?:^|\.)roblox\.cn$/i.test(landedHost)) {
-          await context.close().catch(() => {});
+          await releaseOrParkSession(true);
           return this.updateStatus(candidate.id, {
             status: 'ERROR',
             message: `Worker #${workerId} [${launched.effectiveVariant}]: IP China terdeteksi (redirect ke ${landedHost}) — rotasi proxy.`,
@@ -3438,11 +3607,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       }
 
       if (!roblosecurityCookie) {
-        await context.close().catch(() => {});
+        await releaseOrParkSession(timedOut);
         return this.updateStatus(candidate.id, {
           status: timedOut ? 'TIMEOUT' : 'CANCELED',
           message: timedOut
-            ? `Worker #${workerId}: Melewati batas waktu ${timeoutSec} detik — browser ditutup otomatis.`
+            ? `Worker #${workerId}: Melewati batas waktu ${timeoutSec} detik — siap akun berikutnya.`
             : `Worker #${workerId}: Browser ditutup sebelum pendaftaran selesai.`,
         });
       }
@@ -3470,7 +3639,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       this.appendExportFile(formattedLine);
 
-      await context.close().catch(() => {});
+      await releaseOrParkSession(true);
 
       return this.updateStatus(candidate.id, {
         status: 'COMPLETED',
@@ -3481,9 +3650,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         formattedOutput: formattedLine,
       });
     } catch (err) {
-      if (context) {
-        await context.close().catch(() => {});
-      }
+      await releaseOrParkSession(true);
       return this.updateStatus(candidate.id, {
         status: 'ERROR',
         message: err instanceof Error ? err.message : String(err),
@@ -3491,7 +3658,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     } finally {
       params.onDeadline?.(null);
       this.activeContexts.delete(candidate.id);
-      if (!this.batchState.running) {
+      if (!this.batchState.running || this.stopRequested) {
+        const appSess = this.persistentChromeAppWorkers.get(workerId);
+        if (appSess) {
+          this.persistentChromeAppWorkers.delete(workerId);
+          await closePersistentChromeAppWorker(appSess).catch(() => {});
+        }
         const b = this.persistentManualBridges.get(workerId);
         if (b) {
           b.close();

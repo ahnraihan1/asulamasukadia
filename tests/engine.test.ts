@@ -5448,6 +5448,30 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         } finally {
           fs.rmSync(tmpFfCssDir, { recursive: true, force: true });
         }
+
+        // 17) Chrome Fingerprint Compact App Mode (--app=data:text/html) + CDP Fast Window Reuse + Pure Node.js Autofill
+        const {
+          CHROME_APP_IDLE_DARK_URL,
+          detectChromiumFamilyExecutable,
+        } = await import('../src/server/services/chromeFingerprintService.js');
+        expect(CHROME_APP_IDLE_DARK_URL).toBe(
+          'data:text/html,<html><body style=background:%230b0b12></body></html>'
+        );
+        const detFam = detectChromiumFamilyExecutable();
+        expect(['chrome.exe', 'msedge.exe', 'chromium.exe']).toContain(detFam.processName);
+        const basAppSrc = fs.readFileSync(
+          path.resolve(process.cwd(), 'src', 'server', 'services', 'browserAssistService.ts'),
+          'utf8'
+        );
+        expect(basAppSrc).toContain('launchChromeFingerprintAppCdp');
+        expect(basAppSrc).toContain('applyChromeFingerprintAndResetSession');
+        expect(basAppSrc).toContain('parkChromeAppWorkerIdle');
+        expect(basAppSrc).toContain('closeAllPersistentChromeAppWorkers');
+        const fillerSrc = fs.readFileSync(
+          path.resolve(process.cwd(), 'src', 'server', 'services', 'robloxFormFiller.ts'),
+          'utf8'
+        );
+        expect(fillerSrc).toContain('await page.mouse.move(x1, y1, { steps: 5 })');
       } finally {
         fs.rmSync(tmpCustomDir, { recursive: true, force: true });
         fs.rmSync(tmpTargetProf, { recursive: true, force: true });

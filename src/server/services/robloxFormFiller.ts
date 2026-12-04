@@ -1304,12 +1304,27 @@ export async function runRobloxAutofillInMarionette(
 }
 
 /**
- * Mengisi formulir Roblox CreateAccount lewat Playwright (Chrome/Edge/Chromium) memakai fungsi terpadu.
+ * Mengisi formulir Roblox CreateAccount 100% langsung dari Node.js lewat Playwright/CDP
+ * (tanpa ekstensi browser / tanpa Violentmonkey), dilengkapi gerakan pointer CDP trusted
+ * serta ketikan & klik natural manusia.
  */
 export async function runRobloxAutofillInPlaywright(
   page: Page,
   payload: RobloxSignupFormPayload
 ): Promise<RobloxAutofillResult> {
+  // Tandai halaman agar ekstensi userscript (jika kebetulan terpasang) tidak pernah bentrok dengan autofill Node.js
+  await page
+    .evaluate(() => {
+      try {
+        if (document.documentElement && document.documentElement.dataset) {
+          document.documentElement.dataset.rageAutofillBooted = '1';
+        }
+      } catch {
+        // ignore
+      }
+    })
+    .catch(() => {});
+
   await page.waitForSelector('#signup-username, input[name="signupUsername"]', {
     timeout: 30000,
   });
@@ -1321,15 +1336,28 @@ export async function runRobloxAutofillInPlaywright(
       undefined,
       { timeout: 15000 }
     )
-    .catch(() => { });
-  // Tunggu cookie _px3 asli terbentuk (hingga ~4.5 detik) + human jitter acak per worker tanpa delay ganda
+    .catch(() => {});
+
+  // Gerakan mouse CDP trusted (isTrusted: true) ringan selama jeda aman sensor _px3
   const pxStart = Date.now();
   const minPlaywrightJitter = 1400 + Math.floor(Math.random() * 900);
+  try {
+    const vp = page.viewportSize() || { width: 420, height: 320 };
+    const x1 = Math.max(40, Math.floor(vp.width * (0.25 + Math.random() * 0.4)));
+    const y1 = Math.max(40, Math.floor(vp.height * (0.25 + Math.random() * 0.35)));
+    await page.mouse.move(x1, y1, { steps: 5 });
+    const x2 = Math.max(40, Math.floor(vp.width * (0.3 + Math.random() * 0.45)));
+    const y2 = Math.max(40, Math.floor(vp.height * (0.35 + Math.random() * 0.35)));
+    await page.mouse.move(x2, y2, { steps: 6 });
+  } catch {
+    // non-fatal on minimal viewport / synthetic page
+  }
+
   await page
     .waitForFunction(() => /(?:^|;\s*)_px3=/.test(document.cookie || ''), undefined, {
       timeout: 4500,
     })
-    .catch(() => { });
+    .catch(() => {});
   const remainingJitter = Math.max(0, minPlaywrightJitter - (Date.now() - pxStart));
   if (remainingJitter > 0) {
     await page.waitForTimeout(remainingJitter);

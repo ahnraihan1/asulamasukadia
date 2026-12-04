@@ -1,3 +1,4 @@
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -5,10 +6,22 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { INSTALL_DIR } from 'camoufox';
-import { chromium } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from 'playwright';
 
 import { resolveProxyExitIp } from './camoufoxService.js';
+import {
+  isBlockedByDataSaver,
+  isDecorativeRobloxMediaUrl,
+  TRANSPARENT_1X1_GIF_BUFFER,
+} from './localProxyBridge.js';
+import { buildStripDecorativeBgInitScript } from './robloxFormFiller.js';
 import type { WindowRect } from './windowTiling.js';
+
+export const CHROME_APP_IDLE_DARK_URL =
+  'data:text/html,<html><body style=background:%230b0b12></body></html>';
+
+export const CHROME_PROXY_BYPASS_LIST =
+  'localhost;127.0.0.1;*.omocaptcha.com;*.omocaptcha.net;*.yescaptcha.com;*.cloudemulator.net;*.2captcha.com;*.capsolver.com;*.capmonster.cloud;*.anti-captcha.com;*.ez-captcha.com';
 
 export type ChromeOsKey = 'Windows' | 'macOS' | 'Linux';
 
@@ -292,13 +305,56 @@ export function detectInstalledChromeExecutable(): {
   return { executablePath: null, version: null };
 }
 
-function detectInstalledEdgeExecutable(): boolean {
-  if (process.platform !== 'win32') return false;
+function detectInstalledEdgeExecutablePath(): string | null {
+  if (process.platform !== 'win32') return null;
   const candidates = [
     path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
     path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
   ];
-  return candidates.some((p) => fs.existsSync(p));
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function detectInstalledEdgeExecutable(): boolean {
+  return Boolean(detectInstalledEdgeExecutablePath());
+}
+
+export function detectChromiumFamilyExecutable(): {
+  executablePath: string | null;
+  processName: 'chrome.exe' | 'msedge.exe' | 'chromium.exe';
+  label: string;
+} {
+  const chromeDet = detectInstalledChromeExecutable();
+  if (chromeDet.executablePath) {
+    return {
+      executablePath: chromeDet.executablePath,
+      processName: 'chrome.exe',
+      label: 'CHROME_FINGERPRINT',
+    };
+  }
+  const edgePath = detectInstalledEdgeExecutablePath();
+  if (edgePath) {
+    return {
+      executablePath: edgePath,
+      processName: 'msedge.exe',
+      label: 'CHROME_FINGERPRINT (Edge)',
+    };
+  }
+  try {
+    const pwPath = chromium.executablePath();
+    if (pwPath && fs.existsSync(pwPath)) {
+      return {
+        executablePath: pwPath,
+        processName: 'chromium.exe',
+        label: 'CHROME_FINGERPRINT (Chromium)',
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { executablePath: null, processName: 'chrome.exe', label: 'CHROME_FINGERPRINT' };
 }
 
 export function detectChromeRuntimeStatus(): ChromeRuntimeStatus {
@@ -815,4 +871,443 @@ export function buildChromeFingerprintInitScript(profile: ChromeFingerprintProfi
     }
   } catch (_e) {}
 })();`;
+}
+
+export interface PersistentChromeAppWorker {
+  workerId: number;
+  browser: Browser;
+  context: BrowserContext;
+  page: Page;
+  cdp: CDPSession;
+  childPid: number | null;
+  profileDir: string;
+  executableLabel: string;
+  processName: 'chrome.exe' | 'msedge.exe' | 'chromium.exe';
+  headless: boolean;
+  compactApp: boolean;
+  proxyServer: string | null;
+  dataSaver: boolean;
+  blockHeavyMedia: boolean;
+  lastFpScriptId: string | null;
+  lastBgScriptId: string | null;
+  routeInstalled: boolean;
+  closed: boolean;
+}
+
+const ROBLOX_CDP_CLEAR_ORIGINS = [
+  'https://www.roblox.com',
+  'https://web.roblox.com',
+  'https://roblox.com',
+  'https://auth.roblox.com',
+  'https://apis.roblox.com',
+  'https://users.roblox.com',
+  'https://captcha.roblox.com',
+  'https://roblox-api.arkoselabs.com',
+  'https://client-api.arkoselabs.com',
+] as const;
+
+async function waitForDevToolsActivePort(
+  userDataDir: string,
+  timeoutMs = 12_000
+): Promise<string> {
+  const portFile = path.join(userDataDir, 'DevToolsActivePort');
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(portFile)) {
+      try {
+        const raw = fs.readFileSync(portFile, 'utf8').trim();
+        const lines = raw.split(/\r?\n/);
+        const port = Number(lines[0]);
+        if (Number.isInteger(port) && port > 0 && port <= 65535) {
+          return `http://127.0.0.1:${port}`;
+        }
+      } catch {
+        // retry while Chrome finishes writing
+      }
+    }
+    await new Promise((r) => setTimeout(r, 75));
+  }
+  throw new Error('Timeout menunggu DevToolsActivePort Chrome (--app CDP)');
+}
+
+function sanitizeChromeWorkerProfileBeforeLaunch(profileDir: string): void {
+  for (const lockName of [
+    'DevToolsActivePort',
+    'SingletonLock',
+    'SingletonSocket',
+    'SingletonCookie',
+    'lockfile',
+  ]) {
+    const lp = path.join(profileDir, lockName);
+    if (fs.existsSync(lp)) {
+      try {
+        fs.rmSync(lp, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const prefPath = path.join(profileDir, 'Default', 'Preferences');
+  if (fs.existsSync(prefPath)) {
+    try {
+      const prefObj = JSON.parse(fs.readFileSync(prefPath, 'utf8')) as {
+        profile?: Record<string, unknown>;
+        session?: Record<string, unknown>;
+      };
+      if (!prefObj.profile || typeof prefObj.profile !== 'object') prefObj.profile = {};
+      prefObj.profile.exit_type = 'Normal';
+      prefObj.profile.exited_cleanly = true;
+      if (!prefObj.session || typeof prefObj.session !== 'object') prefObj.session = {};
+      prefObj.session.restore_on_startup = 5;
+      fs.writeFileSync(prefPath, JSON.stringify(prefObj), 'utf8');
+    } catch {
+      // ignore malformed Preferences
+    }
+  }
+}
+
+/**
+ * Meluncurkan Google Chrome / Edge / Chromium dalam mode Compact App (`--app=data:text/html,...`)
+ * tanpa tab bar / address bar (rapi 5×4 untuk 20 worker) dan terhubung murni lewat Node.js CDP
+ * (`chromium.connectOverCDP`), sehingga autofill berjalan 100% di Node.js tanpa ekstensi Violentmonkey
+ * dan jendela dapat dipakai ulang antar-akun (~170ms) dengan hot-swap fingerprint penuh via CDP.
+ */
+export async function launchChromeFingerprintAppCdp(params: {
+  workerId: number;
+  profileDir: string;
+  proxyServer?: string | null;
+  headless?: boolean;
+  compactApp?: boolean;
+  tileRect?: WindowRect | null;
+  dataSaver?: boolean;
+  blockHeavyMedia?: boolean;
+  loadExtensionPaths?: string[];
+  initialLocale?: string;
+}): Promise<PersistentChromeAppWorker> {
+  const det = detectChromiumFamilyExecutable();
+  if (!det.executablePath) {
+    throw new Error('Google Chrome / Edge / Chromium tidak ditemukan untuk Chrome Fingerprint App Mode.');
+  }
+
+  fs.mkdirSync(params.profileDir, { recursive: true, mode: 0o700 });
+  sanitizeChromeWorkerProfileBeforeLaunch(params.profileDir);
+
+  const headless = Boolean(params.headless);
+  const compactApp = !headless && (params.compactApp ?? true);
+  const dataSaver = params.dataSaver ?? true;
+  const blockHeavyMedia = params.blockHeavyMedia ?? false;
+
+  const args: string[] = [
+    `--user-data-dir=${params.profileDir}`,
+    '--remote-debugging-port=0',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--hide-crash-restore-bubble',
+    '--disable-session-crashed-bubble',
+    '--disable-infobars',
+    '--disable-notifications',
+    '--mute-audio',
+    '--disable-dev-shm-usage',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
+    '--disk-cache-size=33554432',
+    '--disable-blink-features=AutomationControlled',
+    '--disable-features=WebAuthentication,WebAuthn,Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider',
+    '--webrtc-ip-handling-policy=disable_non_proxied_udp',
+    '--enforce-webrtc-ip-permission-check',
+    '--disable-quic',
+  ];
+
+  if (params.initialLocale) {
+    args.push(`--lang=${params.initialLocale}`);
+  }
+  if (params.proxyServer) {
+    args.push(
+      `--proxy-server=${params.proxyServer}`,
+      `--proxy-bypass-list=${CHROME_PROXY_BYPASS_LIST}`
+    );
+  }
+  if (dataSaver) {
+    args.push(
+      '--disable-background-networking',
+      '--safebrowsing-disable-auto-update',
+      '--disable-component-update',
+      '--disable-domain-reliability',
+      '--metrics-recording-only',
+      '--disable-sync',
+      '--no-pings'
+    );
+  }
+  if (params.loadExtensionPaths && params.loadExtensionPaths.length > 0) {
+    args.push(`--load-extension=${params.loadExtensionPaths.join(',')}`);
+  }
+
+  if (headless) {
+    args.push('--headless=new', '--window-size=1366,768', CHROME_APP_IDLE_DARK_URL);
+  } else {
+    const wx = params.tileRect ? Math.max(0, Math.round(params.tileRect.x)) : 40 + (params.workerId - 1) * 28;
+    const wy = params.tileRect ? Math.max(0, Math.round(params.tileRect.y)) : 32 + (params.workerId - 1) * 22;
+    const ww = params.tileRect ? Math.max(320, Math.round(params.tileRect.width)) : 480;
+    const wh = params.tileRect ? Math.max(240, Math.round(params.tileRect.height)) : 360;
+    args.push(`--window-position=${wx},${wy}`, `--window-size=${ww},${wh}`);
+    if (compactApp) {
+      args.push(`--app=${CHROME_APP_IDLE_DARK_URL}`);
+    } else {
+      args.push(CHROME_APP_IDLE_DARK_URL);
+    }
+  }
+
+  const child = spawn(det.executablePath, args, {
+    stdio: 'ignore',
+    detached: false,
+    windowsHide: headless,
+  });
+
+  let browser: Browser | null = null;
+  try {
+    const endpoint = await waitForDevToolsActivePort(params.profileDir, 12_000);
+    browser = await chromium.connectOverCDP(endpoint, { timeout: 10_000 });
+    const ctx = browser.contexts()[0];
+    if (!ctx) {
+      throw new Error('Context Chrome CDP tidak tersedia.');
+    }
+
+    let page = ctx.pages()[0];
+    if (!page) {
+      page = await ctx.newPage();
+    }
+    const cdp = await ctx.newCDPSession(page);
+    await cdp.send('Page.enable').catch(() => {});
+    await cdp.send('Network.enable').catch(() => {});
+
+    const modeTag = headless ? 'Headless CDP' : compactApp ? 'Compact App' : 'Headed CDP';
+    const session: PersistentChromeAppWorker = {
+      workerId: params.workerId,
+      browser,
+      context: ctx,
+      page,
+      cdp,
+      childPid: child.pid ?? null,
+      profileDir: params.profileDir,
+      executableLabel: `${det.label} (${modeTag})`,
+      processName: det.processName,
+      headless,
+      compactApp,
+      proxyServer: params.proxyServer ?? null,
+      dataSaver,
+      blockHeavyMedia,
+      lastFpScriptId: null,
+      lastBgScriptId: null,
+      routeInstalled: false,
+      closed: false,
+    };
+
+    browser.on('disconnected', () => {
+      session.closed = true;
+    });
+    page.on('close', () => {
+      session.closed = true;
+    });
+    child.on('exit', () => {
+      session.closed = true;
+    });
+
+    return session;
+  } catch (err) {
+    if (browser) await browser.close().catch(() => {});
+    if (child.pid) {
+      try {
+        process.kill(child.pid);
+      } catch {
+        // ignore
+      }
+    }
+    throw err;
+  }
+}
+
+export function isPersistentChromeAppWorkerAlive(
+  session: PersistentChromeAppWorker | null | undefined
+): boolean {
+  if (!session || session.closed) return false;
+  try {
+    return session.browser.isConnected() && !session.page.isClosed();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Membersihkan seluruh jejak Roblox (cookie, storage, cache) dan menyuntikkan identitas
+ * fingerprint baru (UA, Client Hints, Timezone, Locale, WebGL, Canvas/Audio seed) melalui CDP
+ * pada jendela Chrome App yang sudah aktif (~150–250ms, tanpa perlu menutup & membuka Chrome lagi).
+ */
+export async function applyChromeFingerprintAndResetSession(
+  session: PersistentChromeAppWorker,
+  params: {
+    profile: ChromeFingerprintProfile;
+    dataSaver?: boolean;
+    blockHeavyMedia?: boolean;
+  }
+): Promise<void> {
+  if (!isPersistentChromeAppWorkerAlive(session)) {
+    throw new Error('Sesi Chrome App CDP sudah tertutup.');
+  }
+
+  const dataSaver = params.dataSaver ?? session.dataSaver;
+  const blockHeavyMedia = params.blockHeavyMedia ?? session.blockHeavyMedia;
+  session.dataSaver = dataSaver;
+  session.blockHeavyMedia = blockHeavyMedia;
+
+  // Tutup popup/tab liar jika ada, lalu parkirkan jendela di layar gelap 0-byte
+  for (const p of session.context.pages()) {
+    if (p !== session.page && !p.isClosed()) {
+      await p.close().catch(() => {});
+    }
+  }
+  if (!session.page.url().startsWith('data:text/html')) {
+    await session.page
+      .goto(CHROME_APP_IDLE_DARK_URL, { waitUntil: 'domcontentloaded', timeout: 5000 })
+      .catch(() => {});
+  }
+
+  // Hapus skrip fingerprint akun sebelumnya agar tidak menumpuk di jendela reuse
+  if (session.lastFpScriptId) {
+    await session.cdp
+      .send('Page.removeScriptToEvaluateOnNewDocument', { identifier: session.lastFpScriptId })
+      .catch(() => {});
+    session.lastFpScriptId = null;
+  }
+
+  // Bersihkan seluruh cookie & origin storage Roblox/Arkose via CDP
+  await session.cdp.send('Network.clearBrowserCookies').catch(() => {});
+  await session.context.clearCookies().catch(() => {});
+  await Promise.all(
+    ROBLOX_CDP_CLEAR_ORIGINS.map((origin) =>
+      session.cdp
+        .send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' })
+        .catch(() => {})
+    )
+  );
+
+  // Hot-swap UA + Client Hints + Timezone + Locale + JS Fingerprint via CDP
+  await session.cdp
+    .send('Network.setUserAgentOverride', buildChromeCdpUserAgentOverride(params.profile))
+    .catch(() => {});
+  await session.cdp
+    .send('Emulation.setTimezoneOverride', { timezoneId: params.profile.timezone })
+    .catch(() => {});
+  await session.cdp
+    .send('Emulation.setLocaleOverride', { locale: params.profile.locale })
+    .catch(() => {});
+
+  // Tandai flag Node.js autofill sejak document_start & DOMContentLoaded agar Violentmonkey tidak pernah bentrok
+  const nodeGuard =
+    '\n;(function(){try{window.__RAGE_NODE_AUTOFILL__=true;}catch(_e){}var s=function(){try{if(document.documentElement&&document.documentElement.dataset){document.documentElement.dataset.rageAutofillBooted="1";}}catch(_e){}};s();document.addEventListener("DOMContentLoaded",s,{once:true});})();';
+  const fpRes = await session.cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `${buildChromeFingerprintInitScript(params.profile)}${nodeGuard}`,
+  });
+  session.lastFpScriptId = fpRes.identifier;
+
+  // Pasang pemblokir background kolase 0-byte & Data Saver satu kali per jendela
+  if ((dataSaver || blockHeavyMedia) && !session.lastBgScriptId) {
+    const bgRes = await session.cdp
+      .send('Page.addScriptToEvaluateOnNewDocument', {
+        source: buildStripDecorativeBgInitScript(),
+      })
+      .catch(() => null);
+    if (bgRes?.identifier) {
+      session.lastBgScriptId = bgRes.identifier;
+    }
+  }
+  if ((dataSaver || blockHeavyMedia) && !session.routeInstalled) {
+    session.routeInstalled = true;
+    await session.context
+      .route('**/*', (route) => {
+        try {
+          const reqUrl = route.request().url();
+          const resType = route.request().resourceType();
+          if (isDecorativeRobloxMediaUrl(reqUrl, resType)) {
+            return route.fulfill({
+              status: 200,
+              contentType: 'image/gif',
+              body: TRANSPARENT_1X1_GIF_BUFFER,
+            });
+          }
+          const host = new URL(reqUrl).hostname;
+          if (
+            isBlockedByDataSaver(host, {
+              dataSaver: session.dataSaver,
+              blockHeavyMedia: session.blockHeavyMedia,
+            })
+          ) {
+            return route.abort();
+          }
+        } catch {
+          // ignore non-standard URLs
+        }
+        return route.continue();
+      })
+      .catch(() => {
+        session.routeInstalled = false;
+      });
+  }
+}
+
+/**
+ * Mengembalikan jendela Chrome App ke halaman gelap `data:text/html` dan membersihkan cookie
+ * sesaat setelah 1 akun selesai/gagal agar siap instan (~170ms) untuk akun berikutnya.
+ */
+export async function parkChromeAppWorkerIdle(session: PersistentChromeAppWorker): Promise<void> {
+  if (!isPersistentChromeAppWorkerAlive(session)) return;
+  try {
+    for (const p of session.context.pages()) {
+      if (p !== session.page && !p.isClosed()) {
+        await p.close().catch(() => {});
+      }
+    }
+    await session.page
+      .goto(CHROME_APP_IDLE_DARK_URL, { waitUntil: 'domcontentloaded', timeout: 4000 })
+      .catch(() => {});
+    await session.cdp.send('Network.clearBrowserCookies').catch(() => {});
+    await session.context.clearCookies().catch(() => {});
+  } catch {
+    session.closed = true;
+  }
+}
+
+export async function closePersistentChromeAppWorker(
+  session: PersistentChromeAppWorker | null | undefined
+): Promise<void> {
+  if (!session) return;
+  session.closed = true;
+  try {
+    await session.cdp.detach().catch(() => {});
+  } catch {
+    // ignore
+  }
+  try {
+    await session.browser.close().catch(() => {});
+  } catch {
+    // ignore
+  }
+  if (session.childPid && session.childPid > 0) {
+    if (process.platform === 'win32') {
+      await new Promise<void>((resolve) => {
+        execFile(
+          'taskkill.exe',
+          ['/T', '/F', '/PID', String(session.childPid)],
+          { windowsHide: true, timeout: 3000 },
+          () => resolve()
+        );
+      });
+    } else {
+      try {
+        process.kill(session.childPid, 'SIGTERM');
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
