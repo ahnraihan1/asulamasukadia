@@ -1110,31 +1110,44 @@ export async function launchChromeFingerprintAppCdp(params: {
     await cdp.send('Page.enable').catch(() => {});
     await cdp.send('Network.enable').catch(() => {});
 
-    // Pastikan ekstensi unpacked (OMOcaptcha MV3, Violentmonkey MV3, custom) selalu termuat:
+    // Pastikan seluruh ekstensi unpacked (OMOcaptcha MV3, Violentmonkey MV3, custom) benar-benar termuat:
     // di unbranded Fingerprint Chromium, --load-extension sudah memuat langsung saat startup;
-    // di Google Chrome 142+ yang mengabaikan --load-extension, gunakan fallback CDP Extensions.loadUnpacked!
+    // di Google Chrome 142+ yang mengabaikan --load-extension, gunakan fallback CDP Extensions.loadUnpacked
+    // secara selektif untuk ekstensi yang belum terdaftar service worker-nya.
     if (params.loadExtensionPaths && params.loadExtensionPaths.length > 0) {
-      const waitSwUntil = Date.now() + 450;
-      const hasBundledSw = () =>
-        ctx
-          .serviceWorkers()
-          .some(
-            (sw) =>
-              sw.url().includes('background_165') ||
-              sw.url().includes('/sw.js')
-          );
-      while (!hasBundledSw() && Date.now() < waitSwUntil) {
-        await new Promise((r) => setTimeout(r, 90));
+      const wantsOmo = params.loadExtensionPaths.some((p) =>
+        path.basename(p).toLowerCase().includes('omocaptcha')
+      );
+      const wantsVm = params.loadExtensionPaths.some((p) =>
+        path.basename(p).toLowerCase().includes('violentmonkey')
+      );
+      const hasOmoSw = () =>
+        ctx.serviceWorkers().some((sw) => sw.url().includes('background_165'));
+      const hasVmSw = () =>
+        ctx.serviceWorkers().some((sw) => sw.url().includes('/sw.js'));
+      const allBundledLoaded = () => (!wantsOmo || hasOmoSw()) && (!wantsVm || hasVmSw());
+
+      const waitSwUntil = Date.now() + 700;
+      while (!allBundledLoaded() && Date.now() < waitSwUntil) {
+        await new Promise((r) => setTimeout(r, 100));
       }
-      if (!hasBundledSw()) {
+      if (!allBundledLoaded()) {
         try {
           const browserCdp = await browser.newBrowserCDPSession();
           for (const extDir of params.loadExtensionPaths) {
+            const base = path.basename(extDir).toLowerCase();
+            if (base.includes('omocaptcha') && hasOmoSw()) continue;
+            if (base.includes('violentmonkey') && hasVmSw()) continue;
             await browserCdp.send('Extensions.loadUnpacked' as any, { path: extDir }).catch(() => {});
           }
           await browserCdp.detach().catch(() => {});
         } catch {
           // non-fatal bila versi Chromium tidak mendukung Extensions.loadUnpacked
+        }
+        // Tunggu sebentar agar service worker OMOcaptcha selesai baca configs.json -> chrome.storage.local
+        const waitAfterCdp = Date.now() + 700;
+        while (!allBundledLoaded() && Date.now() < waitAfterCdp) {
+          await new Promise((r) => setTimeout(r, 100));
         }
       }
     }

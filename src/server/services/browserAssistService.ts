@@ -2876,9 +2876,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             : 'Binary Fingerprint Chromium belum terpasang di VPS ini. Klik tombol "DOWNLOAD FINGERPRINT CHROMIUM" di panel Browser terlebih dahulu.'
         );
       }
+      // Siapkan ekstensi bawaan MV3 (OMOcaptcha + Violentmonkey) SEKALI sebelum N worker berjalan serentak (anti race-condition!)
+      ensureBundledChromiumExtensionsPrepared(this.getSavedCamoufoxOmoKeyRaw());
       if (fingerprintChromiumUseGeoIp) {
         await CamoufoxService.ensureGeoipDatabaseReady().catch(() => {});
       }
+    }
+    if (browserVariant === 'CHROME_FINGERPRINT') {
+      ensureBundledChromiumExtensionsPrepared(this.getSavedCamoufoxOmoKeyRaw());
     }
     const isFirefoxMainOrManual =
       browserVariant === 'FIREFOX_MANUAL' ||
@@ -3754,62 +3759,127 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             'https://auth.roblox.com',
           ]);
           const found = cookies.find((c) => c.name === '.ROBLOSECURITY' && c.value.length > 20);
-          return found ? found.value : null;
+          if (found) return found.value;
         } catch {
-          return null;
+          // fallback ke CDP langsung di bawah
         }
+        if (reusableChromeApp && !reusableChromeApp.closed) {
+          try {
+            const cdpCookies = (await reusableChromeApp.cdp.send('Storage.getCookies')) as {
+              cookies?: Array<{ name?: string; value?: string; domain?: string }>;
+            };
+            const hit = (cdpCookies.cookies ?? []).find(
+              (c) =>
+                c.name === '.ROBLOSECURITY' &&
+                typeof c.value === 'string' &&
+                c.value.length > 20 &&
+                /roblox\.com$/i.test(String(c.domain || ''))
+            );
+            if (hit?.value) return hit.value;
+          } catch {
+            // ignore CDP error
+          }
+        }
+        return null;
       };
 
+      // Hentikan pemuatan halaman /home seketika (termasuk saat Data Saver OFF: "0 blokir kecuali /home")
+      const haltChromiumHomePage = async () => {
+        if (page.isClosed()) return;
+        await page
+          .evaluate(() => {
+            try {
+              window.stop();
+              window.location.replace('about:blank');
+            } catch {
+              // ignore
+            }
+          })
+          .catch(() => {});
+      };
+
+      // Listener instan: begitu frame utama berpindah ke /home, langsung stop loading /home
+      let sawChromiumHomeNav = false;
+      const onFrameNav = (frame: any) => {
+        try {
+          if (frame === page.mainFrame()) {
+            const u = String(frame.url() || '');
+            if (/roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home(?:\/|\?|$)/i.test(u)) {
+              sawChromiumHomeNav = true;
+              void haltChromiumHomePage();
+            }
+          }
+        } catch {
+          // ignore
+        }
+      };
+      page.on('framenavigated', onFrameNav);
+
+      let fastErrorReason: string | null = null;
+      let tryAgainHits = 0;
+      let pollTick = 0;
+
+      try {
       while (!this.stopRequested) {
         if (Date.now() >= deadline) {
           timedOut = true;
           break;
         }
+        pollTick++;
 
         // Cek cookie DULU sebelum memeriksa openPages agar cookie yang muncul sesaat sebelum tab menutup tidak hilang
         const freshCookie = await readContextRoblosecurity();
         if (freshCookie && this.claimFreshCapturedCookie(freshCookie)) {
           roblosecurityCookie = freshCookie;
-
-          // Tunggu sebentar sampai redirect ke roblox.com/home selesai sebelum menutup browser
-          if (!page.isClosed() && !page.url().toLowerCase().includes('/home')) {
-            await page
-              .waitForURL(/roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home/i, { timeout: 3500 })
-              .catch(() => { });
-          }
-
-          const authUser = !page.isClosed()
-            ? await page
-              .evaluate(async () => {
-                try {
-                  const r = await fetch('https://users.roblox.com/v1/users/authenticated', {
-                    credentials: 'include',
-                  });
-                  if (r.ok) {
-                    const data = (await r.json()) as { id?: string | number; name?: string };
-                    return {
-                      id: data.id ? String(data.id) : null,
-                      name: data.name ? String(data.name) : null,
-                    };
-                  }
-                } catch {
-                  // ignore
-                }
-                const meta = document.querySelector('meta[name="user-data"]');
-                return {
-                  id: meta?.getAttribute('data-userid') || null,
-                  name: meta?.getAttribute('data-name') || null,
-                };
-              })
-              .catch(() => ({ id: null, name: null }))
-            : await this.fetchAuthenticatedRobloxUser(
-              roblosecurityCookie,
-              launched.bridge?.url
-            );
-
-          detectedUserId = authUser.id || this.generateFallbackRobloxUserId();
-          detectedUsername = authUser.name || effectiveFillUsername;
+          // Hentikan /home seketika agar tidak membuang kuota proxy atau waktu tunggu
+          await haltChromiumHomePage();
           break;
+        }
+
+        if (sawChromiumHomeNav) {
+          // Tunggu sebentar (maks 1,5 dtk) bila /home sudah tercapai namun cookie baru ter-commit
+          const flushEnd = Date.now() + 1500;
+          while (!roblosecurityCookie && Date.now() < flushEnd && !this.stopRequested) {
+            const lateCk = await readContextRoblosecurity();
+            if (lateCk && this.claimFreshCapturedCookie(lateCk)) {
+              roblosecurityCookie = lateCk;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          if (roblosecurityCookie) break;
+        }
+
+        // Deteksi cepat modal "Please try again" / error fatal Step 2 tiap 2 tick (~1,8 dtk) agar tidak menunggu timeout 120 dtk
+        if (pollTick % 2 === 0 && !page.isClosed()) {
+          try {
+            let hasTryAgain = false;
+            for (const fr of page.frames()) {
+              const txt = await fr
+                .evaluate(() => (document.body?.innerText || '').slice(0, 1200))
+                .catch(() => '');
+              if (
+                /please\s+try\s+again|tente\s+novamente|inténtalo\s+de\s+nuevo|coba\s+lagi/i.test(txt) &&
+                /reference\s*id|id\s+de\s+referência|verify\s+you['’]?re\s+human|verifique\s+(?:que|se)\s+você\s+é\s+humano|something\s+went\s+wrong|algo\s+deu\s+errado/i.test(
+                  txt
+                )
+              ) {
+                hasTryAgain = true;
+                break;
+              }
+            }
+            if (hasTryAgain) {
+              tryAgainHits++;
+              if (tryAgainHits >= 2) {
+                fastErrorReason = 'Modal verifikasi: Please try again (fast-abort & ganti proxy)';
+                break;
+              }
+            } else {
+              tryAgainHits = 0;
+            }
+          } catch {
+            // ignore transient frame error
+          }
         }
 
         if (contextClosed) break;
@@ -3821,34 +3891,42 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           emptyPagesStreak = 0;
         }
 
-        await new Promise((r) => setTimeout(r, 900));
+        await new Promise((r) => setTimeout(r, 750));
+      }
+      } finally {
+        page.off('framenavigated', onFrameNav);
       }
 
       params.onDeadline?.(null);
 
       // Penyelamatan cookie terakhir sebelum menutup browser (zero-loss jika cookie baru saja muncul saat timeout)
-      if (!roblosecurityCookie) {
+      if (!roblosecurityCookie && !fastErrorReason) {
         const rescued = await readContextRoblosecurity();
         if (rescued && this.claimFreshCapturedCookie(rescued)) {
           roblosecurityCookie = rescued;
-          const authInfo = await this.fetchAuthenticatedRobloxUser(
-            rescued,
-            launched.bridge?.url
-          );
-          detectedUserId = authInfo.id || this.generateFallbackRobloxUserId();
-          detectedUsername = authInfo.name || effectiveFillUsername;
         }
       }
 
       if (!roblosecurityCookie) {
         await releaseOrParkSession(timedOut);
         return this.updateStatus(candidate.id, {
-          status: timedOut ? 'TIMEOUT' : 'CANCELED',
-          message: timedOut
-            ? `Worker #${workerId}: Melewati batas waktu ${timeoutSec} detik — siap akun berikutnya.`
-            : `Worker #${workerId}: Browser ditutup sebelum pendaftaran selesai.`,
+          status: fastErrorReason ? 'ERROR' : timedOut ? 'TIMEOUT' : 'CANCELED',
+          message: fastErrorReason
+            ? `Worker #${workerId} [${launched.effectiveVariant}]: ${fastErrorReason}`
+            : timedOut
+              ? `Worker #${workerId}: Melewati batas waktu ${timeoutSec} detik — siap akun berikutnya.`
+              : `Worker #${workerId}: Browser ditutup sebelum pendaftaran selesai.`,
         });
       }
+
+      // Tutup browser SEGERA secara paralel dengan verifikasi username Roblox (persis seperti Camoufox)
+      // agar /home tidak pernah termuat penuh dan RAM segera bebas!
+      const [authInfo] = await Promise.all([
+        this.fetchAuthenticatedRobloxUser(roblosecurityCookie, launched.bridge?.url),
+        releaseOrParkSession(true),
+      ]);
+      detectedUserId = authInfo.id || this.generateFallbackRobloxUserId();
+      detectedUsername = authInfo.name || effectiveFillUsername;
 
       const finalUsername = detectedUsername || candidate.candidate_username;
       const finalUserId = detectedUserId || this.generateFallbackRobloxUserId();
@@ -3871,8 +3949,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       });
 
       this.appendExportFile(formattedLine);
-
-      await releaseOrParkSession(true);
 
       return this.updateStatus(candidate.id, {
         status: 'COMPLETED',
