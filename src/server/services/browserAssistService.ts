@@ -175,13 +175,13 @@ export interface AssistedSessionStatus {
   profileDir?: string;
   proxyUsed?: string | null;
   status:
-    | 'LAUNCHING'
-    | 'FORM_FILLED_WAITING_HUMAN'
-    | 'CAPTURED_SAVING'
-    | 'COMPLETED'
-    | 'TIMEOUT'
-    | 'CANCELED'
-    | 'ERROR';
+  | 'LAUNCHING'
+  | 'FORM_FILLED_WAITING_HUMAN'
+  | 'CAPTURED_SAVING'
+  | 'COMPLETED'
+  | 'TIMEOUT'
+  | 'CANCELED'
+  | 'ERROR';
   message: string;
   robloxUserId: string | null;
   robloxUsername: string | null;
@@ -1579,7 +1579,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     if (movedToTrash || fs.existsSync(trashParent)) {
       void fs.promises
         .rm(trashParent, { recursive: true, force: true, maxRetries: 2, retryDelay: 250 })
-        .catch(() => {});
+        .catch(() => { });
     }
 
     return { clearedFolders, skippedLockedFolders, rootPath: root };
@@ -1740,7 +1740,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           const proto =
             explicitProto ??
             (host.trim().toLowerCase().endsWith('.evomi-proxy.com') ||
-            host.trim().toLowerCase() === 'evomi-proxy.com'
+              host.trim().toLowerCase() === 'evomi-proxy.com'
               ? 'https:'
               : 'http:');
           return {
@@ -1755,7 +1755,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         const proto =
           explicitProto ??
           (host.trim().toLowerCase().endsWith('.evomi-proxy.com') ||
-          host.trim().toLowerCase() === 'evomi-proxy.com'
+            host.trim().toLowerCase() === 'evomi-proxy.com'
             ? 'https:'
             : 'http:');
         return {
@@ -2148,7 +2148,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const sessions = Array.from(this.persistentChromeAppWorkers.values());
     this.persistentChromeAppWorkers.clear();
     if (sessions.length === 0) return;
-    await Promise.all(sessions.map((s) => closePersistentChromeAppWorker(s).catch(() => {})));
+    await Promise.all(sessions.map((s) => closePersistentChromeAppWorker(s).catch(() => { })));
   }
 
   private static async launchIsolatedWorkerContext(params: {
@@ -2207,10 +2207,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       proxyOption = bridge
         ? { server: bridge.url }
         : {
-            server: params.proxy.server,
-            username: params.proxy.username,
-            password: params.proxy.password,
-          };
+          server: params.proxy.server,
+          username: params.proxy.username,
+          password: params.proxy.password,
+        };
     }
 
     let fingerprintProfile: ChromeFingerprintProfile | null = null;
@@ -2259,11 +2259,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           };
         } catch {
           this.persistentChromeAppWorkers.delete(params.workerId);
-          await closePersistentChromeAppWorker(existingApp).catch(() => {});
+          await closePersistentChromeAppWorker(existingApp).catch(() => { });
         }
       } else if (existingApp) {
         this.persistentChromeAppWorkers.delete(params.workerId);
-        await closePersistentChromeAppWorker(existingApp).catch(() => {});
+        await closePersistentChromeAppWorker(existingApp).catch(() => { });
       }
 
       const appProfileDir = this.prepareWorkerProfileDir(
@@ -2366,42 +2366,42 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     }> =
       params.variant === 'EDGE'
         ? [
-            { channel: 'msedge', label: 'EDGE (Chromium)' },
-            { channel: 'chrome', label: 'CHROME (Fallback)' },
-            { channel: undefined, label: 'CHROMIUM' },
-          ]
+          { channel: 'msedge', label: 'EDGE (Chromium)' },
+          { channel: 'chrome', label: 'CHROME (Fallback)' },
+          { channel: undefined, label: 'CHROMIUM' },
+        ]
         : params.variant === 'CHROMIUM'
           ? [
-              { channel: undefined, label: 'CHROMIUM' },
-              { channel: 'chrome', label: 'CHROME (Fallback)' },
-              { channel: 'msedge', label: 'EDGE (Fallback)' },
-            ]
+            { channel: undefined, label: 'CHROMIUM' },
+            { channel: 'chrome', label: 'CHROME (Fallback)' },
+            { channel: 'msedge', label: 'EDGE (Fallback)' },
+          ]
           : isChromeFingerprint
             ? customExtPaths.length > 0 && useHeadless && pwChromiumInstalled
               ? [
-                  { channel: 'chromium', label: 'CHROME_FINGERPRINT (Headless Chromium)' },
-                  { channel: 'chrome', label: 'CHROME_FINGERPRINT (Chrome)' },
-                  { channel: 'msedge', label: 'CHROME_FINGERPRINT (Edge)' },
-                ]
+                { channel: 'chromium', label: 'CHROME_FINGERPRINT (Headless Chromium)' },
+                { channel: 'chrome', label: 'CHROME_FINGERPRINT (Chrome)' },
+                { channel: 'msedge', label: 'CHROME_FINGERPRINT (Edge)' },
+              ]
               : [
-                  {
-                    channel: 'chrome',
-                    label: `CHROME_FINGERPRINT (${useHeadless ? 'Headless' : 'Headed'})`,
-                  },
-                  {
-                    channel: 'msedge',
-                    label: `CHROME_FINGERPRINT (Edge ${useHeadless ? 'Headless' : 'Headed'})`,
-                  },
-                  {
-                    channel: undefined,
-                    label: `CHROME_FINGERPRINT (Chromium ${useHeadless ? 'Headless' : 'Headed'})`,
-                  },
-                ]
+                {
+                  channel: 'chrome',
+                  label: `CHROME_FINGERPRINT (${useHeadless ? 'Headless' : 'Headed'})`,
+                },
+                {
+                  channel: 'msedge',
+                  label: `CHROME_FINGERPRINT (Edge ${useHeadless ? 'Headless' : 'Headed'})`,
+                },
+                {
+                  channel: undefined,
+                  label: `CHROME_FINGERPRINT (Chromium ${useHeadless ? 'Headless' : 'Headed'})`,
+                },
+              ]
             : [
-                { channel: 'chrome', label: 'CHROME' },
-                { channel: 'msedge', label: 'EDGE (Fallback)' },
-                { channel: undefined, label: 'CHROMIUM (Fallback)' },
-              ];
+              { channel: 'chrome', label: 'CHROME' },
+              { channel: 'msedge', label: 'EDGE (Fallback)' },
+              { channel: undefined, label: 'CHROMIUM (Fallback)' },
+            ];
 
     const baseChromiumArgs = [
       '--no-first-run',
@@ -2507,10 +2507,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               : {}),
             ...(fingerprintProfile
               ? {
-                  userAgent: fingerprintProfile.userAgent,
-                  locale: fingerprintProfile.locale,
-                  timezoneId: fingerprintProfile.timezone,
-                }
+                userAgent: fingerprintProfile.userAgent,
+                locale: fingerprintProfile.locale,
+                timezoneId: fingerprintProfile.timezone,
+              }
               : {}),
             ignoreDefaultArgs: [
               ...(isChromeFingerprint ? ['--enable-automation'] : []),
@@ -2570,8 +2570,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     }
 
     throw new Error(
-      `Gagal membuka browser (${params.variant}): ${
-        lastErr instanceof Error ? lastErr.message : String(lastErr)
+      `Gagal membuka browser (${params.variant}): ${lastErr instanceof Error ? lastErr.message : String(lastErr)
       }`
     );
   }
@@ -2712,7 +2711,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         }
       }
       // Panaskan cache MMDB GeoIP & model fpgen Camoufox SEKALI sebelum N worker berjalan serentak
-      await CamoufoxService.warmupEngine(camoufoxUseGeoIp).catch(() => {});
+      await CamoufoxService.warmupEngine(camoufoxUseGeoIp).catch(() => { });
     }
 
     if (isFirefoxMainOrManual && useMasterWarmProfile) {
@@ -2851,11 +2850,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       const tileRect =
         autoSplitWindow && workerCount > 1 && workingArea
           ? computeWorkerWindowRect({
-              workerId: workerSlot.workerId,
-              totalWorkers: workerCount,
-              workingArea,
-              layoutMode: windowSplitMode,
-            })
+            workerId: workerSlot.workerId,
+            totalWorkers: workerCount,
+            workingArea,
+            layoutMode: windowSplitMode,
+          })
           : null;
 
       // Jeda bertahap adaptif + jitter acak antar-worker agar peluncuran multi-browser tersebar merata
@@ -2894,10 +2893,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             proxyDistributionMode === 'RANDOM'
               ? crypto.randomInt(0, parsedProxies.length)
               : this.resolveWorkerGroupProxyIndex(
-                  workerSlot.workerId,
-                  workerCount,
-                  parsedProxies.length
-                );
+                workerSlot.workerId,
+                workerCount,
+                parsedProxies.length
+              );
           const selectedBaseProxy = parsedProxies[selectedIndex];
           if (oneAccountOneSticky) {
             const allocated = this.allocateUniqueStickyProxy(
@@ -2959,11 +2958,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           config.gender === 'RANDOM' ? (Math.random() > 0.5 ? 'MALE' : 'FEMALE') : config.gender;
 
         workerSlot.currentPassword = password;
-        workerSlot.formHint = `Lahir: ${rBirthMonth} ${rBirthDay} ${rBirthYear} | Gender: ${rGender}${
-          assignedProxy?.username
+        workerSlot.formHint = `Lahir: ${rBirthMonth} ${rBirthDay} ${rBirthYear} | Gender: ${rGender}${assignedProxy?.username
             ? ' | Proxy diteruskan lewat jembatan lokal (tanpa popup login)'
             : ''
-        }`;
+          }`;
         workerSlot.state = 'WAITING_REGISTRATION';
         workerSlot.message =
           resolvedVariant === 'CAMOUFOX_MANUAL'
@@ -2983,7 +2981,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           totalWorkers: workerCount,
           tileRect:
             (camoufoxHeadless && resolvedVariant === 'CAMOUFOX_MANUAL') ||
-            (chromeFingerprintHeadless && resolvedVariant === 'CHROME_FINGERPRINT')
+              (chromeFingerprintHeadless && resolvedVariant === 'CHROME_FINGERPRINT')
               ? null
               : tileRect,
           screenArea: workingArea ? { width: workingArea.width, height: workingArea.height } : null,
@@ -3077,9 +3075,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               this.batchState.replacedCount = (this.batchState.replacedCount ?? 0) + 1;
               workerSlot.message = `${result.message} Diganti username & password baru (${replacement.candidateUsername})...`;
             } catch (repErr) {
-              workerSlot.message = `${result.message} (Gagal buat pengganti: ${
-                repErr instanceof Error ? repErr.message : String(repErr)
-              })`;
+              workerSlot.message = `${result.message} (Gagal buat pengganti: ${repErr instanceof Error ? repErr.message : String(repErr)
+                })`;
             }
           } else {
             workerSlot.message = result.message;
@@ -3194,8 +3191,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       b.close();
     }
     await Promise.all([
-      ...contexts.map((c) => c.close().catch(() => {})),
-      ...marionettes.map((m) => m.close().catch(() => {})),
+      ...contexts.map((c) => c.close().catch(() => { })),
+      ...marionettes.map((m) => m.close().catch(() => { })),
       this.closeAllPersistentChromeAppWorkers(),
     ]);
 
@@ -3308,14 +3305,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     tileRect?: WindowRect | null;
     screenArea?: { width: number; height: number } | null;
     variant:
-      | 'CHROME'
-      | 'CHROME_FINGERPRINT'
-      | 'EDGE'
-      | 'FIREFOX'
-      | 'FIREFOX_MAIN'
-      | 'FIREFOX_MANUAL'
-      | 'CAMOUFOX_MANUAL'
-      | 'CHROMIUM';
+    | 'CHROME'
+    | 'CHROME_FINGERPRINT'
+    | 'EDGE'
+    | 'FIREFOX'
+    | 'FIREFOX_MAIN'
+    | 'FIREFOX_MANUAL'
+    | 'CAMOUFOX_MANUAL'
+    | 'CHROMIUM';
     clearProfile: boolean;
     customFirefoxProfilePath?: string;
     cachedFirefoxInfo?: FirefoxProfileInfo;
@@ -3376,12 +3373,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         if (this.persistentChromeAppWorkers.get(workerId) === reusableChromeApp) {
           this.persistentChromeAppWorkers.delete(workerId);
         }
-        await closePersistentChromeAppWorker(reusableChromeApp).catch(() => {});
+        await closePersistentChromeAppWorker(reusableChromeApp).catch(() => { });
         reusableChromeApp = null;
         return;
       }
       if (context) {
-        await context.close().catch(() => {});
+        await context.close().catch(() => { });
         context = null;
       }
     };
@@ -3441,7 +3438,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       }
 
       if (!reusableChromeApp && clearProfile) {
-        await context.clearCookies().catch(() => {});
+        await context.clearCookies().catch(() => { });
       }
 
       const existingPages = context.pages();
@@ -3548,37 +3545,37 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           if (!page.isClosed() && !page.url().toLowerCase().includes('/home')) {
             await page
               .waitForURL(/roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home/i, { timeout: 3500 })
-              .catch(() => {});
+              .catch(() => { });
           }
 
           const authUser = !page.isClosed()
             ? await page
-                .evaluate(async () => {
-                  try {
-                    const r = await fetch('https://users.roblox.com/v1/users/authenticated', {
-                      credentials: 'include',
-                    });
-                    if (r.ok) {
-                      const data = (await r.json()) as { id?: string | number; name?: string };
-                      return {
-                        id: data.id ? String(data.id) : null,
-                        name: data.name ? String(data.name) : null,
-                      };
-                    }
-                  } catch {
-                    // ignore
+              .evaluate(async () => {
+                try {
+                  const r = await fetch('https://users.roblox.com/v1/users/authenticated', {
+                    credentials: 'include',
+                  });
+                  if (r.ok) {
+                    const data = (await r.json()) as { id?: string | number; name?: string };
+                    return {
+                      id: data.id ? String(data.id) : null,
+                      name: data.name ? String(data.name) : null,
+                    };
                   }
-                  const meta = document.querySelector('meta[name="user-data"]');
-                  return {
-                    id: meta?.getAttribute('data-userid') || null,
-                    name: meta?.getAttribute('data-name') || null,
-                  };
-                })
-                .catch(() => ({ id: null, name: null }))
+                } catch {
+                  // ignore
+                }
+                const meta = document.querySelector('meta[name="user-data"]');
+                return {
+                  id: meta?.getAttribute('data-userid') || null,
+                  name: meta?.getAttribute('data-name') || null,
+                };
+              })
+              .catch(() => ({ id: null, name: null }))
             : await this.fetchAuthenticatedRobloxUser(
-                roblosecurityCookie,
-                launched.bridge?.url
-              );
+              roblosecurityCookie,
+              launched.bridge?.url
+            );
 
           detectedUserId = authUser.id || this.generateFallbackRobloxUserId();
           detectedUsername = authUser.name || effectiveFillUsername;
@@ -3633,9 +3630,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         cookie: roblosecurityCookie,
         category: 'STANDARD',
         verificationStatus: 'VERIFIED',
-        notes: `Registered via ${launched.effectiveVariant} Worker #${workerId}${
-          proxy ? ` (Proxy: ${proxy.display})` : ''
-        }`,
+        notes: `Registered via ${launched.effectiveVariant} Worker #${workerId}${proxy ? ` (Proxy: ${proxy.display})` : ''
+          }`,
         tags: [
           launched.effectiveVariant.split(' ')[0].toLowerCase(),
           `worker-${workerId}`,
@@ -3669,7 +3665,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         const appSess = this.persistentChromeAppWorkers.get(workerId);
         if (appSess) {
           this.persistentChromeAppWorkers.delete(workerId);
-          await closePersistentChromeAppWorker(appSess).catch(() => {});
+          await closePersistentChromeAppWorker(appSess).catch(() => { });
         }
         const b = this.persistentManualBridges.get(workerId);
         if (b) {
@@ -3793,6 +3789,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     }
 
     let profileDirToUse = isCamoufox ? predictedSyncDir : info.mainProfileDir || masterDir;
+    let usedMasterWarmFastReset = false;
 
     // Mulai persiapan profil disk worker SEGERA (paralel dengan pre-check proxy) agar hemat 200-500ms/akun
     const prepareWorkerProfileTask = async (): Promise<string | null> => {
@@ -3816,6 +3813,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
             baseline = null;
           } else if (prep.usedMasterProfile && prep.fastResetApplied) {
+            usedMasterWarmFastReset = true;
             // Master Profile seharusnya steril; tetap verifikasi tidak ada sisa .ROBLOSECURITY, storage.sqlite origin, atau cache anti-bot sebelum launch
             clearRobloxOriginFromStorageSqlite(profileDirToUse);
             await purgePoisonedRoblox301CacheAsync(profileDirToUse);
@@ -4026,9 +4024,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       params.onDeadline?.(timeoutSec > 0 ? deadline : null);
 
       this.updateStatus(candidate.id, {
-        message: `Worker #${workerId}: ${isCamoufox ? 'Camoufox' : 'Firefox'} terbuka (${candidate.candidate_username}). Batas waktu ${
-          timeoutSec > 0 ? `${timeoutSec} detik` : 'tanpa batas'
-        } — otomatis tutup saat masuk roblox.com/home...`,
+        message: `Worker #${workerId}: ${isCamoufox ? 'Camoufox' : 'Firefox'} terbuka (${candidate.candidate_username}). Batas waktu ${timeoutSec > 0 ? `${timeoutSec} detik` : 'tanpa batas'
+          } — otomatis tutup saat masuk roblox.com/home...`,
       });
 
       let cookie: string | null = null;
@@ -4121,7 +4118,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           (this.manualHomeRedirectSignals.get(workerId) ?? 0) >= sessionStartMs ||
           (totalWorkers <= 1 && (this.manualHomeRedirectSignals.get(0) ?? 0) >= sessionStartMs);
         if (!current && sawHomeRedirectSignal) {
-          const flushDeadline = Date.now() + 2500;
+          const flushStart = Date.now();
+          const flushDeadline = flushStart + 2500;
           while (!current && Date.now() < flushDeadline && !this.stopRequested) {
             const lateDirect = this.consumeManualCapturedCookie(
               workerId,
@@ -4137,7 +4135,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               current = lateDisk;
               break;
             }
-            await new Promise((r) => setTimeout(r, 200));
+            // Burst check cepat (80ms) pada 800ms pertama pasca-/home agar Firefox Utama langsung menangkap WAL flush
+            const waitMs = Date.now() - flushStart < 800 ? 80 : 150;
+            await new Promise((r) => setTimeout(r, waitMs));
           }
         }
 
@@ -4145,7 +4145,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           cookie = current;
           // Langsung hapus target autofill worker ini agar tab/worker lain tidak pernah membaca target yang sudah selesai
           this.activeAutofillTargets.delete(workerId);
-          await waitHomeRedirect();
+          if (!sawHomeRedirectSignal) {
+            await waitHomeRedirect();
+          }
           break;
         }
 
@@ -4252,6 +4254,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         if (isCamoufox) {
           wipeAllBrowserHistoryAndSiteDataKeepExtensions(profileDirToUse);
           await purgePoisonedRoblox301CacheAsync(profileDirToUse);
+        } else if (usedMasterWarmFastReset) {
+          // Mode Master Warm Profile: file SQLite akan langsung ditimpa salinan bersih di akun berikutnya,
+          // jadi lewati query SQLite DELETE yang mubazir — cukup bersihkan folder storage Roblox & sessionstore
+          clearRobloxAndCaptchaStorage(profileDirToUse);
+          if (!isFirefoxProfileLocked(profileDirToUse)) {
+            removeStaleFirefoxSessionFiles(profileDirToUse);
+          }
+          await purgePoisonedRoblox301CacheAsync(profileDirToUse);
         } else {
           await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
         }
@@ -4278,13 +4288,13 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         this.fetchAuthenticatedRobloxUser(cookie, bridge?.url),
         handleToClose
           ? closeFirefoxManualInstance({
-              profileDir: profileDirToUse,
-              spawnedPid: handleToClose.pid,
-              usedIsolatedInstance: handleToClose.usedIsolatedInstance,
-              wasMainProfileLockedBeforeLaunch: handleToClose.wasMainProfileLockedBeforeLaunch,
-              processName: procName,
-              headless: camoufoxHeadless,
-            })
+            profileDir: profileDirToUse,
+            spawnedPid: handleToClose.pid,
+            usedIsolatedInstance: handleToClose.usedIsolatedInstance,
+            wasMainProfileLockedBeforeLaunch: handleToClose.wasMainProfileLockedBeforeLaunch,
+            processName: procName,
+            headless: camoufoxHeadless,
+          })
           : Promise.resolve(true),
       ]);
       const finalUsername = authInfo.name || mutatedUsername || candidate.candidate_username;
@@ -4306,11 +4316,19 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       this.appendExportFile(formattedLine);
 
-      await new Promise((r) => setTimeout(r, 100));
       if (isCamoufox) {
+        await new Promise((r) => setTimeout(r, 100));
         wipeAllBrowserHistoryAndSiteDataKeepExtensions(profileDirToUse);
         await purgePoisonedRoblox301CacheAsync(profileDirToUse);
+      } else if (usedMasterWarmFastReset) {
+        // Mode Master Warm Profile: hemat CPU & I/O disk dengan melewati 4 query SQLite DELETE ganda
+        clearRobloxAndCaptchaStorage(profileDirToUse);
+        if (!isFirefoxProfileLocked(profileDirToUse)) {
+          removeStaleFirefoxSessionFiles(profileDirToUse);
+        }
+        await purgePoisonedRoblox301CacheAsync(profileDirToUse);
       } else {
+        await new Promise((r) => setTimeout(r, 100));
         await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
       }
 
@@ -4330,7 +4348,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           usedIsolatedInstance: launchedHandle.usedIsolatedInstance,
           wasMainProfileLockedBeforeLaunch: launchedHandle.wasMainProfileLockedBeforeLaunch,
           processName: procName,
-        }).catch(() => {});
+        }).catch(() => { });
       }
       return this.updateStatus(candidate.id, {
         status: 'ERROR',
@@ -4458,7 +4476,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           await session.navigate(RegistrationService.OFFICIAL_ROBLOX_SIGNUP_URL);
         }
       } else if (clearProfile) {
-        await session.deleteAllCookies().catch(() => {});
+        await session.deleteAllCookies().catch(() => { });
         await session.navigate(RegistrationService.OFFICIAL_ROBLOX_SIGNUP_URL);
       }
 
@@ -4549,7 +4567,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       params.onDeadline?.(null);
 
       if (!roblosecurityCookie) {
-        await session.close().catch(() => {});
+        await session.close().catch(() => { });
         return this.updateStatus(candidate.id, {
           status: timedOut ? 'TIMEOUT' : 'CANCELED',
           message: timedOut
@@ -4568,16 +4586,15 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         cookie: roblosecurityCookie,
         category: 'STANDARD',
         verificationStatus: 'VERIFIED',
-        notes: `Registered via ${effectiveVariantLabel} Worker #${workerId}${
-          proxy ? ` (Proxy: ${proxy.display})` : ''
-        }`,
+        notes: `Registered via ${effectiveVariantLabel} Worker #${workerId}${proxy ? ` (Proxy: ${proxy.display})` : ''
+          }`,
         tags: ['firefox-main', `worker-${workerId}`, proxy ? 'proxy' : 'direct'],
         performedById,
       });
 
       this.appendExportFile(formattedLine);
 
-      await session.close().catch(() => {});
+      await session.close().catch(() => { });
 
       return this.updateStatus(candidate.id, {
         status: 'COMPLETED',
@@ -4589,7 +4606,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       });
     } catch (err) {
       if (session) {
-        await session.close().catch(() => {});
+        await session.close().catch(() => { });
       }
       return this.updateStatus(candidate.id, {
         status: 'ERROR',

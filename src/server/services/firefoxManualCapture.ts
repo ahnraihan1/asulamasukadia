@@ -9,6 +9,7 @@ import {
   buildCamoufoxPerfPrefs,
   buildFirefoxDataSaverPrefs,
   buildFirefoxDisableWebAuthnPrefs,
+  buildFirefoxMainPerfPrefs,
   buildFirefoxUniqueAccountFingerprintPrefs,
   CAMOUFOX_MAX_IDB_USER_VERSION,
   copyFirefoxProfileSnapshot,
@@ -149,6 +150,7 @@ export function openFirefoxNormally(params: {
     // Untuk Camoufox, identitas CPU/bahasa/geo/WebGL/Canvas diatur langsung oleh C++ MaskConfig (`CAMOU_CONFIG_*`)
     if (!isCamoufox) {
       prefsLines.push(...buildFirefoxUniqueAccountFingerprintPrefs());
+      prefsLines.push(...buildFirefoxMainPerfPrefs());
     }
     prefsLines.push(...buildFirefoxDataSaverPrefs(dataSaver));
     if (isCamoufox) {

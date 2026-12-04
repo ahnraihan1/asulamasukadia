@@ -1159,6 +1159,37 @@ export function buildFirefoxDataSaverPrefs(enabled = true): string[] {
 }
 
 /**
+ * Optimasi proses OS, RAM, & kecepatan startup khusus worker Firefox Utama (tanpa memblokir trafik
+ * jaringan/proxy dan tanpa menyentuh fingerprint WebGL/Canvas/font/UA), sehingga tetap kencang
+ * pada 20+ worker walau Mode Hemat Kuota Proxy dimatikan (OFF).
+ */
+export function buildFirefoxMainPerfPrefs(): string[] {
+  return [
+    'user_pref("browser.startup.page", 0);',
+    'user_pref("browser.startup.homepage", "about:blank");',
+    'user_pref("browser.sessionstore.resume_from_crash", false);',
+    'user_pref("browser.sessionstore.resume_session_once", false);',
+    'user_pref("browser.sessionstore.max_resumed_crashes", 0);',
+    'user_pref("browser.newtab.preload", false);',
+    'user_pref("browser.shell.checkDefaultBrowser", false);',
+    'user_pref("dom.ipc.processCount", 1);',
+    'user_pref("dom.ipc.processCount.webIsolated", 1);',
+    'user_pref("dom.ipc.processPrelaunch.enabled", false);',
+    'user_pref("dom.ipc.keepProcessesAlive.web", 0);',
+    'user_pref("dom.ipc.keepProcessesAlive.webIsolated", 0);',
+    'user_pref("media.rdd-process.enabled", false);',
+    'user_pref("media.utility-process.enabled", false);',
+    'user_pref("media.hardware-video-decoding.enabled", false);',
+    'user_pref("browser.sessionhistory.max_entries", 2);',
+    'user_pref("browser.sessionhistory.max_total_viewers", 0);',
+    'user_pref("accessibility.force_disabled", 1);',
+    'user_pref("image.mem.discardable", true);',
+    'user_pref("image.mem.min_discard_timeout_ms", 5000);',
+    'user_pref("browser.tabs.unloadOnLowMemory", true);',
+  ];
+}
+
+/**
  * Optimasi RAM, jumlah proses OS, & ukuran disk khusus worker Camoufox (tanpa menyentuh
  * WebGL, Canvas, AudioContext, screen, navigator, fonts, atau C++ MaskConfig Camoufox):
  * - Mematikan proses RDD video-decoder terpisah (hemat 1 proses OS & ~20 MB RAM/worker).

@@ -38,6 +38,7 @@ import {
   buildCamoufoxPerfPrefs,
   buildFirefoxDataSaverPrefs,
   buildFirefoxDisableWebAuthnPrefs,
+  buildFirefoxMainPerfPrefs,
   buildFirefoxUniqueAccountFingerprintPrefs,
   CAMOUFOX_MAX_IDB_USER_VERSION,
   FIREFOX_PROXY_BYPASS_LIST,
@@ -5582,6 +5583,18 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
+    });
+
+    it('provides safe OS-only Firefox Utama perf prefs with zero network/proxy blocking and zero fingerprint overrides', () => {
+      const prefs = buildFirefoxMainPerfPrefs();
+      const joined = prefs.join('\n');
+      expect(joined).toContain('dom.ipc.processCount');
+      expect(joined).toContain('media.rdd-process.enabled');
+      expect(joined).toContain('browser.sessionstore.resume_from_crash');
+      expect(joined).not.toContain('network.proxy');
+      expect(joined).not.toContain('safebrowsing');
+      expect(joined).not.toContain('webgl');
+      expect(joined).not.toContain('resistFingerprinting');
     });
   });
 });
