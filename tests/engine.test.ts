@@ -38,6 +38,7 @@ import {
   mapCountryToLocaleInfo,
 } from '../src/server/services/chromeFingerprintService.js';
 import {
+  buildChromiumWatcherContentScript,
   buildFingerprintChromiumLaunchArgs,
   ensureBundledChromiumExtensionsPrepared,
   FingerprintChromiumService,
@@ -5717,6 +5718,19 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       );
       expect(vmManifest.manifest_version).toBe(3);
       expect(vmManifest.background?.service_worker).toBe('sw.js');
+
+      // Verify RAGE Error & Home Watcher MV3 extension (Shadow DOM + OOPIF Please try again fast-abort)
+      expect(bundled.watcherDir).toBeTruthy();
+      expect(() => new Function(buildChromiumWatcherContentScript())).not.toThrow();
+      const watcherManifest = JSON.parse(
+        fs.readFileSync(path.join(bundled.watcherDir!, 'manifest.json'), 'utf8')
+      );
+      expect(watcherManifest.manifest_version).toBe(3);
+      expect(watcherManifest.content_scripts[0].all_frames).toBe(true);
+      const watcherJs = fs.readFileSync(path.join(bundled.watcherDir!, 'watcher.js'), 'utf8');
+      expect(watcherJs).toContain('RAGE_CHROMIUM_FATAL_ERROR');
+      expect(watcherJs).toContain('shadowRoot');
+      expect(watcherJs).toContain('please\\s+try\\s+again');
 
       // Reset configs.json back to clean placeholder after test
       ensureBundledChromiumExtensionsPrepared('');

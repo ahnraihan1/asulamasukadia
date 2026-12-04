@@ -25,6 +25,7 @@ export interface BundledChromiumExtensionsResult {
   extensionPaths: string[];
   omoDir: string | null;
   violentmonkeyDir: string | null;
+  watcherDir: string | null;
   omoApiKeyInjected: boolean;
   omoKeyHash: string;
   bundledExtensionsReady: boolean;
@@ -410,6 +411,192 @@ export function getBundledChromeUnpackedRootDir(): string {
  *   serta menyuntikkan `api_key` OMOcaptcha langsung ke `configs.json` (0ms aktif tanpa buka omocaptcha.com!).
  * - Violentmonkey MV3: mengekstrak paket resmi Manifest V3 (`minimum_chrome_version: 135.0`).
  */
+export function buildChromiumWatcherContentScript(): string {
+  return `(function () {
+  'use strict';
+  if (window.__RAGE_CHROMIUM_WATCHER_BOOTED__) return;
+  window.__RAGE_CHROMIUM_WATCHER_BOOTED__ = true;
+
+  var isTop = false;
+  try { isTop = window.top === window.self; } catch (_e) { isTop = false; }
+
+  // 1) Instant /home halt pada frame utama (menghormati aturan 0 blokir kecuali /home)
+  if (isTop && /(?:^|\\.)roblox\\.com$/i.test(location.hostname)) {
+    var haltedHome = false;
+    var checkHome = function () {
+      try {
+        if (!haltedHome && /(?:^|\\/)home(?:\\/|$)/i.test(location.pathname || '')) {
+          haltedHome = true;
+          try { window.stop(); } catch (_e) {}
+          setTimeout(function () {
+            try { window.stop(); } catch (_e) {}
+            try { window.location.replace('about:blank'); } catch (_e) {}
+          }, 120);
+        }
+      } catch (_e) {}
+    };
+    checkHome();
+    try {
+      var origPush = history.pushState;
+      if (typeof origPush === 'function') {
+        history.pushState = function () {
+          var r = origPush.apply(this, arguments);
+          checkHome();
+          return r;
+        };
+      }
+      var origReplace = history.replaceState;
+      if (typeof origReplace === 'function') {
+        history.replaceState = function () {
+          var r = origReplace.apply(this, arguments);
+          checkHome();
+          return r;
+        };
+      }
+      window.addEventListener('popstate', checkHome);
+    } catch (_e) {}
+  }
+
+  // 2) Top window menerima laporan fatal error dari semua child iframe cross-origin (Arkose / FunCaptcha / PerimeterX)
+  if (isTop) {
+    window.addEventListener('message', function (ev) {
+      try {
+        if (!ev || !ev.data || ev.data.type !== 'RAGE_CHROMIUM_FATAL_ERROR') return;
+        var reason = String(ev.data.reason || 'Modal error: Please try again');
+        if (document.documentElement && document.documentElement.dataset) {
+          document.documentElement.dataset.rageFatalError = reason;
+        }
+      } catch (_e) {}
+    });
+  }
+
+  function isHiddenEl(el) {
+    if (!el || el.nodeType !== 1) return false;
+    try {
+      if (el.hidden) return true;
+      if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return true;
+      var st = el.style;
+      if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return true;
+    } catch (_e) {}
+    return false;
+  }
+
+  function collectDeepVisibleText(root, maxChars) {
+    if (!root) return '';
+    var parts = [];
+    var total = 0;
+    var stack = [root];
+    var visited = 0;
+    while (stack.length > 0 && total < maxChars && visited < 600) {
+      var node = stack.pop();
+      visited++;
+      if (!node) continue;
+      if (node.nodeType === 3) {
+        var v = (node.nodeValue || '').trim();
+        if (v) {
+          parts.push(v);
+          total += v.length + 1;
+        }
+        continue;
+      }
+      if (node.nodeType === 1) {
+        var tag = (node.tagName || '').toUpperCase();
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEMPLATE' || tag === 'SVG') continue;
+        if (isHiddenEl(node)) continue;
+        if (node.shadowRoot) {
+          stack.push(node.shadowRoot);
+        }
+      }
+      var kids = node.childNodes;
+      if (kids && kids.length) {
+        for (var i = kids.length - 1; i >= 0; i--) {
+          stack.push(kids[i]);
+        }
+      }
+    }
+    return parts.join(' ');
+  }
+
+  function detectFatalErrorText(txt) {
+    if (!txt) return null;
+    // Step 2 / Signup fatal errors
+    if (/(?:an\\s+unknown\\s+error\\s+occurred|ocorr?eu\\s+um\\s+erro\\s+desconhecido|terjadi\\s+kesalahan\\s+yang\\s+tidak\\s+diketahui)/i.test(txt)) {
+      return 'Roblox Error: An unknown error occurred (Please try again later)';
+    }
+    if (/(?:too\\s+many\\s+attempts|muitas\\s+tentativas|terlalu\\s+banyak\\s+percobaan|demasiados\\s+intentos)/i.test(txt)) {
+      return 'Roblox Error: Too many attempts (Please try again later)';
+    }
+    var hasTryAgain = /please\\s+try\\s+again|try\\s+again\\s+later|tente\\s+novamente|inténtalo\\s+de\\s+nuevo|coba\\s+lagi/i.test(txt);
+    if (!hasTryAgain) return null;
+    if (
+      /reference\\s*id|id\\s+de\\s+referência|verify\\s+you['’]?re\\s+human|verifique\\s+(?:que|se)\\s+você\\s+é\\s+humano|hold\\s+the\\s+button|mantenha\\s+o\\s+botão|something\\s+went\\s+wrong|algo\\s+deu\\s+errado|terjadi\\s+kesalahan|whoops|verification\\s+failed|challenge\\s+failed|unable\\s+to\\s+verify|sorry|later/i.test(txt)
+    ) {
+      return 'Modal/CAPTCHA error: Please try again';
+    }
+    // Di dalam iframe challenge (Arkose / FunCaptcha / PerimeterX), teks "Please try again" langsung menandakan challenge gagal
+    if (!isTop && /(?:arkoselabs|funcaptcha|perimeterx|px-cloud|px-cdn|roblox\\.com\\/fc)/i.test(location.href || '')) {
+      return 'CAPTCHA iframe error: Please try again';
+    }
+    return null;
+  }
+
+  var hits = 0;
+  var reported = false;
+  var ticks = 0;
+  var watchTimer = setInterval(function () {
+    ticks++;
+    if (reported || ticks > 240) {
+      clearInterval(watchTimer);
+      return;
+    }
+    try {
+      if (isTop && /(?:^|\\/)home(?:\\/|$)/i.test(location.pathname || '')) {
+        clearInterval(watchTimer);
+        return;
+      }
+      var text = '';
+      if (isTop) {
+        // Baca semua modal, dialog, alert, error signup, & container challenge (termasuk Shadow DOM)
+        var selectors = '[role="dialog"], [aria-modal="true"], [role="alert"], [id*="modal"], [class*="modal"], [id*="dialog"], [id*="px-captcha"], [data-testid*="challenge"], [data-testid*="error"], #signup-error-message, .text-error';
+        var els = document.querySelectorAll(selectors);
+        for (var i = 0; i < els.length && i < 25; i++) {
+          text += ' ' + collectDeepVisibleText(els[i], 2500);
+        }
+        // Fallback juga cek iframe/shadow host langsung di body bila modal tidak memakai role/class standar
+        if (!text.trim() && document.body) {
+          text = collectDeepVisibleText(document.body, 4000);
+        }
+      } else {
+        text = collectDeepVisibleText(document.body || document.documentElement, 3000);
+      }
+      var matchedReason = detectFatalErrorText(text);
+      if (matchedReason) {
+        hits++;
+        if (hits >= 2) {
+          reported = true;
+          clearInterval(watchTimer);
+          if (isTop) {
+            if (document.documentElement && document.documentElement.dataset) {
+              document.documentElement.dataset.rageFatalError = matchedReason;
+            }
+          } else {
+            try {
+              window.top.postMessage(
+                { type: 'RAGE_CHROMIUM_FATAL_ERROR', reason: matchedReason },
+                '*'
+              );
+            } catch (_e) {}
+          }
+        }
+      } else {
+        hits = 0;
+      }
+    } catch (_e) {}
+  }, 900);
+})();
+`;
+}
+
 export function ensureBundledChromiumExtensionsPrepared(
   omoApiKey?: string | null
 ): BundledChromiumExtensionsResult {
@@ -417,6 +604,7 @@ export function ensureBundledChromiumExtensionsPrepared(
   const unpackedRoot = getBundledChromeUnpackedRootDir();
   const omoDir = path.join(unpackedRoot, 'omocaptcha');
   const vmDir = path.join(unpackedRoot, 'violentmonkey');
+  const watcherDir = path.join(unpackedRoot, 'rage-watcher');
   const cleanKey = (omoApiKey || '').trim();
   const omoKeyHash = crypto
     .createHash('sha256')
@@ -427,6 +615,7 @@ export function ensureBundledChromiumExtensionsPrepared(
   const extensionPaths: string[] = [];
   let resolvedOmoDir: string | null = null;
   let resolvedVmDir: string | null = null;
+  let resolvedWatcherDir: string | null = null;
   let omoApiKeyInjected = false;
 
   // 1) OMOcaptcha MV3 (konversi 100% native Chrome MV3 + auto-inject api_key ke configs.json)
@@ -533,10 +722,55 @@ export function ensureBundledChromiumExtensionsPrepared(
     }
   }
 
+  // 3) RAGE Error & /home Watcher MV3 (all_frames: true — menembus cross-origin OOPIF Arkose/PerimeterX & Shadow DOM)
+  try {
+    fs.mkdirSync(watcherDir, { recursive: true, mode: 0o700 });
+    const watcherManifestPath = path.join(watcherDir, 'manifest.json');
+    const watcherJsPath = path.join(watcherDir, 'watcher.js');
+    const watcherManifest = JSON.stringify(
+      {
+        manifest_version: 3,
+        name: 'RAGE Error & Home Watcher',
+        version: '1.0.0',
+        description: 'Fast-abort modal Please try again (OOPIF & Shadow DOM) + instant /home halt',
+        content_scripts: [
+          {
+            matches: [
+              'https://www.roblox.com/*',
+              'https://web.roblox.com/*',
+              'https://*.arkoselabs.com/*',
+              'https://*.funcaptcha.com/*',
+              'https://*.px-cloud.net/*',
+              'https://*.px-cdn.net/*',
+              'https://*.perimeterx.net/*',
+            ],
+            js: ['watcher.js'],
+            run_at: 'document_start',
+            all_frames: true,
+          },
+        ],
+      },
+      null,
+      2
+    );
+    const watcherJs = buildChromiumWatcherContentScript();
+    if (!fs.existsSync(watcherManifestPath) || fs.readFileSync(watcherManifestPath, 'utf8') !== watcherManifest) {
+      fs.writeFileSync(watcherManifestPath, watcherManifest, 'utf8');
+    }
+    if (!fs.existsSync(watcherJsPath) || fs.readFileSync(watcherJsPath, 'utf8') !== watcherJs) {
+      fs.writeFileSync(watcherJsPath, watcherJs, 'utf8');
+    }
+    resolvedWatcherDir = watcherDir;
+    extensionPaths.push(watcherDir);
+  } catch {
+    // non-fatal
+  }
+
   return {
     extensionPaths,
     omoDir: resolvedOmoDir,
     violentmonkeyDir: resolvedVmDir,
+    watcherDir: resolvedWatcherDir,
     omoApiKeyInjected,
     omoKeyHash,
     bundledExtensionsReady: Boolean(resolvedOmoDir && resolvedVmDir),

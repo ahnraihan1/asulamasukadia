@@ -3850,28 +3850,107 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           if (roblosecurityCookie) break;
         }
 
-        // Deteksi cepat modal "Please try again" / error fatal Step 2 tiap 2 tick (~1,8 dtk) agar tidak menunggu timeout 120 dtk
-        if (pollTick % 2 === 0 && !page.isClosed()) {
+        // Deteksi cepat modal "Please try again" / error fatal Step 2 tiap tick (~750ms) agar Chromium langsung tutup:
+        // 1) Membaca sinyal `dataset.rageFatalError` dari ekstensi RAGE Watcher MV3 (menembus OOPIF Arkose/PX & Shadow DOM)
+        // 2) Fallback pemindaian langsung DOM + Shadow DOM (tanpa pemotongan 1200 karakter) pada main frame & child frames
+        if (!page.isClosed()) {
           try {
-            let hasTryAgain = false;
-            for (const fr of page.frames()) {
-              const txt = await fr
-                .evaluate(() => (document.body?.innerText || '').slice(0, 1200))
-                .catch(() => '');
+            const topWatcherErr = await page
+              .evaluate(() => {
+                const flagged = document.documentElement?.dataset?.rageFatalError || '';
+                if (flagged) return { direct: flagged, text: '' };
+                const parts: string[] = [];
+                const walk = (root: Node | null, budget: { left: number }) => {
+                  if (!root || budget.left <= 0) return;
+                  const stack: Node[] = [root];
+                  let steps = 0;
+                  while (stack.length > 0 && budget.left > 0 && steps < 500) {
+                    const n = stack.pop()!;
+                    steps++;
+                    if (n.nodeType === 3) {
+                      const v = (n.nodeValue || '').trim();
+                      if (v) {
+                        parts.push(v);
+                        budget.left -= v.length + 1;
+                      }
+                      continue;
+                    }
+                    if (n.nodeType === 1) {
+                      const el = n as HTMLElement;
+                      const tag = (el.tagName || '').toUpperCase();
+                      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'SVG') continue;
+                      if (el.hidden || el.getAttribute('aria-hidden') === 'true') continue;
+                      if (el.shadowRoot) stack.push(el.shadowRoot);
+                    }
+                    const kids = n.childNodes;
+                    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+                  }
+                };
+                const selectors =
+                  '[role="dialog"], [aria-modal="true"], [role="alert"], [id*="modal"], [class*="modal"], [id*="dialog"], [id*="px-captcha"], [data-testid*="challenge"], [data-testid*="error"], #signup-error-message, .text-error';
+                const els = document.querySelectorAll(selectors);
+                const budget = { left: 4500 };
+                for (let i = 0; i < els.length && i < 25; i++) {
+                  walk(els[i], budget);
+                }
+                if (parts.length === 0 && document.body) {
+                  walk(document.body, { left: 4500 });
+                }
+                return { direct: '', text: parts.join(' ') };
+              })
+              .catch(() => ({ direct: '', text: '' }));
+
+            if (topWatcherErr.direct) {
+              fastErrorReason = `${topWatcherErr.direct} (fast-abort & ganti proxy)`;
+              break;
+            }
+
+            const matchesFatalModal = (txt: string, isChallengeFrame = false): string | null => {
+              if (!txt) return null;
+              if (/(?:an\s+unknown\s+error\s+occurred|ocorr?eu\s+um\s+erro\s+desconhecido|terjadi\s+kesalahan\s+yang\s+tidak\s+diketahui)/i.test(txt)) {
+                return 'Roblox Step 2: An unknown error occurred (Please try again later)';
+              }
+              if (/(?:too\s+many\s+attempts|muitas\s+tentativas|terlalu\s+banyak\s+percobaan|demasiados\s+intentos)/i.test(txt)) {
+                return 'Roblox Error: Too many attempts (Please try again later)';
+              }
+              const hasTryAgain =
+                /please\s+try\s+again|try\s+again\s+later|tente\s+novamente|inténtalo\s+de\s+nuevo|coba\s+lagi/i.test(
+                  txt
+                );
+              if (!hasTryAgain) return null;
               if (
-                /please\s+try\s+again|tente\s+novamente|inténtalo\s+de\s+nuevo|coba\s+lagi/i.test(txt) &&
-                /reference\s*id|id\s+de\s+referência|verify\s+you['’]?re\s+human|verifique\s+(?:que|se)\s+você\s+é\s+humano|something\s+went\s+wrong|algo\s+deu\s+errado/i.test(
+                /reference\s*id|id\s+de\s+referência|verify\s+you['’]?re\s+human|verifique\s+(?:que|se)\s+você\s+é\s+humano|hold\s+the\s+button|mantenha\s+o\s+botão|something\s+went\s+wrong|algo\s+deu\s+errado|terjadi\s+kesalahan|whoops|verification\s+failed|challenge\s+failed|unable\s+to\s+verify|sorry|later/i.test(
                   txt
                 )
               ) {
-                hasTryAgain = true;
-                break;
+                return 'Modal verifikasi: Please try again (fast-abort & ganti proxy)';
+              }
+              if (isChallengeFrame) {
+                return 'CAPTCHA iframe: Please try again (fast-abort & ganti proxy)';
+              }
+              return null;
+            };
+
+            let matchedErr = matchesFatalModal(topWatcherErr.text, false);
+            if (!matchedErr && pollTick % 2 === 0) {
+              for (const fr of page.frames()) {
+                if (fr === page.mainFrame()) continue;
+                const frUrl = fr.url() || '';
+                const isChallengeFr = /(?:arkoselabs|funcaptcha|perimeterx|px-cloud|px-cdn|roblox\.com\/fc)/i.test(
+                  frUrl
+                );
+                const frTxt = await fr
+                  .evaluate(() => (document.body?.innerText || document.body?.textContent || '').slice(0, 4000))
+                  .catch(() => '');
+                matchedErr = matchesFatalModal(frTxt, isChallengeFr);
+                if (matchedErr) break;
               }
             }
-            if (hasTryAgain) {
+
+            if (matchedErr) {
               tryAgainHits++;
               if (tryAgainHits >= 2) {
-                fastErrorReason = 'Modal verifikasi: Please try again (fast-abort & ganti proxy)';
+                fastErrorReason = matchedErr;
                 break;
               }
             } else {
