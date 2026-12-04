@@ -617,6 +617,7 @@ const batchStartSchema = z.object({
     .enum([
       'CHROME',
       'CHROME_FINGERPRINT',
+      'FINGERPRINT_CHROMIUM',
       'EDGE',
       'FIREFOX',
       'FIREFOX_MAIN',
@@ -632,6 +633,8 @@ const batchStartSchema = z.object({
   useMasterWarmProfile: z.boolean().optional().default(true),
   camoufoxUseGeoIp: z.boolean().optional().default(true),
   camoufoxHeadless: z.boolean().optional().default(false),
+  fingerprintChromiumUseGeoIp: z.boolean().optional().default(true),
+  fingerprintChromiumHeadless: z.boolean().optional().default(false),
   chromeFingerprintUseGeoIp: z.boolean().optional().default(true),
   chromeFingerprintHeadless: z.boolean().optional().default(false),
   chromeFingerprintCompactApp: z.boolean().optional().default(true),
@@ -669,6 +672,37 @@ apiV1Router.get(
     res.json({
       success: true,
       data: BrowserAssistService.getCamoufoxStatus(),
+    });
+  })
+);
+
+apiV1Router.get(
+  '/registration/fingerprint-chromium-info',
+  requireAuth,
+  asyncHandler((_req, res) => {
+    res.json({
+      success: true,
+      data: BrowserAssistService.getFingerprintChromiumStatus(),
+    });
+  })
+);
+
+apiV1Router.post(
+  '/registration/fingerprint-chromium/install',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler((req, res) => {
+    const replace = Boolean(req.body?.replace);
+    const status = BrowserAssistService.startFingerprintChromiumInstall(replace);
+    db.logActivity({
+      userId: req.user?.id ?? null,
+      action: 'INSTALL_FINGERPRINT_CHROMIUM',
+      entityType: 'FINGERPRINT_CHROMIUM',
+      details: { replace, installed: status.installed, installing: status.installing },
+    });
+    res.json({
+      success: true,
+      data: status,
     });
   })
 );
@@ -2133,6 +2167,7 @@ const vaultHubCommandSchema = z.object({
     'HPROXY_IMPORT',
     'SYNC_MASTER_PROFILE',
     'INSTALL_CAMOUFOX',
+    'INSTALL_FINGERPRINT_CHROMIUM',
     'OPEN_CAMOUFOX_MASTER_SETUP',
     'SET_CAMOUFOX_OMO_KEY',
     'RESET_PROFILES',

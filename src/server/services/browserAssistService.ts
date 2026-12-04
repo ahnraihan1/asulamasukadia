@@ -12,6 +12,12 @@ import { RegistrationService } from './registrationService.js';
 import { JobManager } from '../queue/jobManager.js';
 import { GeneratorService, GeneratedCandidateDTO } from './generatorService.js';
 import {
+  buildFingerprintChromiumLaunchArgs,
+  FingerprintChromiumService,
+  FingerprintChromiumStatus,
+  wipeChromiumHistoryKeepExtensions,
+} from './fingerprintChromiumService.js';
+import {
   applyWindowRectAccountJitter,
   detectFirefoxProfiles,
   detectInstalledFirefoxExecutable,
@@ -159,6 +165,7 @@ function resolveChromeExtensionName(
 export type BrowserVariant =
   | 'CHROME'
   | 'CHROME_FINGERPRINT'
+  | 'FINGERPRINT_CHROMIUM'
   | 'EDGE'
   | 'FIREFOX'
   | 'FIREFOX_MAIN'
@@ -211,6 +218,8 @@ export interface BatchRegistrationConfig {
   useMasterWarmProfile?: boolean;
   camoufoxUseGeoIp?: boolean;
   camoufoxHeadless?: boolean;
+  fingerprintChromiumUseGeoIp?: boolean;
+  fingerprintChromiumHeadless?: boolean;
   chromeFingerprintUseGeoIp?: boolean;
   chromeFingerprintHeadless?: boolean;
   chromeFingerprintCompactApp?: boolean;
@@ -719,18 +728,29 @@ export class BrowserAssistService {
   ): FirefoxProfileInfo & {
     masterProfile: MasterFirefoxProfileStatus;
     camoufox: CamoufoxStatus;
+    fingerprintChromium: FingerprintChromiumStatus;
     customExtensions: CustomFirefoxExtensionsInfo;
   } {
     const base = detectFirefoxProfiles(customPath);
     const masterProfile = getMasterFirefoxProfileStatus(this.getProfilesRootDir());
     const camoufox = this.getCamoufoxStatus();
+    const fingerprintChromium = this.getFingerprintChromiumStatus();
     const customExtensions = listCustomFirefoxExtensions();
     return {
       ...base,
       masterProfile,
       camoufox,
+      fingerprintChromium,
       customExtensions,
     };
+  }
+
+  public static getFingerprintChromiumStatus(): FingerprintChromiumStatus {
+    return FingerprintChromiumService.getStatus();
+  }
+
+  public static startFingerprintChromiumInstall(replace = false): FingerprintChromiumStatus {
+    return FingerprintChromiumService.startInstallInBackground(replace);
   }
 
   private static getSavedCamoufoxOmoKeyRaw(): string | null {
@@ -1096,6 +1116,7 @@ export class BrowserAssistService {
   ):
     | 'CHROME'
     | 'CHROME_FINGERPRINT'
+    | 'FINGERPRINT_CHROMIUM'
     | 'EDGE'
     | 'FIREFOX'
     | 'FIREFOX_MAIN'
@@ -1114,7 +1135,14 @@ export class BrowserAssistService {
   }
 
   public static prepareWorkerProfileDir(
-    variant: 'CHROME' | 'CHROME_FINGERPRINT' | 'EDGE' | 'FIREFOX' | 'FIREFOX_MAIN' | 'CHROMIUM',
+    variant:
+      | 'CHROME'
+      | 'CHROME_FINGERPRINT'
+      | 'FINGERPRINT_CHROMIUM'
+      | 'EDGE'
+      | 'FIREFOX'
+      | 'FIREFOX_MAIN'
+      | 'CHROMIUM',
     workerId: number,
     clearBeforeRun: boolean,
     preserveCache = false
@@ -2152,7 +2180,13 @@ akan otomatis memuat semua ekstensi yang ada di sini.
   }
 
   private static async launchIsolatedWorkerContext(params: {
-    variant: 'CHROME' | 'CHROME_FINGERPRINT' | 'EDGE' | 'FIREFOX' | 'CHROMIUM';
+    variant:
+      | 'CHROME'
+      | 'CHROME_FINGERPRINT'
+      | 'FINGERPRINT_CHROMIUM'
+      | 'EDGE'
+      | 'FIREFOX'
+      | 'CHROMIUM';
     workerId: number;
     totalWorkers?: number;
     clearProfile: boolean;
@@ -2163,6 +2197,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     chromeFingerprintUseGeoIp?: boolean;
     chromeFingerprintHeadless?: boolean;
     chromeFingerprintCompactApp?: boolean;
+    fingerprintChromiumUseGeoIp?: boolean;
+    fingerprintChromiumHeadless?: boolean;
   }): Promise<{
     context: BrowserContext;
     effectiveVariant: string;
@@ -2173,9 +2209,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
   }> {
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const isFingerprintChromium = params.variant === 'FINGERPRINT_CHROMIUM';
     const isChromeFingerprint = params.variant === 'CHROME_FINGERPRINT';
-    const useHeadless = isChromeFingerprint && Boolean(params.chromeFingerprintHeadless);
-    const useCompactApp = isChromeFingerprint && (params.chromeFingerprintCompactApp ?? true);
+    const useHeadless = isFingerprintChromium
+      ? Boolean(params.fingerprintChromiumHeadless)
+      : isChromeFingerprint && Boolean(params.chromeFingerprintHeadless);
+    const useCompactApp = isFingerprintChromium
+      ? !useHeadless
+      : isChromeFingerprint && (params.chromeFingerprintCompactApp ?? true);
     const tileRect = useHeadless ? null : (params.tileRect ?? null);
     let bridge: LocalProxyBridge | null = null;
     let proxyOption: { server: string; username?: string; password?: string } | undefined;
@@ -2186,8 +2227,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         dataSaver,
         blockHeavyMedia,
       });
-      if (isChromeFingerprint && bridge && !this.stopRequested) {
-        const wantGeo = params.chromeFingerprintUseGeoIp ?? true;
+      if ((isChromeFingerprint || isFingerprintChromium) && bridge && !this.stopRequested) {
+        const wantGeo = isFingerprintChromium
+          ? (params.fingerprintChromiumUseGeoIp ?? true)
+          : (params.chromeFingerprintUseGeoIp ?? true);
         const [precheck, maybeGeo] = await Promise.all([
           bridge.precheckRobloxAccess({
             maxRotations: 8,
@@ -2197,7 +2240,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         ]);
         if (!precheck.ok) {
           throw new Error(
-            `Pre-check proxy gagal (${precheck.reason || 'IP China / proxy mati'}) setelah ${precheck.rotated + 1} IP — batal buka Chrome Fingerprint.`
+            `Pre-check proxy gagal (${precheck.reason || 'IP China / proxy mati'}) setelah ${precheck.rotated + 1} IP — batal buka ${isFingerprintChromium ? 'Fingerprint Chromium' : 'Chrome Fingerprint'}.`
           );
         }
         if (precheck.rotated === 0 && maybeGeo) {
@@ -2214,9 +2257,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     }
 
     let fingerprintProfile: ChromeFingerprintProfile | null = null;
-    if (isChromeFingerprint) {
+    if (isChromeFingerprint || isFingerprintChromium) {
       let geo = prefetchedGeo;
-      if (!geo && (params.chromeFingerprintUseGeoIp ?? true) && proxyOption?.server) {
+      const wantGeo = isFingerprintChromium
+        ? (params.fingerprintChromiumUseGeoIp ?? true)
+        : (params.chromeFingerprintUseGeoIp ?? true);
+      if (!geo && wantGeo && proxyOption?.server) {
         try {
           geo = await resolveGeoIpProfileForProxy(proxyOption.server, 5500);
         } catch {
@@ -2228,6 +2274,83 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         tileRect,
         headless: useHeadless,
       });
+
+      // Jalur Fingerprint Chromium (adryfish/fingerprint-chromium):
+      // 1 Akun = 1 proses baru dengan --fingerprint=<seed> C++ native + GeoIP --timezone/--lang + 0 history (ekstensi saja)
+      if (isFingerprintChromium) {
+        const fpDet = FingerprintChromiumService.detectExecutable();
+        if (!fpDet.installed || !fpDet.executablePath) {
+          throw new Error(
+            'Binary Fingerprint Chromium belum terpasang. Klik tombol "DOWNLOAD FINGERPRINT CHROMIUM" di panel Browser terlebih dahulu.'
+          );
+        }
+
+        const fpProfileDir = this.prepareWorkerProfileDir(
+          'FINGERPRINT_CHROMIUM',
+          params.workerId,
+          false,
+          false
+        );
+        // Wajib 0 history, 0 cookie situs, 0 web storage situs — hanya sisakan ekstensi Chrome
+        wipeChromiumHistoryKeepExtensions(fpProfileDir);
+
+        const fpExtInfo = this.syncChromeExtensionsToWorkerProfile(fpProfileDir);
+        const fpCustomExtPaths = fpExtInfo.extensions
+          .filter((e) => e.source === 'CUSTOM_DIR')
+          .map((e) => e.path);
+
+        const fpLaunch = buildFingerprintChromiumLaunchArgs({
+          geo,
+          brand: 'Chrome',
+        });
+
+        const fpSession = await this.withBrowserLaunchGate(async () => {
+          const launchedApp = await launchChromeFingerprintAppCdp({
+            workerId: params.workerId,
+            profileDir: fpProfileDir,
+            proxyServer: proxyOption?.server ?? null,
+            headless: useHeadless,
+            compactApp: !useHeadless,
+            tileRect,
+            dataSaver,
+            blockHeavyMedia,
+            loadExtensionPaths: fpCustomExtPaths,
+            initialLocale: geo?.locale,
+            customExecutablePath: fpDet.executablePath,
+            executableLabelOverride: `Fingerprint Chromium C++ [Seed:${fpLaunch.seed}]`,
+            extraArgs: fpLaunch.args,
+          });
+          if ((params.totalWorkers ?? 1) >= 6) {
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          return launchedApp;
+        });
+
+        await applyChromeFingerprintAndResetSession(fpSession, {
+          profile: fingerprintProfile,
+          dataSaver,
+          blockHeavyMedia,
+          skipJsFingerprintSpoof: true,
+        });
+
+        if (tileRect && !useHeadless) {
+          void applyWin32WindowRect({
+            processName: fpSession.processName,
+            matchToken: path.basename(fpProfileDir),
+            spawnedPid: fpSession.childPid,
+            rect: tileRect,
+          });
+        }
+
+        return {
+          context: fpSession.context,
+          effectiveVariant: fpSession.executableLabel,
+          profileDir: fpProfileDir,
+          bridge,
+          fingerprintProfile,
+          reusableChromeApp: fpSession,
+        };
+      }
     }
 
     // Jalur Cepat Compact App Mode (--app=data:text/html,...) + CDP Fast Window Reuse (~170ms antar-akun)
@@ -2664,9 +2787,25 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const useMasterWarmProfile = config.useMasterWarmProfile ?? true;
     const camoufoxUseGeoIp = config.camoufoxUseGeoIp ?? true;
     const camoufoxHeadless = Boolean(config.camoufoxHeadless);
+    const fingerprintChromiumUseGeoIp = config.fingerprintChromiumUseGeoIp ?? true;
+    const fingerprintChromiumHeadless = Boolean(config.fingerprintChromiumHeadless);
     const chromeFingerprintUseGeoIp = config.chromeFingerprintUseGeoIp ?? true;
     const chromeFingerprintHeadless = Boolean(config.chromeFingerprintHeadless);
     const chromeFingerprintCompactApp = config.chromeFingerprintCompactApp ?? true;
+
+    if (browserVariant === 'FINGERPRINT_CHROMIUM') {
+      const fpStatus = FingerprintChromiumService.getStatus();
+      if (!fpStatus.installed) {
+        throw new Error(
+          fpStatus.installing
+            ? 'Fingerprint Chromium masih sedang diunduh. Tunggu hingga selesai lalu klik Mulai lagi.'
+            : 'Binary Fingerprint Chromium belum terpasang di VPS ini. Klik tombol "DOWNLOAD FINGERPRINT CHROMIUM" di panel Browser terlebih dahulu.'
+        );
+      }
+      if (fingerprintChromiumUseGeoIp) {
+        await CamoufoxService.ensureGeoipDatabaseReady().catch(() => {});
+      }
+    }
     const isFirefoxMainOrManual =
       browserVariant === 'FIREFOX_MANUAL' ||
       browserVariant === 'CAMOUFOX_MANUAL' ||
@@ -2799,6 +2938,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         useMasterWarmProfile,
         camoufoxUseGeoIp,
         camoufoxHeadless,
+        fingerprintChromiumUseGeoIp,
+        fingerprintChromiumHeadless,
         chromeFingerprintUseGeoIp,
         chromeFingerprintHeadless,
         chromeFingerprintCompactApp,
@@ -2966,11 +3107,13 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         workerSlot.message =
           resolvedVariant === 'CAMOUFOX_MANUAL'
             ? `Camoufox (${camoufoxHeadless ? 'Headless' : 'Headed'}${camoufoxUseGeoIp && assignedProxy ? ' + GeoIP' : ''}) dibuka untuk ${nextCandidate.candidateUsername}...`
-            : resolvedVariant === 'CHROME_FINGERPRINT'
-              ? `Chrome Fingerprint (${chromeFingerprintHeadless ? 'Headless' : 'Headed'}${chromeFingerprintUseGeoIp && assignedProxy ? ' + GeoIP' : ''}) dibuka untuk ${nextCandidate.candidateUsername}...`
-              : resolvedVariant === 'FIREFOX_MANUAL'
-                ? `Firefox dibuka biasa. Klik bookmark RAGE AUTOFILL di halaman Roblox (atau salin manual), selesaikan CAPTCHA (${nextCandidate.candidateUsername})...`
-                : `Mengisi form & menunggu pendaftaran ${nextCandidate.candidateUsername}...`;
+            : resolvedVariant === 'FINGERPRINT_CHROMIUM'
+              ? `Fingerprint Chromium C++ (${fingerprintChromiumHeadless ? 'Headless' : 'Headed'}${fingerprintChromiumUseGeoIp && assignedProxy ? ' + GeoIP' : ''}) dibuka untuk ${nextCandidate.candidateUsername}...`
+              : resolvedVariant === 'CHROME_FINGERPRINT'
+                ? `Chrome Fingerprint (${chromeFingerprintHeadless ? 'Headless' : 'Headed'}${chromeFingerprintUseGeoIp && assignedProxy ? ' + GeoIP' : ''}) dibuka untuk ${nextCandidate.candidateUsername}...`
+                : resolvedVariant === 'FIREFOX_MANUAL'
+                  ? `Firefox dibuka biasa. Klik bookmark RAGE AUTOFILL di halaman Roblox (atau salin manual), selesaikan CAPTCHA (${nextCandidate.candidateUsername})...`
+                  : `Mengisi form & menunggu pendaftaran ${nextCandidate.candidateUsername}...`;
         this.batchState.updatedAt = new Date().toISOString();
 
         const result = await this.executeSingleWorkerRegistration({
@@ -2981,6 +3124,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           totalWorkers: workerCount,
           tileRect:
             (camoufoxHeadless && resolvedVariant === 'CAMOUFOX_MANUAL') ||
+              (fingerprintChromiumHeadless && resolvedVariant === 'FINGERPRINT_CHROMIUM') ||
               (chromeFingerprintHeadless && resolvedVariant === 'CHROME_FINGERPRINT')
               ? null
               : tileRect,
@@ -2992,6 +3136,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           useMasterWarmProfile,
           camoufoxUseGeoIp,
           camoufoxHeadless,
+          fingerprintChromiumUseGeoIp,
+          fingerprintChromiumHeadless,
           chromeFingerprintUseGeoIp,
           chromeFingerprintHeadless,
           chromeFingerprintCompactApp,
@@ -3307,6 +3453,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     variant:
     | 'CHROME'
     | 'CHROME_FINGERPRINT'
+    | 'FINGERPRINT_CHROMIUM'
     | 'EDGE'
     | 'FIREFOX'
     | 'FIREFOX_MAIN'
@@ -3319,6 +3466,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     useMasterWarmProfile?: boolean;
     camoufoxUseGeoIp?: boolean;
     camoufoxHeadless?: boolean;
+    fingerprintChromiumUseGeoIp?: boolean;
+    fingerprintChromiumHeadless?: boolean;
     chromeFingerprintUseGeoIp?: boolean;
     chromeFingerprintHeadless?: boolean;
     chromeFingerprintCompactApp?: boolean;
@@ -3361,20 +3510,25 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
     const releaseOrParkSession = async (keepAliveForReuse: boolean): Promise<void> => {
       if (reusableChromeApp) {
-        if (
+        const shouldKeepAlive =
+          variant !== 'FINGERPRINT_CHROMIUM' &&
           keepAliveForReuse &&
           this.batchState.running &&
           !this.stopRequested &&
-          isPersistentChromeAppWorkerAlive(reusableChromeApp)
-        ) {
+          isPersistentChromeAppWorkerAlive(reusableChromeApp);
+        if (shouldKeepAlive) {
           await parkChromeAppWorkerIdle(reusableChromeApp);
           return;
         }
+        const profDirToWipe = reusableChromeApp.profileDir;
         if (this.persistentChromeAppWorkers.get(workerId) === reusableChromeApp) {
           this.persistentChromeAppWorkers.delete(workerId);
         }
         await closePersistentChromeAppWorker(reusableChromeApp).catch(() => { });
         reusableChromeApp = null;
+        if (variant === 'FINGERPRINT_CHROMIUM') {
+          wipeChromiumHistoryKeepExtensions(profDirToWipe);
+        }
         return;
       }
       if (context) {
@@ -3406,6 +3560,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         chromeFingerprintUseGeoIp: params.chromeFingerprintUseGeoIp,
         chromeFingerprintHeadless: params.chromeFingerprintHeadless,
         chromeFingerprintCompactApp: params.chromeFingerprintCompactApp,
+        fingerprintChromiumUseGeoIp: params.fingerprintChromiumUseGeoIp,
+        fingerprintChromiumHeadless: params.fingerprintChromiumHeadless,
       });
       context = launched.context;
       reusableChromeApp = launched.reusableChromeApp ?? null;

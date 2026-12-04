@@ -91,6 +91,12 @@ interface GeneratorWorkspaceProps {
   setCamoufoxUseGeoIp: (v: boolean) => void;
   camoufoxHeadless: boolean;
   setCamoufoxHeadless: (v: boolean) => void;
+  fingerprintChromiumUseGeoIp: boolean;
+  setFingerprintChromiumUseGeoIp: (v: boolean) => void;
+  fingerprintChromiumHeadless: boolean;
+  setFingerprintChromiumHeadless: (v: boolean) => void;
+  installingFingerprintChromium: boolean;
+  onInstallFingerprintChromium: (replace?: boolean) => void;
   chromeFingerprintUseGeoIp: boolean;
   setChromeFingerprintUseGeoIp: (v: boolean) => void;
   chromeFingerprintHeadless: boolean;
@@ -209,6 +215,12 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setCamoufoxUseGeoIp,
     camoufoxHeadless,
     setCamoufoxHeadless,
+    fingerprintChromiumUseGeoIp,
+    setFingerprintChromiumUseGeoIp,
+    fingerprintChromiumHeadless,
+    setFingerprintChromiumHeadless,
+    installingFingerprintChromium,
+    onInstallFingerprintChromium,
     chromeFingerprintUseGeoIp,
     setChromeFingerprintUseGeoIp,
     chromeFingerprintHeadless,
@@ -623,11 +635,14 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   <div className="truncate font-mono text-[11px] text-zinc-400">
                     {browserVariant === 'CAMOUFOX_MANUAL'
                       ? `CAMOUFOX (${camoufoxHeadless ? 'Headless' : 'Headed'} • GeoIP ${camoufoxUseGeoIp ? 'ON' : 'OFF'})`
-                      : browserVariant === 'CHROME_FINGERPRINT'
-                        ? `CHROME FP (${chromeFingerprintHeadless ? 'Headless' : 'Headed'} • GeoIP ${chromeFingerprintUseGeoIp ? 'ON' : 'OFF'})`
-                        : browserVariant}{' '}
+                      : browserVariant === 'FINGERPRINT_CHROMIUM'
+                        ? `FP CHROMIUM C++ (${fingerprintChromiumHeadless ? 'Headless' : 'Headed'} • GeoIP ${fingerprintChromiumUseGeoIp ? 'ON' : 'OFF'})`
+                        : browserVariant === 'CHROME_FINGERPRINT'
+                          ? `CHROME FP (${chromeFingerprintHeadless ? 'Headless' : 'Headed'} • GeoIP ${chromeFingerprintUseGeoIp ? 'ON' : 'OFF'})`
+                          : browserVariant}{' '}
                     &bull;{' '}
                     {(browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless) ||
+                    (browserVariant === 'FINGERPRINT_CHROMIUM' && fingerprintChromiumHeadless) ||
                     (browserVariant === 'CHROME_FINGERPRINT' && chromeFingerprintHeadless)
                       ? 'Background'
                       : autoSplitWindow
@@ -670,6 +685,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     </option>
                     <option value="CAMOUFOX_MANUAL">
                       Camoufox — Anti-Detect C++ + GeoIP (Fitur sama Firefox Utama, Headed/Headless)
+                    </option>
+                    <option value="FINGERPRINT_CHROMIUM">
+                      Fingerprint Chromium (C++ Stealth) — 1 Akun 1 Seed C++ + GeoIP + 0 History (Headed/Headless)
                     </option>
                     <option value="CHROME_FINGERPRINT">
                       Chrome Fingerprint — 1 Akun 1 Fingerprint + GeoIP (Headed/Headless)
@@ -716,6 +734,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
 
                   {autoSplitWindow &&
                     !(browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless) &&
+                    !(browserVariant === 'FINGERPRINT_CHROMIUM' && fingerprintChromiumHeadless) &&
                     !(browserVariant === 'CHROME_FINGERPRINT' && chromeFingerprintHeadless) && (
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-zinc-800/60">
                       <select
@@ -733,6 +752,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     </div>
                   )}
                   {((browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless) ||
+                    (browserVariant === 'FINGERPRINT_CHROMIUM' && fingerprintChromiumHeadless) ||
                     (browserVariant === 'CHROME_FINGERPRINT' && chromeFingerprintHeadless)) && (
                     <div className="pt-1 border-t border-zinc-800/60 font-mono text-[10px] text-amber-300/90">
                       Mode Headless aktif: Auto-Split Layar dilewati karena browser berjalan tanpa jendela (background).
@@ -777,6 +797,117 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     <span>{resettingWorkerProfiles ? 'Membersihkan...' : 'Bersihkan Profil Worker'}</span>
                   </button>
                 </div>
+
+                {/* Fingerprint Chromium (adryfish/fingerprint-chromium C++ Stealth) Panel */}
+                {browserVariant === 'FINGERPRINT_CHROMIUM' && (
+                  <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-3.5 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Chrome className="h-4 w-4 text-emerald-300 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-emerald-200">
+                            Fingerprint Chromium C++ (adryfish/fingerprint-chromium)
+                          </div>
+                          <div className="font-mono text-[10px] text-zinc-400 truncate">
+                            {firefoxProfileInfo?.fingerprintChromium?.installing
+                              ? firefoxProfileInfo.fingerprintChromium.installProgressText ||
+                                'Mengunduh Fingerprint Chromium (~135 MB)...'
+                              : firefoxProfileInfo?.fingerprintChromium?.installed
+                                ? `Terpasang (${firefoxProfileInfo.fingerprintChromium.version || 'siap'}) • ${firefoxProfileInfo.fingerprintChromium.executablePath}`
+                                : 'Belum terpasang. Klik tombol Download untuk memasang binary Windows x64 otomatis.'}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={installingFingerprintChromium}
+                        onClick={() =>
+                          onInstallFingerprintChromium(
+                            Boolean(firefoxProfileInfo?.fingerprintChromium?.installed)
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-2.5 py-1.5 font-mono text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {installingFingerprintChromium ? (
+                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {installingFingerprintChromium
+                            ? 'MENGUNDUH...'
+                            : firefoxProfileInfo?.fingerprintChromium?.installed
+                              ? 'UPDATE CHROMIUM C++'
+                              : 'DOWNLOAD FINGERPRINT CHROMIUM'}
+                        </span>
+                      </button>
+                    </div>
+
+                    {firefoxProfileInfo?.fingerprintChromium?.installError && (
+                      <div className="rounded-lg border border-rose-500/40 bg-rose-950/35 px-2.5 py-1.5 font-mono text-[10px] text-rose-200">
+                        Error instalasi: {firefoxProfileInfo.fingerprintChromium.installError}
+                      </div>
+                    )}
+
+                    {/* Mode Tampilan: Headed vs Headless */}
+                    <div className="space-y-1.5 border-t border-emerald-500/20 pt-2.5">
+                      <div className="font-mono text-[11px] text-zinc-300">
+                        Mode Tampilan Fingerprint Chromium
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setFingerprintChromiumHeadless(false)}
+                          className={`rounded-lg border px-2.5 py-2 text-left font-mono text-[11px] transition cursor-pointer ${
+                            !fingerprintChromiumHeadless
+                              ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200 font-semibold'
+                              : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
+                          }`}
+                        >
+                          <div>Headed (Tampil di Layar)</div>
+                          <div className="text-[10px] font-normal text-zinc-400 mt-0.5">
+                            Auto-split layar + bisa pantau CAPTCHA
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFingerprintChromiumHeadless(true)}
+                          className={`rounded-lg border px-2.5 py-2 text-left font-mono text-[11px] transition cursor-pointer ${
+                            fingerprintChromiumHeadless
+                              ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100 font-semibold'
+                              : 'border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700'
+                          }`}
+                        >
+                          <div>Headless (Background)</div>
+                          <div className="text-[10px] font-normal text-zinc-400 mt-0.5">
+                            Tanpa jendela • hemat RAM/CPU VPS
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* GeoIP Toggle */}
+                    <div className="border-t border-emerald-500/20 pt-2.5 space-y-1">
+                      <label className="flex items-start gap-2 font-mono text-[11px] text-emerald-100 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={fingerprintChromiumUseGeoIp}
+                          onChange={(e) => setFingerprintChromiumUseGeoIp(e.target.checked)}
+                          className="mt-0.5 accent-emerald-400"
+                        />
+                        <span>
+                          <strong>Aktifkan GeoIP Otomatis</strong> (Timezone &amp; Bahasa C++
+                          otomatis cocok dengan IP Proxy via MMDB lokal)
+                        </span>
+                      </label>
+                      <div className="pl-5 font-mono text-[10px] text-zinc-400">
+                        1 Akun = 1 Seed C++ baru (--fingerprint) • 0 History &amp; 0 Cookie situs
+                        (hanya ekstensi Chrome di <code>data/chrome_extensions/</code>) • Autofill
+                        0-Klik &amp; stop otomatis di /home.
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 {/* Chrome Fingerprint Engine, GeoIP & Headed/Headless Panel */}
                 {browserVariant === 'CHROME_FINGERPRINT' && (
@@ -894,6 +1025,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                 {/* Chrome Extension Auto-Sync & Drop-in Custom Folder Panel */}
                 {(browserVariant === 'CHROME' ||
                   browserVariant === 'CHROME_FINGERPRINT' ||
+                  browserVariant === 'FINGERPRINT_CHROMIUM' ||
                   browserVariant === 'EDGE' ||
                   browserVariant === 'CHROMIUM' ||
                   browserVariant === 'ROTATE') && (
@@ -1700,7 +1832,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     ? `MULAI FIREFOX UTAMA & AUTOFILL (${workerCount} WORKER)`
                     : browserVariant === 'CAMOUFOX_MANUAL'
                       ? `MULAI CAMOUFOX ${camoufoxHeadless ? 'HEADLESS' : 'MANUAL'} (${workerCount} WORKER)`
-                      : browserVariant === 'CHROME_FINGERPRINT'
+                      : browserVariant === 'FINGERPRINT_CHROMIUM'
+                        ? `MULAI FINGERPRINT CHROMIUM ${fingerprintChromiumHeadless ? 'HEADLESS' : 'HEADED'} (${workerCount} WORKER)`
+                        : browserVariant === 'CHROME_FINGERPRINT'
                         ? `MULAI CHROME FINGERPRINT ${chromeFingerprintHeadless ? 'HEADLESS' : 'HEADED'} (${workerCount} WORKER)`
                         : `MULAI ${browserVariant} & AUTOFILL (${workerCount} WORKER)`}
               </span>

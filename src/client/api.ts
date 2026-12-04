@@ -149,6 +149,7 @@ export interface AssistedSessionStatus {
 export type BrowserVariant =
   | 'CHROME'
   | 'CHROME_FINGERPRINT'
+  | 'FINGERPRINT_CHROMIUM'
   | 'EDGE'
   | 'FIREFOX'
   | 'FIREFOX_MAIN'
@@ -171,6 +172,17 @@ export interface MasterCamoufoxProfileStatus {
   omoApiKeyConfigured?: boolean;
   omoApiKeyHint?: string | null;
   updatedAt: string | null;
+}
+
+export interface FingerprintChromiumStatus {
+  installed: boolean;
+  executablePath: string | null;
+  version: string | null;
+  installDir: string;
+  installing: boolean;
+  installProgressText: string | null;
+  installError: string | null;
+  platformSupported: boolean;
 }
 
 export interface CamoufoxStatus {
@@ -250,6 +262,7 @@ export interface FirefoxProfileInfo {
   }>;
   masterProfile?: MasterFirefoxProfileStatus;
   camoufox?: CamoufoxStatus;
+  fingerprintChromium?: FingerprintChromiumStatus;
   customExtensions?: CustomFirefoxExtensionsInfo;
 }
 

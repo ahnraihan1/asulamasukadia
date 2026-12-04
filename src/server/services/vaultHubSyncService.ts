@@ -17,6 +17,7 @@ export type RemoteWorkerCommandAction =
   | 'HPROXY_IMPORT'
   | 'SYNC_MASTER_PROFILE'
   | 'INSTALL_CAMOUFOX'
+  | 'INSTALL_FINGERPRINT_CHROMIUM'
   | 'OPEN_CAMOUFOX_MASTER_SETUP'
   | 'SET_CAMOUFOX_OMO_KEY'
   | 'RESET_PROFILES'
@@ -1198,6 +1199,15 @@ export class VaultHubSyncService {
         case 'INSTALL_CAMOUFOX': {
           const replace = Boolean(cmd.payload.replace);
           const status = BrowserAssistService.startCamoufoxInstall(replace);
+          this.cachedFirefoxProfileInfo = {
+            at: Date.now(),
+            value: BrowserAssistService.getFirefoxProfileInfo(),
+          };
+          return { commandId: cmd.commandId, ok: true, data: status };
+        }
+        case 'INSTALL_FINGERPRINT_CHROMIUM': {
+          const replace = Boolean(cmd.payload.replace);
+          const status = BrowserAssistService.startFingerprintChromiumInstall(replace);
           this.cachedFirefoxProfileInfo = {
             at: Date.now(),
             value: BrowserAssistService.getFirefoxProfileInfo(),

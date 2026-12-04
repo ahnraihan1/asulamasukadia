@@ -989,8 +989,25 @@ export async function launchChromeFingerprintAppCdp(params: {
   blockHeavyMedia?: boolean;
   loadExtensionPaths?: string[];
   initialLocale?: string;
+  customExecutablePath?: string | null;
+  executableLabelOverride?: string;
+  extraArgs?: string[];
 }): Promise<PersistentChromeAppWorker> {
-  const det = detectChromiumFamilyExecutable();
+  const customExec = params.customExecutablePath?.trim() || null;
+  const customBase = customExec ? path.basename(customExec).toLowerCase() : '';
+  const customProcName: 'chrome.exe' | 'msedge.exe' | 'chromium.exe' =
+    customBase === 'msedge.exe'
+      ? 'msedge.exe'
+      : customBase === 'chromium.exe'
+        ? 'chromium.exe'
+        : 'chrome.exe';
+  const det = customExec
+    ? {
+        executablePath: customExec,
+        label: params.executableLabelOverride || 'Fingerprint Chromium (C++)',
+        processName: customProcName,
+      }
+    : detectChromiumFamilyExecutable();
   if (!det.executablePath) {
     throw new Error('Google Chrome / Edge / Chromium tidak ditemukan untuk Chrome Fingerprint App Mode.');
   }
@@ -1025,7 +1042,10 @@ export async function launchChromeFingerprintAppCdp(params: {
     '--disable-quic',
   ];
 
-  if (params.initialLocale) {
+  if (params.extraArgs && params.extraArgs.length > 0) {
+    args.push(...params.extraArgs);
+  }
+  if (params.initialLocale && !args.some((a) => a.startsWith('--lang='))) {
     args.push(`--lang=${params.initialLocale}`);
   }
   if (params.proxyServer) {
@@ -1155,6 +1175,7 @@ export async function applyChromeFingerprintAndResetSession(
     profile: ChromeFingerprintProfile;
     dataSaver?: boolean;
     blockHeavyMedia?: boolean;
+    skipJsFingerprintSpoof?: boolean;
   }
 ): Promise<void> {
   if (!isPersistentChromeAppWorkerAlive(session)) {
@@ -1200,23 +1221,29 @@ export async function applyChromeFingerprintAndResetSession(
   );
 
   // Hot-swap UA + Client Hints + Timezone + Locale + JS Fingerprint via CDP
-  await session.cdp
-    .send('Network.setUserAgentOverride', buildChromeCdpUserAgentOverride(params.profile))
-    .catch(() => {});
-  await session.cdp
-    .send('Emulation.setTimezoneOverride', { timezoneId: params.profile.timezone })
-    .catch(() => {});
-  await session.cdp
-    .send('Emulation.setLocaleOverride', { locale: params.profile.locale })
-    .catch(() => {});
-
-  // Tandai flag Node.js autofill sejak document_start & DOMContentLoaded agar Violentmonkey tidak pernah bentrok
+  // (Dilewati untuk Fingerprint Chromium C++ karena seluruh spoof sudah berjalan native di engine C++!)
   const nodeGuard =
     '\n;(function(){try{window.__RAGE_NODE_AUTOFILL__=true;}catch(_e){}var s=function(){try{if(document.documentElement&&document.documentElement.dataset){document.documentElement.dataset.rageAutofillBooted="1";}}catch(_e){}};s();document.addEventListener("DOMContentLoaded",s,{once:true});})();';
-  const fpRes = await session.cdp.send('Page.addScriptToEvaluateOnNewDocument', {
-    source: `${buildChromeFingerprintInitScript(params.profile)}${nodeGuard}`,
-  });
-  session.lastFpScriptId = fpRes.identifier;
+  if (!params.skipJsFingerprintSpoof) {
+    await session.cdp
+      .send('Network.setUserAgentOverride', buildChromeCdpUserAgentOverride(params.profile))
+      .catch(() => {});
+    await session.cdp
+      .send('Emulation.setTimezoneOverride', { timezoneId: params.profile.timezone })
+      .catch(() => {});
+    await session.cdp
+      .send('Emulation.setLocaleOverride', { locale: params.profile.locale })
+      .catch(() => {});
+    const fpRes = await session.cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `${buildChromeFingerprintInitScript(params.profile)}${nodeGuard}`,
+    });
+    session.lastFpScriptId = fpRes.identifier;
+  } else {
+    const fpRes = await session.cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: nodeGuard,
+    });
+    session.lastFpScriptId = fpRes.identifier;
+  }
 
   // Pasang pemblokir background kolase 0-byte & Data Saver satu kali per jendela (atau lepas bila Data Saver OFF)
   if (!dataSaver && session.lastBgScriptId) {

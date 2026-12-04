@@ -34,6 +34,11 @@ import {
   mapCountryToLocaleInfo,
 } from '../src/server/services/chromeFingerprintService.js';
 import {
+  buildFingerprintChromiumLaunchArgs,
+  FingerprintChromiumService,
+  wipeChromiumHistoryKeepExtensions,
+} from '../src/server/services/fingerprintChromiumService.js';
+import {
   applyWindowRectAccountJitter,
   buildCamoufoxPerfPrefs,
   buildFirefoxDataSaverPrefs,
@@ -5595,6 +5600,79 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(joined).not.toContain('safebrowsing');
       expect(joined).not.toContain('webgl');
       expect(joined).not.toContain('resistFingerprinting');
+    });
+
+    it('supports FINGERPRINT_CHROMIUM C++ seed/GeoIP flags, 0-history extensions-only wipe, and status endpoint', async () => {
+      const launch1 = buildFingerprintChromiumLaunchArgs({
+        geo: {
+          ip: '1.2.3.4',
+          countryCode: 'US',
+          timezone: 'America/New_York',
+          locale: 'en-US',
+          languages: ['en-US', 'en'],
+          acceptLanguage: 'en-US,en;q=0.9',
+          source: 'MMDB',
+        },
+      });
+      const launch2 = buildFingerprintChromiumLaunchArgs({});
+      expect(launch1.seed).toBeGreaterThan(0);
+      expect(launch2.seed).toBeGreaterThan(0);
+      expect(launch1.seed).not.toBe(launch2.seed);
+      expect(launch1.args).toContain(`--fingerprint=${launch1.seed}`);
+      expect(launch1.args).toContain('--fingerprint-brand=Chrome');
+      expect(launch1.args).toContain('--timezone=America/New_York');
+      expect(launch1.args).toContain('--lang=en-US');
+      expect(launch1.args).toContain('--accept-lang=en-US,en;q=0.9');
+
+      // Verify 0-history wipe keeps Chrome extension settings intact
+      const tmpProf = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-fp-chrom-wipe-'));
+      try {
+        const defDir = path.join(tmpProf, 'Default');
+        fs.mkdirSync(path.join(defDir, 'Network'), { recursive: true });
+        fs.mkdirSync(path.join(defDir, 'Local Extension Settings', 'omocaptcha-id'), {
+          recursive: true,
+        });
+        fs.writeFileSync(path.join(defDir, 'History'), 'fake-history', 'utf8');
+        fs.writeFileSync(path.join(defDir, 'Favicons'), 'fake-favicons', 'utf8');
+        fs.writeFileSync(path.join(defDir, 'Network', 'Cookies'), 'fake-cookies', 'utf8');
+        fs.writeFileSync(
+          path.join(defDir, 'Local Extension Settings', 'omocaptcha-id', '000003.log'),
+          'api-key',
+          'utf8'
+        );
+
+        wipeChromiumHistoryKeepExtensions(tmpProf);
+
+        expect(fs.existsSync(path.join(defDir, 'History'))).toBe(false);
+        expect(fs.existsSync(path.join(defDir, 'Favicons'))).toBe(false);
+        expect(fs.existsSync(path.join(defDir, 'Network', 'Cookies'))).toBe(false);
+        expect(
+          fs.existsSync(path.join(defDir, 'Local Extension Settings', 'omocaptcha-id', '000003.log'))
+        ).toBe(true);
+      } finally {
+        fs.rmSync(tmpProf, { recursive: true, force: true });
+      }
+
+      // Status API check
+      const st = FingerprintChromiumService.getStatus();
+      expect(st.platformSupported).toBe(true);
+      expect(typeof st.installDir).toBe('string');
+
+      const agent = request.agent(app);
+      const loginRes = await agent
+        .post('/api/v1/auth/login')
+        .send({ username: 'admin', password: 'Admin@RobloxEngine2026!' });
+      expect(loginRes.status).toBe(200);
+
+      const apiRes = await agent.get('/api/v1/registration/fingerprint-chromium-info');
+      expect(apiRes.status).toBe(200);
+      expect(apiRes.body.success).toBe(true);
+      expect(apiRes.body.data.platformSupported).toBe(true);
+
+      const ffInfoRes = await agent.get('/api/v1/registration/firefox-profile-info');
+      expect(ffInfoRes.status).toBe(200);
+      expect(ffInfoRes.body.data.fingerprintChromium).toBeDefined();
+      expect(ffInfoRes.body.data.fingerprintChromium.platformSupported).toBe(true);
     });
   });
 });

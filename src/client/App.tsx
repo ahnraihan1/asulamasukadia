@@ -14,6 +14,7 @@ import {
   BatchRunState,
   BrowserVariant,
   CamoufoxStatus,
+  FingerprintChromiumStatus,
   ProxyDistributionMode,
   ProxyStickyMode,
   ChromeExtensionInfo,
@@ -111,6 +112,13 @@ export function App() {
   const [camoufoxHeadless, setCamoufoxHeadless] = useState<boolean>(
     () => Boolean(savedCfg.camoufoxHeadless)
   );
+  const [fingerprintChromiumUseGeoIp, setFingerprintChromiumUseGeoIp] = useState<boolean>(
+    () => savedCfg.fingerprintChromiumUseGeoIp ?? true
+  );
+  const [fingerprintChromiumHeadless, setFingerprintChromiumHeadless] = useState<boolean>(
+    () => Boolean(savedCfg.fingerprintChromiumHeadless)
+  );
+  const [installingFingerprintChromium, setInstallingFingerprintChromium] = useState(false);
   const [chromeFingerprintUseGeoIp, setChromeFingerprintUseGeoIp] = useState<boolean>(
     () => savedCfg.chromeFingerprintUseGeoIp ?? true
   );
@@ -762,6 +770,7 @@ export function App() {
         | 'SYNC_MASTER_PROFILE'
         | 'RESET_PROFILES'
         | 'INSTALL_CAMOUFOX'
+        | 'INSTALL_FINGERPRINT_CHROMIUM'
         | 'OPEN_CAMOUFOX_MASTER_SETUP'
         | 'SET_CAMOUFOX_OMO_KEY'
         | 'GET_STATE',
@@ -1329,6 +1338,8 @@ export function App() {
           useMasterWarmProfile,
           camoufoxUseGeoIp,
           camoufoxHeadless,
+          fingerprintChromiumUseGeoIp,
+          fingerprintChromiumHeadless,
           chromeFingerprintUseGeoIp,
           chromeFingerprintHeadless,
           chromeFingerprintCompactApp,
@@ -1364,6 +1375,8 @@ export function App() {
     useMasterWarmProfile,
     camoufoxUseGeoIp,
     camoufoxHeadless,
+    fingerprintChromiumUseGeoIp,
+    fingerprintChromiumHeadless,
     chromeFingerprintUseGeoIp,
     chromeFingerprintHeadless,
     chromeFingerprintCompactApp,
@@ -1580,6 +1593,96 @@ export function App() {
     }
     setProxyText(val);
   };
+
+  const handleInstallFingerprintChromium = async (replace = false) => {
+    if (installingFingerprintChromium) return;
+    setInstallingFingerprintChromium(true);
+    try {
+      if (isControllingRemote && selectedRemoteNode) {
+        const res = await dispatchRemoteVpsCommand<FingerprintChromiumStatus>(
+          selectedRemoteNode.nodeId,
+          'INSTALL_FINGERPRINT_CHROMIUM',
+          { replace }
+        );
+        const st = res.data;
+        showToast(
+          'success',
+          st?.installing
+            ? `[${selectedRemoteNode.vpsLabel}] Mengunduh binary Fingerprint Chromium (~135 MB) di background...`
+            : st?.installed
+              ? `[${selectedRemoteNode.vpsLabel}] Fingerprint Chromium siap (${st.version ?? 'terpasang'}).`
+              : `[${selectedRemoteNode.vpsLabel}] Permintaan instalasi Fingerprint Chromium dikirim.`
+        );
+        return;
+      }
+      const res = await api.request<FingerprintChromiumStatus>(
+        '/registration/fingerprint-chromium/install',
+        {
+          method: 'POST',
+          body: JSON.stringify({ replace }),
+        }
+      );
+      setFirefoxProfileInfo((prev) =>
+        prev ? { ...prev, fingerprintChromium: res.data } : prev
+      );
+      if (res.data.installing) {
+        showToast(
+          'success',
+          'Mengunduh Fingerprint Chromium (~135 MB) di background. Status akan diperbarui otomatis saat selesai.'
+        );
+      } else if (res.data.installed) {
+        showToast(
+          'success',
+          `Fingerprint Chromium siap (${res.data.version ?? 'terpasang'}).`
+        );
+      }
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Gagal memulai unduhan Fingerprint Chromium'
+      );
+    } finally {
+      setInstallingFingerprintChromium(false);
+    }
+  };
+
+  useEffect(() => {
+    const fpChrom = firefoxProfileInfo?.fingerprintChromium;
+    if (!user || isControllingRemote || !fpChrom?.installing) {
+      return;
+    }
+    let active = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const res = await api.request<FingerprintChromiumStatus>(
+          '/registration/fingerprint-chromium-info'
+        );
+        if (!active) return;
+        setFirefoxProfileInfo((prev) =>
+          prev ? { ...prev, fingerprintChromium: res.data } : prev
+        );
+        if (!res.data.installing) {
+          if (res.data.installed && !res.data.installError) {
+            showToast(
+              'success',
+              `Fingerprint Chromium berhasil dipasang (${res.data.version ?? 'siap'}) dan siap digunakan!`
+            );
+          } else if (res.data.installError) {
+            showToast(
+              'error',
+              `Gagal memasang Fingerprint Chromium: ${res.data.installError}`
+            );
+          }
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [user, isControllingRemote, firefoxProfileInfo?.fingerprintChromium?.installing, showToast]);
 
   const handleInstallCamoufox = async (replace = false) => {
     if (installingCamoufox) return;
@@ -2205,6 +2308,8 @@ export function App() {
             useMasterWarmProfile,
             camoufoxUseGeoIp,
             camoufoxHeadless,
+            fingerprintChromiumUseGeoIp,
+            fingerprintChromiumHeadless,
             chromeFingerprintUseGeoIp,
             chromeFingerprintHeadless,
             chromeFingerprintCompactApp,
@@ -2262,6 +2367,8 @@ export function App() {
           useMasterWarmProfile,
           camoufoxUseGeoIp,
           camoufoxHeadless,
+          fingerprintChromiumUseGeoIp,
+          fingerprintChromiumHeadless,
           chromeFingerprintUseGeoIp,
           chromeFingerprintHeadless,
           chromeFingerprintCompactApp,
@@ -2990,6 +3097,17 @@ export function App() {
           setCamoufoxUseGeoIp={setCamoufoxUseGeoIp}
           camoufoxHeadless={camoufoxHeadless}
           setCamoufoxHeadless={setCamoufoxHeadless}
+          fingerprintChromiumUseGeoIp={fingerprintChromiumUseGeoIp}
+          setFingerprintChromiumUseGeoIp={setFingerprintChromiumUseGeoIp}
+          fingerprintChromiumHeadless={fingerprintChromiumHeadless}
+          setFingerprintChromiumHeadless={setFingerprintChromiumHeadless}
+          installingFingerprintChromium={
+            installingFingerprintChromium ||
+            Boolean(effectiveFirefoxProfileInfo?.fingerprintChromium?.installing)
+          }
+          onInstallFingerprintChromium={(replace) =>
+            void handleInstallFingerprintChromium(replace)
+          }
           chromeFingerprintUseGeoIp={chromeFingerprintUseGeoIp}
           setChromeFingerprintUseGeoIp={setChromeFingerprintUseGeoIp}
           chromeFingerprintHeadless={chromeFingerprintHeadless}
