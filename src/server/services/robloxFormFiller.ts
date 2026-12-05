@@ -150,50 +150,79 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         return el.value === val;
       };
       var typeHumanInput = function(el, val, cb) {
+        var reselectFn = arguments.length > 3 ? arguments[3] : null;
+        if (!el && typeof reselectFn === 'function') el = reselectFn();
         if (!el) {
           if (cb) cb(false);
           return;
         }
-        var str = String(val || '');
-        glidePointerTo(el, function(pt) {
-          dispatchMouseSafe(el, 'pointerdown', pt.x, pt.y, 1);
-          dispatchMouseSafe(el, 'mousedown', pt.x, pt.y, 1);
-          try { if (typeof el.focus === 'function') el.focus(); } catch (_e) {}
-          dispatchMouseSafe(el, 'pointerup', pt.x, pt.y, 0);
-          dispatchMouseSafe(el, 'mouseup', pt.x, pt.y, 0);
-          var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
-          var writeVal = function(nextStr) {
-            var tracker = el._valueTracker;
-            if (tracker && typeof tracker.setValue === 'function') {
-              tracker.setValue(el.value === nextStr ? '' : el.value);
+        var getLiveEl = function() {
+          if (el && el.isConnected !== false) return el;
+          if (typeof reselectFn === 'function') {
+            var fresh = reselectFn();
+            if (fresh) {
+              el = fresh;
+              return el;
             }
-            if (desc && desc.set) desc.set.call(el, nextStr);
-            else el.value = nextStr;
+          }
+          return el;
+        };
+        var str = String(val || '');
+        glidePointerTo(getLiveEl(), function(pt) {
+          var live = getLiveEl();
+          if (!live) {
+            if (cb) cb(false);
+            return;
+          }
+          dispatchMouseSafe(live, 'pointerdown', pt.x, pt.y, 1);
+          dispatchMouseSafe(live, 'mousedown', pt.x, pt.y, 1);
+          try { if (typeof live.focus === 'function') live.focus(); } catch (_e) {}
+          dispatchMouseSafe(live, 'pointerup', pt.x, pt.y, 0);
+          dispatchMouseSafe(live, 'mouseup', pt.x, pt.y, 0);
+          var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+          var writeVal = function(targetEl, nextStr) {
+            if (!targetEl) return;
+            var tracker = targetEl._valueTracker;
+            if (tracker && typeof tracker.setValue === 'function') {
+              tracker.setValue(targetEl.value === nextStr ? '' : targetEl.value);
+            }
+            if (desc && desc.set) desc.set.call(targetEl, nextStr);
+            else targetEl.value = nextStr;
           };
           // Kosongkan dulu bila sebelumnya ada nilai lain
-          if (el.value) {
-            writeVal('');
-            el.dispatchEvent(new Event('input', { bubbles: true }));
+          if (live.value) {
+            writeVal(live, '');
+            live.dispatchEvent(new Event('input', { bubbles: true }));
           }
           var idx = 0;
           var typeNext = function() {
+            var cur = getLiveEl();
+            if (!cur) {
+              if (cb) cb(false);
+              return;
+            }
             if (idx >= str.length) {
-              el.dispatchEvent(new Event('change', { bubbles: true }));
+              if (cur.value !== str) {
+                writeVal(cur, str);
+                cur.dispatchEvent(new Event('input', { bubbles: true }));
+              }
+              cur.dispatchEvent(new Event('change', { bubbles: true }));
               setTimeout(function() {
-                try { if (typeof el.blur === 'function') el.blur(); } catch (_e) {}
-                if (cb) cb(el.value === str);
+                var endEl = getLiveEl();
+                try { if (endEl && typeof endEl.blur === 'function') endEl.blur(); } catch (_e) {}
+                if (cb) cb(Boolean(endEl && endEl.value === str));
               }, randDelay(85, 175));
               return;
             }
             var ch = str[idx];
             idx++;
             try {
-              el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ch }));
+              cur.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ch }));
             } catch (_e) {}
-            writeVal(str.slice(0, idx));
-            el.dispatchEvent(new Event('input', { bubbles: true }));
+            writeVal(cur, str.slice(0, idx));
+            cur.dispatchEvent(new Event('input', { bubbles: true }));
             try {
-              el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: ch }));
+              cur.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: ch }));
             } catch (_e) {}
             var baseGap = str.length > 13 ? randDelay(26, 62) : randDelay(32, 78);
             var pause = Math.random() < 0.12 ? baseGap + randDelay(45, 95) : baseGap;
@@ -461,10 +490,20 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
       var userMutations = 0;
 
       // Isi Tanggal Lahir bertahap (Bulan -> Hari -> Tahun) lalu ketik Username karakter-per-karakter & klik Gender
+      var queryUserEl = function() {
+        return document.querySelector('#signup-username, input[name="signupUsername"]');
+      };
+      var queryPassEl = function() {
+        return document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
+      };
       applyBirthdayHuman(function(bdayOk) {
         if (!bdayOk) bdayOk = applyBirthday();
-        var userEl = document.querySelector('#signup-username, input[name="signupUsername"]');
+        var userEl = queryUserEl();
         typeHumanInput(userEl, activeUsername, function(uOk) {
+          if (!uOk) {
+            var retryUserEl = queryUserEl();
+            if (retryUserEl) uOk = setInput(retryUserEl, activeUsername);
+          }
           clickGenderHuman(function() {
             // Gender opsional di Roblox: jangan gagalkan status step1Filled bila tombol gender terlokalisasi
             var step1Filled = Boolean(bdayOk && uOk);
@@ -484,6 +523,10 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
               if (!hasV2Cont) {
                 // Alur V1 (Sign Up langsung): ketik password karakter-per-karakter
                 typeHumanInput(v1PassEl, data.password, function(v1PassOk) {
+                  if (!v1PassOk) {
+                    var retryV1Pass = queryPassEl();
+                    if (retryV1Pass) v1PassOk = setInput(retryV1Pass, data.password);
+                  }
                   if (!v1PassOk) {
                     resolve({
                       ok: false,
@@ -598,11 +641,12 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
               // Alur V2 (Step 1 Continue -> Step 2 Add password / Sign Up)
               var runStep2 = function() {
                 setTimeout(function() {
-                  var passEl = document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
+                  var passEl = queryPassEl();
                   typeHumanInput(passEl, data.password, function(pOk) {
                     setTimeout(function() {
-                      if (passEl && passEl.value !== data.password) {
-                        pOk = setInput(passEl, data.password);
+                      var livePass = queryPassEl();
+                      if (livePass && livePass.value !== data.password) {
+                        pOk = setInput(livePass, data.password);
                       }
                       if (!pOk) {
                         resolve({
@@ -804,7 +848,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
               }, 250);
             }, 250);
           });
-        });
+        }, queryUserEl);
       });
     } catch (_e) {
       resolve({
@@ -1631,19 +1675,34 @@ export function buildManualUserscriptSource(
   var isHomePath = /(?:^|\\/)home(?:\\/|$)/i.test(curPath);
   var isSignupPath =
     /createaccount|signup/i.test(curPath) ||
-    /^\\/(?:[a-z]{2}(?:-[a-z]{2,4})?\\/?)?$/i.test(curPath);
+    /^\\/(?:[a-z]{2}(?:-[a-z0-9]{2,6})?\\/?)?$/i.test(curPath);
   if (!isRobloxCnHost && !isHomePath && !isSignupPath) {
     return;
   }
 
-  // Cegah eksekusi ganda bila ekstensi native RAGE Camoufox & Violentmonkey sama-sama aktif
+  // Cegah eksekusi ganda: ekstensi bawaan RAGE (memiliki PINNED_WORKER_ID) selalu diprioritaskan
+  // atas Violentmonkey agar race condition di 20+ worker tidak pernah membuat form kosong
+  var isBuiltinAddon = typeof __RAGE_IS_BUILTIN_ADDON__ !== 'undefined' && __RAGE_IS_BUILTIN_ADDON__ === true;
   try {
     var rootEl = document.documentElement;
-    if (rootEl) {
-      if (rootEl.dataset && rootEl.dataset.rageAutofillBooted === '1') return;
-      if (rootEl.dataset) rootEl.dataset.rageAutofillBooted = '1';
+    if (rootEl && rootEl.dataset) {
+      var prevBoot = rootEl.dataset.rageAutofillBooted;
+      if (prevBoot === 'builtin' || prevBoot === '1') {
+        if (!isBuiltinAddon || prevBoot === 'builtin') return;
+      }
+      if (prevBoot === 'userscript' && !isBuiltinAddon) return;
+      rootEl.dataset.rageAutofillBooted = isBuiltinAddon ? 'builtin' : 'userscript';
     }
   } catch (_e) {}
+
+  function yieldedToBuiltinAddon() {
+    if (isBuiltinAddon) return false;
+    try {
+      return Boolean(document.documentElement && document.documentElement.dataset && document.documentElement.dataset.rageAutofillBooted === 'builtin');
+    } catch (_e) {
+      return false;
+    }
+  }
 
   // Hemat kuota proxy (HANYA aktif saat Mode Hemat Kuota Proxy ON):
   // hilangkan gambar latar kolase game & badge store di CreateAccount / landing signup sejak document_start
@@ -1658,6 +1717,9 @@ export function buildManualUserscriptSource(
   } catch (_e) {}
 
   function resolveWorkerId() {
+    if (typeof __RAGE_PINNED_WORKER_ID__ !== 'undefined' && __RAGE_PINNED_WORKER_ID__) {
+      return String(__RAGE_PINNED_WORKER_ID__);
+    }
     try {
       return window.sessionStorage.getItem('rage_worker_id') || '';
     } catch (_e) {
@@ -1752,6 +1814,8 @@ export function buildManualUserscriptSource(
   var started = false;
   var filledCandidateId = '';
   var fetchAttempt = 0;
+  var fillRetryCount = 0;
+  var MAX_FETCH_ATTEMPTS = 40;
   var errorWatcherStarted = false;
   var modalAbortSignalSent = false;
 
@@ -1878,26 +1942,46 @@ export function buildManualUserscriptSource(
   }
 
   function fetchAndFill() {
-    if (started || fetchAttempt >= 12) return;
+    if (started || homeHalted || yieldedToBuiltinAddon() || fetchAttempt >= MAX_FETCH_ATTEMPTS) return;
     fetchAttempt++;
     var activeWid = resolveWorkerId() || initialWorkerId;
     var q = activeWid
       ? ('?workerId=' + encodeURIComponent(activeWid) + '&v=1.5.9')
       : '?v=1.5.9';
+    var settled = false;
+    var scheduleRetry = function(delayMs) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(reqWatchdog);
+      if (!started && !homeHalted && !yieldedToBuiltinAddon() && fetchAttempt < MAX_FETCH_ATTEMPTS) {
+        setTimeout(fetchAndFill, delayMs);
+      }
+    };
+    var reqWatchdog = setTimeout(function() {
+      scheduleRetry(900);
+    }, 6000);
     GM_xmlhttpRequest({
       method: 'GET',
       url: '${cleanBase}/api/v1/registration/manual-autofill-json' + q,
       headers: { 'Cache-Control': 'no-store' },
       onload: function(resp) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(reqWatchdog);
+        if (started || homeHalted || yieldedToBuiltinAddon()) return;
         try {
-          var parsed = JSON.parse(resp.responseText || '{}');
+          if (resp && typeof resp.status === 'number' && resp.status >= 400) {
+            if (fetchAttempt < MAX_FETCH_ATTEMPTS) setTimeout(fetchAndFill, 1000);
+            return;
+          }
+          var parsed = JSON.parse((resp && resp.responseText) || '{}');
           var t = parsed && parsed.data;
           if (!t || !t.username || !t.password) {
-            if (!started && fetchAttempt < 12) setTimeout(fetchAndFill, 900);
+            if (!started && fetchAttempt < MAX_FETCH_ATTEMPTS) setTimeout(fetchAndFill, 900);
             return;
           }
           if (activeWid && t.workerId && String(t.workerId) !== String(activeWid)) {
-            if (!started && fetchAttempt < 12) setTimeout(fetchAndFill, 900);
+            if (!started && fetchAttempt < MAX_FETCH_ATTEMPTS) setTimeout(fetchAndFill, 900);
             return;
           }
           if (t.proxyDataSaver === false) {
@@ -1912,10 +1996,10 @@ export function buildManualUserscriptSource(
 
           var uEl = document.querySelector('#signup-username, input[name="signupUsername"]');
           if (!uEl) {
-            if (!started && fetchAttempt < 12) setTimeout(fetchAndFill, 600);
+            if (!started && fetchAttempt < MAX_FETCH_ATTEMPTS) setTimeout(fetchAndFill, 600);
             return;
           }
-          if (uEl.value.trim().length > 0) return;
+          if (uEl.value.trim().length > 0 && fillRetryCount === 0) return;
 
           started = true;
           filledCandidateId = t.candidateId || '';
@@ -1940,17 +2024,31 @@ export function buildManualUserscriptSource(
               if (res && res.finalUsername && res.finalUsername !== t.username) {
                 reportMutatedUsernameToServer(t.workerId, t.candidateId, res.finalUsername);
               }
+              // Jika pengisian gagal karena React hydration terlambat / DOM berubah pada beban 20+ worker, ulangi otomatis
+              if (
+                (!res || (!res.ok && !res.submitClicked)) &&
+                !homeHalted &&
+                !yieldedToBuiltinAddon() &&
+                fillRetryCount < 3 &&
+                document.querySelector('#signup-username, input[name="signupUsername"]')
+              ) {
+                fillRetryCount++;
+                started = false;
+                filledCandidateId = '';
+                setTimeout(fetchAndFill, 1400);
+                return;
+              }
               startStep2ErrorWatcher(t.workerId);
             });
           } else {
             startStep2ErrorWatcher(t.workerId);
           }
         } catch (_e) {
-          if (!started && fetchAttempt < 12) setTimeout(fetchAndFill, 900);
+          if (!started && fetchAttempt < MAX_FETCH_ATTEMPTS) setTimeout(fetchAndFill, 900);
         }
       },
       onerror: function() {
-        if (!started && fetchAttempt < 12) setTimeout(fetchAndFill, 900);
+        scheduleRetry(900);
       }
     });
   }
@@ -1960,6 +2058,10 @@ export function buildManualUserscriptSource(
   var minPx3JitterMs = 1500 + Math.floor(Math.random() * 950);
   var maxPx3WaitMs = 4500 + Math.floor(Math.random() * 750);
   var waitTimer = setInterval(function() {
+    if (homeHalted || yieldedToBuiltinAddon()) {
+      clearInterval(waitTimer);
+      return;
+    }
     tries++;
     var uReady = Boolean(document.querySelector('#signup-username, input[name="signupUsername"]'));
     var selReady = Array.from(document.querySelectorAll('select')).some(function(s) { return s.options.length >= 12; });

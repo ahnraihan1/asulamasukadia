@@ -5746,10 +5746,18 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(afBg).toContain('const PINNED_WORKER_ID = 14;');
         expect(afBg).toContain('chrome.cookies.onChanged.addListener');
         expect(afBg).toContain('sendResponse');
+        expect(afBg).toContain('AbortController');
+        expect(() => new Function('chrome', 'fetch', 'AbortController', afBg)).not.toThrow();
         const afContent = fs.readFileSync(path.join(chromAutofillDir, 'content.js'), 'utf8');
+        expect(afContent).toContain('var __RAGE_IS_BUILTIN_ADDON__ = true;');
+        expect(afContent).toContain("var __RAGE_PINNED_WORKER_ID__ = '14';");
+        expect(afContent).toContain('RAGE_GM_XHR timeout');
+        expect(afContent).toContain('var MAX_FETCH_ATTEMPTS = 40;');
+        expect(afContent).toContain('yieldedToBuiltinAddon');
         expect(afContent).toContain('var RAGE_STRIP_BG_ENABLED = false;');
         expect(afContent).toContain('manual-autofill-json');
         expect(afContent).toContain('manual-home-signal');
+        expect(() => new Function('chrome', afContent)).not.toThrow();
       } finally {
         fs.rmSync(chromAutofillDir, { recursive: true, force: true });
       }
