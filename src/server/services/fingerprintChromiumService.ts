@@ -834,61 +834,143 @@ export function ensureChromiumRageAutofillAddon(
     stripDecorativeBg: stripDecorativeMedia,
   });
 
-  const manifestJson = JSON.stringify(
-    {
-      manifest_version: 3,
-      name: validWorkerId
-        ? `RAGE Autofill Worker #${validWorkerId} (Chromium Built-in)`
-        : 'RAGE Autofill (Chromium Built-in)',
-      version: '1.6.0',
-      description:
-        'Autofill 0-Klik, tangkap cookie .ROBLOSECURITY instan, & kontrol worker Roblox untuk Fingerprint Chromium (Non-CDP)',
-      permissions: ['cookies'],
-      host_permissions: ['<all_urls>'],
-      background: {
-        service_worker: 'background.js',
+  const rulesJson = stripDecorativeMedia
+    ? JSON.stringify(
+        [
+          {
+            id: 1,
+            priority: 10,
+            action: {
+              type: 'redirect',
+              redirect: {
+                url: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+              },
+            },
+            condition: {
+              requestDomains: [
+                'images.rbxcdn.com',
+                'static.rbxcdn.com',
+                'tr.rbxcdn.com',
+                't0.rbxcdn.com',
+                't1.rbxcdn.com',
+                't2.rbxcdn.com',
+                't3.rbxcdn.com',
+                't4.rbxcdn.com',
+                't5.rbxcdn.com',
+                't6.rbxcdn.com',
+                't7.rbxcdn.com',
+                't8.rbxcdn.com',
+                't9.rbxcdn.com',
+              ],
+              resourceTypes: ['image', 'media'],
+            },
+          },
+          {
+            id: 2,
+            priority: 20,
+            action: {
+              type: 'modifyHeaders',
+              requestHeaders: [
+                { header: 'if-none-match', operation: 'remove' },
+                { header: 'if-modified-since', operation: 'remove' },
+              ],
+              responseHeaders: [{ header: 'etag', operation: 'remove' }],
+            },
+            condition: {
+              requestDomains: [
+                'roblox.com',
+                'roblox.cn',
+                'arkoselabs.com',
+                'funcaptcha.com',
+                'px-cloud.net',
+                'px-cdn.net',
+                'px-client.net',
+                'perimeterx.net',
+                'humansecurity.com',
+                'hsprotect.net',
+              ],
+              excludedRequestDomains: ['cdn.foundation.roblox.com'],
+            },
+          },
+        ],
+        null,
+        2
+      )
+    : '';
+
+  const manifestObj: Record<string, unknown> = {
+    manifest_version: 3,
+    name: validWorkerId
+      ? `RAGE Autofill Worker #${validWorkerId} (Chromium Built-in)`
+      : 'RAGE Autofill (Chromium Built-in)',
+    version: '1.6.0',
+    description:
+      'Autofill 0-Klik, tangkap cookie .ROBLOSECURITY instan, & kontrol worker Roblox untuk Fingerprint Chromium (Non-CDP)',
+    permissions: stripDecorativeMedia ? ['cookies', 'declarativeNetRequest'] : ['cookies'],
+    host_permissions: ['<all_urls>'],
+    background: {
+      service_worker: 'background.js',
+    },
+    content_scripts: [
+      {
+        matches: [
+          'https://www.roblox.com/CreateAccount*',
+          'https://www.roblox.com/createaccount*',
+          'https://www.roblox.com/*/CreateAccount*',
+          'https://www.roblox.com/*/createaccount*',
+          'https://www.roblox.com/*',
+          'https://web.roblox.com/CreateAccount*',
+          'https://web.roblox.com/createaccount*',
+          'https://web.roblox.com/*/CreateAccount*',
+          'https://web.roblox.com/*/createaccount*',
+          'https://web.roblox.com/*',
+          'https://www.roblox.com/home*',
+          'https://www.roblox.com/*/home*',
+          'https://web.roblox.com/home*',
+          'https://web.roblox.com/*/home*',
+          'https://www.roblox.cn/*',
+          'https://roblox.cn/*',
+          'http://www.roblox.cn/*',
+          'http://roblox.cn/*',
+          'https://*.px-cdn.net/*',
+          'https://*.px-cloud.net/*',
+          'https://*.perimeterx.net/*',
+          'https://*.arkoselabs.com/*',
+          'https://*.funcaptcha.com/*',
+        ],
+        js: ['content.js'],
+        run_at: 'document_start',
+        all_frames: true,
       },
-      content_scripts: [
+    ],
+  };
+  if (stripDecorativeMedia) {
+    manifestObj.declarative_net_request = {
+      rule_resources: [
         {
-          matches: [
-            'https://www.roblox.com/CreateAccount*',
-            'https://www.roblox.com/createaccount*',
-            'https://www.roblox.com/*/CreateAccount*',
-            'https://www.roblox.com/*/createaccount*',
-            'https://www.roblox.com/*',
-            'https://web.roblox.com/CreateAccount*',
-            'https://web.roblox.com/createaccount*',
-            'https://web.roblox.com/*/CreateAccount*',
-            'https://web.roblox.com/*/createaccount*',
-            'https://web.roblox.com/*',
-            'https://www.roblox.com/home*',
-            'https://www.roblox.com/*/home*',
-            'https://web.roblox.com/home*',
-            'https://web.roblox.com/*/home*',
-            'https://www.roblox.cn/*',
-            'https://roblox.cn/*',
-            'http://www.roblox.cn/*',
-            'http://roblox.cn/*',
-            'https://*.px-cdn.net/*',
-            'https://*.px-cloud.net/*',
-            'https://*.perimeterx.net/*',
-            'https://*.arkoselabs.com/*',
-            'https://*.funcaptcha.com/*',
-          ],
-          js: ['content.js'],
-          run_at: 'document_start',
-          all_frames: true,
+          id: 'rage_data_saver_rules',
+          enabled: true,
+          path: 'rules.json',
         },
       ],
-    },
-    null,
-    2
-  );
+    };
+  }
+  const manifestJson = JSON.stringify(manifestObj, null, 2);
+
+  const homeRedirectRegex =
+    '^https?://(?:www|web)\\.roblox\\.com/(?:[a-z]{2}(?:-[a-z0-9]{2,6})?/)?home(?:[/?#]|$)';
 
   const backgroundJs = [
     "'use strict';",
     `const API_BASE_URL = ${JSON.stringify(cleanBase)};`,
     `const PINNED_WORKER_ID = ${validWorkerId !== null ? String(validWorkerId) : 'null'};`,
+    `const STRIP_DECORATIVE_MEDIA = ${stripDecorativeMedia ? 'true' : 'false'};`,
+    `const HOME_REDIRECT_REGEX = ${JSON.stringify(homeRedirectRegex)};`,
+    'if (STRIP_DECORATIVE_MEDIA && chrome.declarativeNetRequest && chrome.declarativeNetRequest.updateSessionRules) {',
+    '  try {',
+    '    void chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [9001] }).catch(() => {});',
+    '  } catch (_e) {}',
+    '}',
     'async function readRoblosecurityInBg() {',
     '  try {',
     "    const list = await chrome.cookies.getAll({ name: '.ROBLOSECURITY' });",
@@ -904,6 +986,19 @@ export function ensureChromiumRageAutofillAddon(
     'async function pushCapturedCookieBg(cookieVal, source) {',
     '  if (!cookieVal || cookieVal.length <= 20 || cookieVal === lastPushedCookie) return;',
     '  lastPushedCookie = cookieVal;',
+    '  if (STRIP_DECORATIVE_MEDIA && chrome.declarativeNetRequest && chrome.declarativeNetRequest.updateSessionRules) {',
+    '    try {',
+    '      await chrome.declarativeNetRequest.updateSessionRules({',
+    '        removeRuleIds: [9001],',
+    '        addRules: [{',
+    '          id: 9001,',
+    '          priority: 100,',
+    "          action: { type: 'redirect', redirect: { url: 'about:blank' } },",
+    "          condition: { regexFilter: HOME_REDIRECT_REGEX, resourceTypes: ['main_frame'] },",
+    '        }],',
+    '      }).catch(() => {});',
+    '    } catch (_e) {}',
+    '  }',
     '  try {',
     "    await fetch(API_BASE_URL + '/api/v1/registration/manual-cookie-signal', {",
     "      method: 'POST',",
@@ -1038,14 +1133,17 @@ export function ensureChromiumRageAutofillAddon(
     .update(manifestJson)
     .update(backgroundJs)
     .update(contentJs)
+    .update(rulesJson)
     .digest('hex');
 
+  const rulesPath = path.join(addonDir, 'rules.json');
   const stampPath = path.join(addonDir, '.rage-addon-sig');
   if (
     fs.existsSync(stampPath) &&
     fs.existsSync(path.join(addonDir, 'manifest.json')) &&
     fs.existsSync(path.join(addonDir, 'background.js')) &&
-    fs.existsSync(path.join(addonDir, 'content.js'))
+    fs.existsSync(path.join(addonDir, 'content.js')) &&
+    (!stripDecorativeMedia || fs.existsSync(rulesPath))
   ) {
     try {
       if (fs.readFileSync(stampPath, 'utf8').trim() === sig) {
@@ -1060,6 +1158,15 @@ export function ensureChromiumRageAutofillAddon(
   fs.writeFileSync(path.join(addonDir, 'manifest.json'), manifestJson, 'utf8');
   fs.writeFileSync(path.join(addonDir, 'background.js'), backgroundJs, 'utf8');
   fs.writeFileSync(path.join(addonDir, 'content.js'), contentJs, 'utf8');
+  if (stripDecorativeMedia) {
+    fs.writeFileSync(rulesPath, rulesJson, 'utf8');
+  } else if (fs.existsSync(rulesPath)) {
+    try {
+      fs.rmSync(rulesPath, { force: true });
+    } catch {
+      // ignore
+    }
+  }
   fs.writeFileSync(stampPath, sig, 'utf8');
   return addonDir;
 }
@@ -1096,6 +1203,22 @@ export function openFingerprintChromiumNormally(params: {
   const headless = Boolean(params.headless);
   const dataSaver = params.dataSaver ?? true;
 
+  const disableFeatures = [
+    'WebAuthentication',
+    'WebAuthn',
+    'Translate',
+    'MediaRouter',
+    'OptimizationHints',
+    'DialMediaRouteProvider',
+    ...(dataSaver
+      ? [
+          'AutofillServerCommunication',
+          'CertificateTransparencyComponentUpdater',
+          'InterestFeedContentSuggestions',
+        ]
+      : []),
+  ];
+
   const args: string[] = [
     `--user-data-dir=${params.profileDir}`,
     '--no-first-run',
@@ -1108,7 +1231,7 @@ export function openFingerprintChromiumNormally(params: {
     '--disable-background-timer-throttling',
     '--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows',
-    '--disable-features=WebAuthentication,WebAuthn,Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider',
+    `--disable-features=${disableFeatures.join(',')}`,
     '--webrtc-ip-handling-policy=disable_non_proxied_udp',
     '--enforce-webrtc-ip-permission-check',
   ];
@@ -1124,6 +1247,7 @@ export function openFingerprintChromiumNormally(params: {
   }
   if (dataSaver) {
     args.push(
+      '--disk-cache-size=67108864',
       '--disable-background-networking',
       '--safebrowsing-disable-auto-update',
       '--disable-component-update',
@@ -1235,7 +1359,10 @@ export async function closeFingerprintChromiumProcess(
  * pada profil worker Chromium/Fingerprint-Chromium, sambil mempertahankan pengaturan ekstensi
  * (`Local Extension Settings`, `Sync Extension Settings`, `Extension State`, `Extensions`).
  */
-export function wipeChromiumHistoryKeepExtensions(profileDir: string): void {
+export function wipeChromiumHistoryKeepExtensions(
+  profileDir: string,
+  options?: { keepStaticHttpCache?: boolean }
+): void {
   if (!profileDir || !fs.existsSync(profileDir)) return;
   const defaultDir = path.join(profileDir, 'Default');
   if (!fs.existsSync(defaultDir)) return;
@@ -1278,9 +1405,7 @@ export function wipeChromiumHistoryKeepExtensions(profileDir: string): void {
     'DIPS-shm',
     'QuotaManager',
     'QuotaManager-journal',
-    'Cache',
-    'Code Cache',
-    'GPUCache',
+    ...(!options?.keepStaticHttpCache ? ['Cache', 'Code Cache', 'GPUCache'] : []),
   ];
 
   for (const rel of targets) {

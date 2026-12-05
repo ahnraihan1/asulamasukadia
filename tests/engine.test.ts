@@ -69,6 +69,7 @@ import {
   createOrSyncMasterFirefoxProfile,
   getMasterCamoufoxProfileStatus,
   getMasterFirefoxProfileStatus,
+  harvestSafeStaticCache2EntriesAsync,
   hasRecentRobloxHomeVisit,
   hasRecentRobloxHomeVisitAsync,
   injectBundledCamoufoxExtensionsIntoProfile,
@@ -77,6 +78,7 @@ import {
   purgePoisonedRoblox301Cache,
   readRoblosecurityIfChangedAsync,
   readXpiManifestMetadata,
+  seedWorkerStaticCache2IfColdAsync,
   setWorkerLoopbackCookieInSqlite,
   wipeAllBrowserHistoryAndSiteDataKeepExtensions,
 } from '../src/server/services/firefoxManualCapture.js';
@@ -5986,6 +5988,179 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       } finally {
         WsrbSyncService.stopScheduler();
         await new Promise<void>((resolve) => mockWsrb.close(() => resolve()));
+      }
+    });
+
+    it('maximizes proxy data-saver across Chromium MV3 DNR, static cache retention, cache2 seeding, OCSP/telemetry blocking, and hedged exit-IP', async () => {
+      // 1) wipeChromiumHistoryKeepExtensions retains Cache/Code Cache/GPUCache when keepStaticHttpCache=true
+      const tmpChromProf = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-chrom-cache-keep-'));
+      try {
+        const defDir = path.join(tmpChromProf, 'Default');
+        fs.mkdirSync(path.join(defDir, 'Network'), { recursive: true });
+        fs.mkdirSync(path.join(defDir, 'Cache'), { recursive: true });
+        fs.mkdirSync(path.join(defDir, 'Code Cache'), { recursive: true });
+        fs.mkdirSync(path.join(defDir, 'GPUCache'), { recursive: true });
+        fs.mkdirSync(path.join(defDir, 'Local Storage'), { recursive: true });
+        fs.mkdirSync(path.join(defDir, 'IndexedDB'), { recursive: true });
+        fs.mkdirSync(path.join(defDir, 'Service Worker'), { recursive: true });
+        fs.mkdirSync(path.join(defDir, 'DIPS'), { recursive: true });
+        fs.writeFileSync(path.join(defDir, 'History'), 'hist', 'utf8');
+        fs.writeFileSync(path.join(defDir, 'Cookies'), 'ck', 'utf8');
+        fs.writeFileSync(path.join(defDir, 'Network', 'Cookies'), 'net-ck', 'utf8');
+        fs.writeFileSync(path.join(defDir, 'Cache', 'f_0001'), 'static-bundle', 'utf8');
+        fs.writeFileSync(path.join(defDir, 'Code Cache', 'js_0001'), 'bytecode', 'utf8');
+
+        wipeChromiumHistoryKeepExtensions(tmpChromProf, { keepStaticHttpCache: true });
+
+        expect(fs.existsSync(path.join(defDir, 'History'))).toBe(false);
+        expect(fs.existsSync(path.join(defDir, 'Cookies'))).toBe(false);
+        expect(fs.existsSync(path.join(defDir, 'Network', 'Cookies'))).toBe(false);
+        expect(fs.existsSync(path.join(defDir, 'Local Storage'))).toBe(false);
+        expect(fs.existsSync(path.join(defDir, 'IndexedDB'))).toBe(false);
+        expect(fs.existsSync(path.join(defDir, 'Service Worker'))).toBe(false);
+        expect(fs.existsSync(path.join(defDir, 'DIPS'))).toBe(false);
+        expect(fs.existsSync(path.join(defDir, 'Cache', 'f_0001'))).toBe(true);
+        expect(fs.existsSync(path.join(defDir, 'Code Cache', 'js_0001'))).toBe(true);
+        expect(fs.existsSync(path.join(defDir, 'GPUCache'))).toBe(true);
+
+        // Without keepStaticHttpCache, Cache & Code Cache are wiped
+        wipeChromiumHistoryKeepExtensions(tmpChromProf);
+        expect(fs.existsSync(path.join(defDir, 'Cache'))).toBe(false);
+        expect(fs.existsSync(path.join(defDir, 'Code Cache'))).toBe(false);
+      } finally {
+        fs.rmSync(tmpChromProf, { recursive: true, force: true });
+      }
+
+      // 2) Chromium MV3 RAGE addon: declarativeNetRequest rules.json + /home session rule 9001 when ON, clean when OFF
+      const chromOnDir = ensureChromiumRageAutofillAddon('http://127.0.0.1:4000', 31, true);
+      try {
+        const mfOn = JSON.parse(fs.readFileSync(path.join(chromOnDir, 'manifest.json'), 'utf8'));
+        expect(mfOn.permissions).toContain('declarativeNetRequest');
+        expect(mfOn.declarative_net_request?.rule_resources?.[0]?.path).toBe('rules.json');
+        const rules = JSON.parse(fs.readFileSync(path.join(chromOnDir, 'rules.json'), 'utf8')) as Array<any>;
+        expect(rules).toHaveLength(2);
+        expect(rules[0].action?.type).toBe('redirect');
+        expect(rules[0].condition?.requestDomains).toContain('images.rbxcdn.com');
+        expect(rules[0].condition?.resourceTypes).toEqual(['image', 'media']);
+        expect(rules[1].action?.type).toBe('modifyHeaders');
+        expect(rules[1].action?.requestHeaders?.map((h: any) => h.header)).toContain('if-none-match');
+        expect(rules[1].action?.responseHeaders?.map((h: any) => h.header)).toContain('etag');
+        expect(rules[1].condition?.excludedRequestDomains).toContain('cdn.foundation.roblox.com');
+
+        const bgOn = fs.readFileSync(path.join(chromOnDir, 'background.js'), 'utf8');
+        expect(bgOn).toContain('const STRIP_DECORATIVE_MEDIA = true;');
+        expect(bgOn).toContain('updateSessionRules');
+        expect(bgOn).toContain('id: 9001');
+        expect(() => new Function('chrome', 'fetch', 'AbortController', bgOn)).not.toThrow();
+
+        // Switching same worker to OFF removes declarative_net_request and rules.json
+        ensureChromiumRageAutofillAddon('http://127.0.0.1:4000', 31, false);
+        const mfOff = JSON.parse(fs.readFileSync(path.join(chromOnDir, 'manifest.json'), 'utf8'));
+        expect(mfOff.permissions).toEqual(['cookies']);
+        expect(mfOff.declarative_net_request).toBeUndefined();
+        expect(fs.existsSync(path.join(chromOnDir, 'rules.json'))).toBe(false);
+        const bgOff = fs.readFileSync(path.join(chromOnDir, 'background.js'), 'utf8');
+        expect(bgOff).toContain('const STRIP_DECORATIVE_MEDIA = false;');
+        expect(() => new Function('chrome', 'fetch', 'AbortController', bgOff)).not.toThrow();
+      } finally {
+        fs.rmSync(chromOnDir, { recursive: true, force: true });
+      }
+
+      // 3) Camoufox built-in addon has pre-proxy /home webRequest short-circuit guarded by liveCk
+      const camHomeDir = ensureCamoufoxRageAutofillAddon('http://127.0.0.1:4000', 32, true);
+      try {
+        const camBg = fs.readFileSync(path.join(camHomeDir, 'background.js'), 'utf8');
+        expect(camBg).toContain('webrequest_home_halt');
+        expect(camBg).toContain("return { redirectUrl: 'about:blank' };");
+        expect(camBg).toContain('*://www.roblox.com/home*');
+        expect(() => new Function('browser', 'fetch', camBg)).not.toThrow();
+      } finally {
+        fs.rmSync(camHomeDir, { recursive: true, force: true });
+      }
+
+      // 4) Cross-worker static CDN cache2 harvest & seed (allows js/css/foundation/fonts; rejects arkose/px/www/roblox.cn/Set-Cookie)
+      const tmpCacheRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-cache2-seed-'));
+      try {
+        const warmProf = path.join(tmpCacheRoot, 'warm_worker');
+        const coldProf = path.join(tmpCacheRoot, 'cold_worker');
+        const seedRoot = path.join(tmpCacheRoot, 'shared_seed');
+        const warmEntries = path.join(warmProf, 'cache2', 'entries');
+        fs.mkdirSync(warmEntries, { recursive: true });
+
+        const makeCacheEntry = (name: string, urlKey: string, extraMeta = '') => {
+          const payload = Buffer.alloc(400, 0x41);
+          const tail = Buffer.from(`\x00O^partitionKey=1:${urlKey}\x00${extraMeta}`, 'latin1');
+          fs.writeFileSync(path.join(warmEntries, name), Buffer.concat([payload, tail]));
+        };
+
+        makeCacheEntry('HASH_JS_OK', 'https://js.rbxcdn.com/app.bundle.js');
+        makeCacheEntry('HASH_CSS_OK', 'https://css.rbxcdn.com/main.css');
+        makeCacheEntry('HASH_FOUNDATION_OK', 'https://cdn.foundation.roblox.com/foundation.js');
+        makeCacheEntry('HASH_FONT_OK', 'https://fonts.gstatic.com/s/inter.woff2');
+        makeCacheEntry('HASH_SETCOOKIE_REJECT', 'https://js.rbxcdn.com/bad.js', 'set-cookie: track=1');
+        makeCacheEntry('HASH_ARKOSE_REJECT', 'https://roblox-api.arkoselabs.com/fc/api.js');
+        makeCacheEntry('HASH_PX_REJECT', 'https://client.px-cloud.net/init.js');
+        makeCacheEntry('HASH_WWW_REJECT', 'https://www.roblox.com/CreateAccount');
+        makeCacheEntry('HASH_CN_REJECT', 'https://www.roblox.cn/home');
+
+        const harvested = await harvestSafeStaticCache2EntriesAsync(warmProf, 'camoufox', seedRoot);
+        expect(harvested).toBe(4);
+
+        const seedEntriesDir = path.join(seedRoot, 'camoufox', 'entries');
+        expect(fs.existsSync(path.join(seedEntriesDir, 'HASH_JS_OK'))).toBe(true);
+        expect(fs.existsSync(path.join(seedEntriesDir, 'HASH_CSS_OK'))).toBe(true);
+        expect(fs.existsSync(path.join(seedEntriesDir, 'HASH_FOUNDATION_OK'))).toBe(true);
+        expect(fs.existsSync(path.join(seedEntriesDir, 'HASH_FONT_OK'))).toBe(true);
+        expect(fs.existsSync(path.join(seedEntriesDir, 'HASH_SETCOOKIE_REJECT'))).toBe(false);
+        expect(fs.existsSync(path.join(seedEntriesDir, 'HASH_ARKOSE_REJECT'))).toBe(false);
+        expect(fs.existsSync(path.join(seedEntriesDir, 'HASH_PX_REJECT'))).toBe(false);
+        expect(fs.existsSync(path.join(seedEntriesDir, 'HASH_WWW_REJECT'))).toBe(false);
+        expect(fs.existsSync(path.join(seedEntriesDir, 'HASH_CN_REJECT'))).toBe(false);
+
+        fs.mkdirSync(path.join(coldProf, 'cache2'), { recursive: true });
+        fs.writeFileSync(path.join(coldProf, 'cache2', 'index'), 'old-idx', 'utf8');
+        const seeded = await seedWorkerStaticCache2IfColdAsync(coldProf, 'camoufox', seedRoot);
+        expect(seeded).toBe(4);
+        expect(fs.existsSync(path.join(coldProf, 'cache2', 'entries', 'HASH_JS_OK'))).toBe(true);
+        expect(fs.existsSync(path.join(coldProf, 'cache2', 'index'))).toBe(false);
+      } finally {
+        fs.rmSync(tmpCacheRoot, { recursive: true, force: true });
+      }
+
+      // 5) New OCSP/CRL & non-signup telemetry hosts blocked when dataSaver=true, bypassed when dataSaver=false
+      for (const h of [
+        'ocsp.digicert.com',
+        'r3.o.lencr.org',
+        'ephemeralcounters.api.roblox.com',
+        'ads.roblox.com',
+        'componentupdater.googleapis.com',
+      ]) {
+        expect(isBlockedByDataSaver(h, { dataSaver: true })).toBe(true);
+        expect(isBlockedByDataSaver(h, { dataSaver: false })).toBe(false);
+      }
+
+      // 6) buildFirefoxDataSaverPrefs(true) disables OCSP & sets max_entry_size=8192
+      const ffSaverPrefs = buildFirefoxDataSaverPrefs(true);
+      expect(ffSaverPrefs).toContain('user_pref("security.OCSP.enabled", 0);');
+      expect(ffSaverPrefs).toContain('user_pref("browser.cache.disk.max_entry_size", 8192);');
+
+      // 7) resolveProxyExitIp sends only 1 request when primary responds fast (<100ms)
+      let fastProxyHitCount = 0;
+      const singleHitProxy = http.createServer((_req, res) => {
+        fastProxyHitCount++;
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('198.51.100.77\n');
+      });
+      await new Promise<void>((resolve) => singleHitProxy.listen(0, '127.0.0.1', () => resolve()));
+      try {
+        const sAddr = singleHitProxy.address();
+        const sPort = typeof sAddr === 'object' && sAddr ? sAddr.port : 0;
+        const resolvedIp = await resolveProxyExitIp(`http://127.0.0.1:${sPort}`, 3000);
+        expect(resolvedIp).toBe('198.51.100.77');
+        await new Promise((r) => setTimeout(r, 450));
+        expect(fastProxyHitCount).toBe(1);
+      } finally {
+        await new Promise<void>((resolve) => singleHitProxy.close(() => resolve()));
       }
     });
   });

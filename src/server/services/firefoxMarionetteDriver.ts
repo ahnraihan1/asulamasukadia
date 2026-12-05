@@ -1147,10 +1147,12 @@ export function buildFirefoxDataSaverPrefs(enabled = true): string[] {
     'user_pref("browser.sessionhistory.max_total_viewers", 0);',
     'user_pref("accessibility.force_disabled", 1);',
     'user_pref("media.autoplay.default", 5);',
-    // Cap disk cache ke 64 MB (cukup untuk semua aset statis JS/CSS/font Roblox ~15-25 MB, hemat 90%+ disk & cegah 30k+ file cache2)
+    // Matikan fetch OCSP/CRL sertifikat TLS lewat proxy (berjalan di layer NSS tanpa terlihat oleh JS/CAPTCHA)
+    'user_pref("security.OCSP.enabled", 0);',
+    // Cap disk cache ke 64 MB (entry maks 8 MB agar bundle JS besar Roblox ikut tersimpan & dipakai ulang antar-akun)
     'user_pref("browser.cache.disk.enable", true);',
     'user_pref("browser.cache.disk.capacity", 65536);',
-    'user_pref("browser.cache.disk.max_entry_size", 5120);',
+    'user_pref("browser.cache.disk.max_entry_size", 8192);',
     'user_pref("browser.cache.disk.smart_size.enabled", false);',
     'user_pref("browser.cache.check_doc_frequency", 3);',
     'user_pref("browser.cache.memory.enable", true);',

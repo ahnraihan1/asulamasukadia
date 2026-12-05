@@ -1020,6 +1020,22 @@ export async function launchChromeFingerprintAppCdp(params: {
   const dataSaver = params.dataSaver ?? true;
   const blockHeavyMedia = dataSaver ? (params.blockHeavyMedia ?? false) : false;
 
+  const disableFeatures = [
+    'WebAuthentication',
+    'WebAuthn',
+    'Translate',
+    'MediaRouter',
+    'OptimizationHints',
+    'DialMediaRouteProvider',
+    ...(dataSaver
+      ? [
+          'AutofillServerCommunication',
+          'CertificateTransparencyComponentUpdater',
+          'InterestFeedContentSuggestions',
+        ]
+      : []),
+  ];
+
   const args: string[] = [
     `--user-data-dir=${params.profileDir}`,
     '--remote-debugging-port=0',
@@ -1034,8 +1050,8 @@ export async function launchChromeFingerprintAppCdp(params: {
     '--disable-background-timer-throttling',
     '--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows',
-    '--disk-cache-size=33554432',
-    '--disable-features=WebAuthentication,WebAuthn,Translate,MediaRouter,OptimizationHints,DialMediaRouteProvider',
+    '--disk-cache-size=67108864',
+    `--disable-features=${disableFeatures.join(',')}`,
     '--webrtc-ip-handling-policy=disable_non_proxied_udp',
     '--enforce-webrtc-ip-permission-check',
     '--disable-quic',
@@ -1261,14 +1277,22 @@ export async function applyChromeFingerprintAndResetSession(
   }
 
   // Bersihkan seluruh cookie & origin storage Roblox/Arkose via CDP
+  // Saat dataSaver aktif, pertahankan HTTP disk cache untuk origin Roblox non-Arkose agar bundle statis tidak diunduh ulang
+  const robloxStorageTypes = dataSaver
+    ? 'appcache,cookies,file_systems,indexeddb,local_storage,service_workers,cache_storage,interest_groups,shared_storage,storage_buckets,websql'
+    : 'all';
   await session.cdp.send('Network.clearBrowserCookies').catch(() => {});
   await session.context.clearCookies().catch(() => {});
   await Promise.all(
-    ROBLOX_CDP_CLEAR_ORIGINS.map((origin) =>
-      session.cdp
-        .send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' })
-        .catch(() => {})
-    )
+    ROBLOX_CDP_CLEAR_ORIGINS.map((origin) => {
+      const isArkose = origin.includes('arkoselabs.com');
+      return session.cdp
+        .send('Storage.clearDataForOrigin', {
+          origin,
+          storageTypes: isArkose ? 'all' : robloxStorageTypes,
+        })
+        .catch(() => {});
+    })
   );
 
   // Hot-swap UA + Client Hints + Timezone + Locale + JS Fingerprint via CDP
@@ -1316,13 +1340,31 @@ export async function applyChromeFingerprintAndResetSession(
   if (dataSaver && !session.routeInstalled) {
     session.routeInstalled = true;
     await session.context
-      .route('**/*', (route) => {
+      .route('**/*', async (route) => {
         try {
           if (!session.dataSaver) {
             return route.continue();
           }
-          const reqUrl = route.request().url();
-          const resType = route.request().resourceType();
+          const req = route.request();
+          const reqUrl = req.url();
+          const resType = req.resourceType();
+          if (
+            resType === 'document' &&
+            /^https?:\/\/(?:www|web)\.roblox\.com\/(?:[a-z]{2}(?:-[a-z0-9]{2,6})?\/)?home(?:[/?#]|$)/i.test(
+              reqUrl
+            )
+          ) {
+            const cks = await session.context
+              .cookies(['https://www.roblox.com', 'https://roblox.com'])
+              .catch(() => []);
+            if (cks.some((c) => c.name === '.ROBLOSECURITY' && c.value.length > 20)) {
+              return route.fulfill({
+                status: 200,
+                contentType: 'text/html',
+                body: '<html><body style="background:#0b0b12"></body></html>',
+              });
+            }
+          }
           if (isDecorativeRobloxMediaUrl(reqUrl, resType)) {
             return route.fulfill({
               status: 200,
@@ -1338,6 +1380,20 @@ export async function applyChromeFingerprintAndResetSession(
             })
           ) {
             return route.abort();
+          }
+          if (
+            /(?:^|\.)(?:roblox\.com|arkoselabs\.com|funcaptcha\.com|px-cloud\.net|px-cdn\.net|px-client\.net|perimeterx\.net|humansecurity\.com|hsprotect\.net)$/i.test(
+              host
+            ) &&
+            host.toLowerCase() !== 'cdn.foundation.roblox.com'
+          ) {
+            const reqHeaders = req.headers();
+            if ('if-none-match' in reqHeaders || 'if-modified-since' in reqHeaders) {
+              const cleanedHeaders = { ...reqHeaders };
+              delete cleanedHeaders['if-none-match'];
+              delete cleanedHeaders['if-modified-since'];
+              return route.continue({ headers: cleanedHeaders });
+            }
           }
         } catch {
           // ignore non-standard URLs

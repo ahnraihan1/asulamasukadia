@@ -1647,12 +1647,12 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       <span>Mode Hemat Kuota Proxy (Disarankan)</span>
                     </label>
                     <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
-                      {proxyDataSaver ? 'POTONG ~80-90% DATA' : 'FULL PROXY (0 BLOKIR)'}
+                      {proxyDataSaver ? 'POTONG ~85-95% DATA' : 'FULL PROXY (0 BLOKIR)'}
                     </span>
                   </div>
                   <p className="pl-5 text-[11px] text-zinc-400 leading-relaxed">
                     {proxyDataSaver
-                      ? 'Hilangkan background gambar kolase CreateAccount & badge store (0-byte), blokir Google SafeBrowsing, Telemetry Mozilla, domain /home (catalog/groups/assetdelivery), bypass API solver (OMOcaptcha/YesCaptcha), & cache JS/CSS/font (CAPTCHA tetap aman).'
+                      ? 'Blokir gambar/media dekoratif 0-byte, potong navigasi /home sebelum melewati proxy setelah cookie tertangkap, cache JS/CSS/font lintas-akun & lintas-worker, matikan OCSP/CRL, blokir SafeBrowsing/Telemetry/domain /home, & bypass API solver (CAPTCHA tetap aman).'
                       : 'Mode Full Proxy aktif: 100% trafik (termasuk media, background, & API solver) lewat proxy tanpa blokir sama sekali. Hanya redirect /home pasca-signup yang tetap dihentikan otomatis.'}
                   </p>
 

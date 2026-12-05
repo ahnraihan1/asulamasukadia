@@ -181,6 +181,35 @@ export function ensureCamoufoxRageAutofillAddon(
     '        ],',
     "        types: ['image', 'media'],",
     '      },',
+    '      ["blocking"]',
+    '    );',
+    '    browser.webRequest.onBeforeRequest.addListener(',
+    '      async (details) => {',
+    '        try {',
+    '          const liveCk = lastPushedCookie || (await readRoblosecurityInBg());',
+    '          if (liveCk && liveCk.length > 20) {',
+    "            void pushCapturedCookieBg(liveCk, 'webrequest_home_halt');",
+    '            const wid = await resolveWorkerIdBg();',
+    "            fetch(API_BASE_URL + '/api/v1/registration/manual-home-signal', {",
+    "              method: 'POST',",
+    "              headers: { 'Content-Type': 'application/json' },",
+    "              credentials: 'include',",
+    "              body: JSON.stringify({ workerId: wid || 0, url: (details && details.url) || 'https://www.roblox.com/home', cookie: liveCk }),",
+    '            }).catch(() => {});',
+    "            return { redirectUrl: 'about:blank' };",
+    '          }',
+    '        } catch (_e) {}',
+    '        return {};',
+    '      },',
+    '      {',
+    '        urls: [',
+    "          '*://www.roblox.com/home*',",
+    "          '*://www.roblox.com/*/home*',",
+    "          '*://web.roblox.com/home*',",
+    "          '*://web.roblox.com/*/home*',",
+    '        ],',
+    "        types: ['main_frame'],",
+    '      },',
     "      ['blocking']",
     '    );',
     '  } catch (_e) {}',
@@ -398,8 +427,8 @@ export function serializeFirefoxPrefLine(key: string, value: unknown): string | 
 }
 
 const EXIT_IP_HTTP_ENDPOINTS = [
-  'http://api.ipify.org/',
   'http://checkip.amazonaws.com/',
+  'http://api.ipify.org/',
   'http://icanhazip.com/',
 ];
 
@@ -579,27 +608,61 @@ export async function resolveProxyExitIp(
   }
 
   const raceTimeout = Math.min(timeoutMs, 3200);
+  const hedgeDelayMs = Math.min(380, Math.max(120, Math.floor(raceTimeout / 3)));
   const ac = new AbortController();
   try {
     const primaryEndpoints = EXIT_IP_HTTP_ENDPOINTS.slice(0, 2);
     const raceWinner = await new Promise<string | null>((resolve) => {
-      let pending = primaryEndpoints.length;
+      let pending = 1;
       let won = false;
-      for (const endpoint of primaryEndpoints) {
+      let secondLaunched = false;
+      let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const finishWin = (ip: string | null) => {
+        if (won) return;
+        won = true;
+        if (hedgeTimer) {
+          clearTimeout(hedgeTimer);
+          hedgeTimer = null;
+        }
+        ac.abort();
+        resolve(ip);
+      };
+
+      const launchEndpoint = (endpoint: string) => {
         void fetchPlainHttpViaProxy(parsed, endpoint, raceTimeout, ac.signal).then((ip) => {
           if (won) return;
           if (ip) {
-            won = true;
-            ac.abort();
-            resolve(ip);
+            finishWin(ip);
             return;
           }
           pending--;
+          if (!secondLaunched && primaryEndpoints[1]) {
+            launchSecond();
+            return;
+          }
           if (pending <= 0) {
-            resolve(null);
+            finishWin(null);
           }
         });
+      };
+
+      const launchSecond = () => {
+        if (won || secondLaunched || !primaryEndpoints[1]) return;
+        secondLaunched = true;
+        if (hedgeTimer) {
+          clearTimeout(hedgeTimer);
+          hedgeTimer = null;
+        }
+        pending++;
+        launchEndpoint(primaryEndpoints[1]);
+      };
+
+      if (primaryEndpoints[1]) {
+        hedgeTimer = setTimeout(launchSecond, hedgeDelayMs);
+        hedgeTimer.unref?.();
       }
+      launchEndpoint(primaryEndpoints[0]);
     });
     if (raceWinner) return raceWinner;
   } finally {

@@ -152,10 +152,10 @@ export function openFirefoxNormally(params: {
       prefsLines.push(...buildFirefoxUniqueAccountFingerprintPrefs());
       prefsLines.push(...buildFirefoxMainPerfPrefs());
     }
-    prefsLines.push(...buildFirefoxDataSaverPrefs(dataSaver));
     if (isCamoufox) {
       prefsLines.push(...buildCamoufoxPerfPrefs());
     }
+    prefsLines.push(...buildFirefoxDataSaverPrefs(dataSaver));
     // Suntikkan chrome/userContent.css native agar background kolase CreateAccount hilang 0ms di Firefox & Camoufox
     syncFirefoxProfileUserContentCss(params.profileDir, dataSaver);
   }
@@ -1302,6 +1302,204 @@ export async function purgePoisonedRoblox301CacheAsync(profileDir: string): Prom
     );
   }
   return removed;
+}
+
+const SAFE_SHAREABLE_STATIC_CDN_HOST_RE =
+  /^(?:js|css)\.rbxcdn\.com$|^cdn\.foundation\.roblox\.com$|^fonts\.gstatic\.com$|^fonts\.googleapis\.com$/i;
+
+const SHARED_CACHE2_MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+const SHARED_CACHE2_MAX_SEED_FILES = 160;
+const SHARED_CACHE2_HARVEST_INTERVAL_MS = 10 * 60 * 1000;
+const lastSharedCache2HarvestAt = new Map<'firefox' | 'camoufox', number>();
+
+function getSharedStaticCache2EntriesDir(
+  engineKind: 'firefox' | 'camoufox',
+  customSeedRoot?: string
+): string {
+  const root = customSeedRoot
+    ? path.resolve(customSeedRoot)
+    : path.resolve(process.cwd(), 'data', 'shared_static_cdn_cache2');
+  return path.join(root, engineKind, 'entries');
+}
+
+function extractSafeShareableStaticCache2Host(tailBuf: Buffer, totalSize: number): string | null {
+  if (tailBuf.length === 0) return null;
+  if (shouldPurgeCache2Tail(tailBuf, totalSize)) return null;
+
+  let meta = '';
+  if (totalSize >= 8 && tailBuf.length >= 4) {
+    const metaStart = tailBuf.readUInt32BE(tailBuf.length - 4);
+    const metaLen = totalSize - metaStart;
+    if (metaStart > 0 && metaLen > 4 && metaLen <= tailBuf.length) {
+      meta = tailBuf.subarray(tailBuf.length - metaLen, tailBuf.length - 4).toString('latin1');
+    }
+  }
+  if (!meta) {
+    if (totalSize > 16384) return null;
+    meta = tailBuf.toString('latin1');
+  }
+
+  if (/set-cookie:/i.test(meta) || /roblox\.cn/i.test(meta)) {
+    return null;
+  }
+
+  const keyMatch = meta.match(/(O\^[^\x00]+|:[a-z]+:\/\/[^\x00\r\n]+)/i);
+  if (!keyMatch) return null;
+
+  const urlMatch = keyMatch[1].match(/:(https:\/\/([^/\x00\r\n\s:]+)[^\x00\r\n\s]*)/i);
+  if (!urlMatch) return null;
+
+  const host = urlMatch[2].toLowerCase();
+  return SAFE_SHAREABLE_STATIC_CDN_HOST_RE.test(host) ? host : null;
+}
+
+/**
+ * Memanen entri disk cache Firefox/Camoufox (`cache2/entries/`) yang murni berasal dari
+ * CDN statis aman (`js.rbxcdn.com`, `css.rbxcdn.com`, `cdn.foundation.roblox.com`,
+ * `fonts.gstatic.com`, `fonts.googleapis.com`) tanpa Set-Cookie, untuk dipakai ulang
+ * oleh worker lain yang `cache2/`-nya masih dingin.
+ */
+export async function harvestSafeStaticCache2EntriesAsync(
+  workerProfileDir: string,
+  engineKind: 'firefox' | 'camoufox',
+  customSeedRoot?: string
+): Promise<number> {
+  const srcEntriesDir = path.join(workerProfileDir, 'cache2', 'entries');
+  let srcNames: string[];
+  try {
+    srcNames = await fs.promises.readdir(srcEntriesDir);
+  } catch {
+    return 0;
+  }
+  if (srcNames.length === 0) return 0;
+
+  const seedEntriesDir = getSharedStaticCache2EntriesDir(engineKind, customSeedRoot);
+  await fs.promises.mkdir(seedEntriesDir, { recursive: true, mode: 0o700 });
+
+  let existingSeedNames: string[] = [];
+  try {
+    existingSeedNames = await fs.promises.readdir(seedEntriesDir);
+  } catch {
+    existingSeedNames = [];
+  }
+
+  if (!customSeedRoot) {
+    const lastAt = lastSharedCache2HarvestAt.get(engineKind) ?? 0;
+    if (
+      existingSeedNames.length >= 35 &&
+      Date.now() - lastAt < SHARED_CACHE2_HARVEST_INTERVAL_MS
+    ) {
+      return 0;
+    }
+  }
+
+  let totalSeedCount = existingSeedNames.length;
+  let harvested = 0;
+
+  for (let i = 0; i < srcNames.length; i++) {
+    if (totalSeedCount >= SHARED_CACHE2_MAX_SEED_FILES) break;
+    if (i > 0 && i % 32 === 0) {
+      await new Promise<void>((r) => setImmediate(r));
+    }
+    const name = srcNames[i];
+    const srcPath = path.join(srcEntriesDir, name);
+    try {
+      const st = await fs.promises.stat(srcPath);
+      if (!st.isFile() || st.size <= 256 || st.size > SHARED_CACHE2_MAX_ENTRY_BYTES) {
+        continue;
+      }
+      const tailBuf = await readTrailingBytesAsync(srcPath, st.size, CACHE2_TAIL_SCAN_BYTES);
+      const safeHost = extractSafeShareableStaticCache2Host(tailBuf, st.size);
+      if (!safeHost) continue;
+
+      const dstPath = path.join(seedEntriesDir, name);
+      let needCopy = true;
+      let existedBefore = false;
+      try {
+        const dstStat = await fs.promises.stat(dstPath);
+        existedBefore = true;
+        if (dstStat.isFile() && dstStat.size === st.size) {
+          needCopy = false;
+        }
+      } catch {
+        needCopy = true;
+      }
+      if (!needCopy) continue;
+
+      await fs.promises.copyFile(srcPath, dstPath);
+      harvested++;
+      if (!existedBefore) totalSeedCount++;
+    } catch {
+      // ignore vanished/locked cache entry
+    }
+  }
+
+  if (!customSeedRoot && (harvested > 0 || totalSeedCount >= 35)) {
+    lastSharedCache2HarvestAt.set(engineKind, Date.now());
+  }
+  return harvested;
+}
+
+/**
+ * Menyemai entri CDN statis aman (`js.rbxcdn.com`, `css.rbxcdn.com`, `cdn.foundation.roblox.com`,
+ * `fonts.gstatic.com`, `fonts.googleapis.com`) ke `cache2/entries/` profil worker yang masih dingin
+ * (< 8 file), lalu menghapus file indeks `cache2` agar Firefox/Camoufox mengindeks ulang saat startup.
+ */
+export async function seedWorkerStaticCache2IfColdAsync(
+  workerProfileDir: string,
+  engineKind: 'firefox' | 'camoufox',
+  customSeedRoot?: string
+): Promise<number> {
+  const dstCache2Dir = path.join(workerProfileDir, 'cache2');
+  const dstEntriesDir = path.join(dstCache2Dir, 'entries');
+
+  try {
+    const existingWorkerEntries = await fs.promises.readdir(dstEntriesDir);
+    if (existingWorkerEntries.length >= 8) {
+      return 0;
+    }
+  } catch {
+    // cold cache2/entries dir -> proceed to seed
+  }
+
+  const seedEntriesDir = getSharedStaticCache2EntriesDir(engineKind, customSeedRoot);
+  let seedNames: string[];
+  try {
+    seedNames = await fs.promises.readdir(seedEntriesDir);
+  } catch {
+    return 0;
+  }
+  if (seedNames.length === 0) return 0;
+
+  await fs.promises.mkdir(dstEntriesDir, { recursive: true, mode: 0o700 });
+
+  let seeded = 0;
+  for (let i = 0; i < seedNames.length; i++) {
+    if (i > 0 && i % 32 === 0) {
+      await new Promise<void>((r) => setImmediate(r));
+    }
+    const name = seedNames[i];
+    const srcPath = path.join(seedEntriesDir, name);
+    const dstPath = path.join(dstEntriesDir, name);
+    try {
+      if (fs.existsSync(dstPath)) continue;
+      const st = await fs.promises.stat(srcPath);
+      if (!st.isFile() || st.size <= 256 || st.size > SHARED_CACHE2_MAX_ENTRY_BYTES) continue;
+      await fs.promises.copyFile(srcPath, dstPath);
+      seeded++;
+    } catch {
+      // ignore transient copy error
+    }
+  }
+
+  if (seeded > 0) {
+    await Promise.all(
+      ['index', 'index.log', 'index.tmp'].map((idxFile) =>
+        fs.promises.rm(path.join(dstCache2Dir, idxFile), { force: true }).catch(() => {})
+      )
+    );
+  }
+  return seeded;
 }
 
 /**

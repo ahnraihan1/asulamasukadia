@@ -50,6 +50,7 @@ import {
   CustomFirefoxExtensionsInfo,
   getMasterCamoufoxProfileStatus,
   getMasterFirefoxProfileStatus,
+  harvestSafeStaticCache2EntriesAsync,
   hasOmoApiKeyInCamoufoxProfile,
   hasRecentRobloxHomeVisitAsync,
   injectCustomFirefoxExtensionsIntoProfile,
@@ -61,6 +62,7 @@ import {
   purgePoisonedRoblox301CacheAsync,
   readRoblosecurityFromProfile,
   readRoblosecurityIfChangedAsync,
+  seedWorkerStaticCache2IfColdAsync,
   setWorkerLoopbackCookieInSqlite,
   wipeAllBrowserHistoryAndSiteDataKeepExtensions,
 } from './firefoxManualCapture.js';
@@ -3664,10 +3666,27 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       if (!reusableChromeApp && (dataSaver || blockHeavyMedia)) {
         await context.addInitScript(buildStripDecorativeBgInitScript());
-        await context.route('**/*', (route) => {
+        await context.route('**/*', async (route) => {
           try {
             const reqUrl = route.request().url();
             const resType = route.request().resourceType();
+            if (
+              resType === 'document' &&
+              /^https?:\/\/(?:www|web)\.roblox\.com\/(?:[a-z]{2}(?:-[a-z0-9]{2,6})?\/)?home(?:[/?#]|$)/i.test(
+                reqUrl
+              )
+            ) {
+              const cks = await launched.context
+                .cookies(['https://www.roblox.com', 'https://roblox.com'])
+                .catch(() => []);
+              if (cks.some((c) => c.name === '.ROBLOSECURITY' && c.value.length > 20)) {
+                return route.fulfill({
+                  status: 200,
+                  contentType: 'text/html',
+                  body: '<html><body style="background:#0b0b12"></body></html>',
+                });
+              }
+            }
             if (isDecorativeRobloxMediaUrl(reqUrl, resType)) {
               return route.fulfill({
                 status: 200,
@@ -4178,8 +4197,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
     const effectiveProxyUrl = localBridge ? localBridge.url : proxy ? proxy.server : null;
 
-    // 2) Bersihkan 100% history/cookie/storage situs + siapkan ekstensi MV3 (OMOcaptcha + Violentmonkey + RAGE Autofill w<N>)
-    wipeChromiumHistoryKeepExtensions(fpProfileDir);
+    // 2) Bersihkan 100% history/cookie/storage situs (pertahankan HTTP disk cache statis saat Mode Hemat Kuota ON) + siapkan ekstensi MV3
+    wipeChromiumHistoryKeepExtensions(fpProfileDir, { keepStaticHttpCache: dataSaver });
     const bundledChromExt = ensureBundledChromiumExtensionsPrepared(
       this.getSavedCamoufoxOmoKeyRaw()
     );
@@ -4371,7 +4390,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         launchedHandle = null;
         this.activeFingerprintChromiumHandles.delete(workerId);
         await closeFingerprintChromiumProcess(handleToClose, fpProfileDir);
-        wipeChromiumHistoryKeepExtensions(fpProfileDir);
+        const isChinaErr = Boolean(fastErrorReason && /roblox\.cn|ip china/i.test(fastErrorReason));
+        wipeChromiumHistoryKeepExtensions(fpProfileDir, {
+          keepStaticHttpCache: dataSaver && !isChinaErr,
+        });
         return this.updateStatus(candidate.id, {
           status: fastErrorReason ? 'ERROR' : timedOut ? 'TIMEOUT' : 'CANCELED',
           message: fastErrorReason
@@ -4412,7 +4434,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       });
 
       this.appendExportFile(formattedLine);
-      wipeChromiumHistoryKeepExtensions(fpProfileDir);
+      wipeChromiumHistoryKeepExtensions(fpProfileDir, { keepStaticHttpCache: dataSaver });
 
       return this.updateStatus(candidate.id, {
         status: 'COMPLETED',
@@ -4429,7 +4451,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         this.activeFingerprintChromiumHandles.delete(workerId);
         await closeFingerprintChromiumProcess(h, fpProfileDir).catch(() => {});
       }
-      wipeChromiumHistoryKeepExtensions(fpProfileDir);
+      wipeChromiumHistoryKeepExtensions(fpProfileDir, { keepStaticHttpCache: dataSaver });
       return this.updateStatus(candidate.id, {
         status: 'ERROR',
         message: err instanceof Error ? err.message : String(err),
@@ -4621,6 +4643,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         }
         // Suntikkan ekstensi .xpi drop-in dari data/firefox_extensions/ ke profil worker sebelum dibuka
         injectCustomFirefoxExtensionsIntoProfile(profileDirToUse);
+        if (dataSaver) {
+          await seedWorkerStaticCache2IfColdAsync(
+            profileDirToUse,
+            isCamoufox ? 'camoufox' : 'firefox'
+          ).catch(() => 0);
+        }
         await new Promise<void>((r) => setImmediate(r));
         return baseline;
       }
@@ -5103,6 +5131,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       } else {
         await new Promise((r) => setTimeout(r, 100));
         await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
+      }
+      if (useSyncWorkerProfile && dataSaver) {
+        await harvestSafeStaticCache2EntriesAsync(
+          profileDirToUse,
+          isCamoufox ? 'camoufox' : 'firefox'
+        ).catch(() => 0);
       }
 
       return this.updateStatus(candidate.id, {
