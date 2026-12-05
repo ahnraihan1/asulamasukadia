@@ -650,6 +650,7 @@ const batchStartSchema = z.object({
   proxyStickyMode: z.enum(['SESSION_ID', 'STICKY_PORT']).optional().default('SESSION_ID'),
   proxyDistributionMode: z.enum(['WORKER_GROUP', 'RANDOM']).optional().default('WORKER_GROUP'),
   homeRedirectMode: z.enum(['WAIT_3S', 'BLOCK_INSTANT']).optional().default('WAIT_3S'),
+  postHomeRedirectToGame: z.boolean().optional().default(false),
   autoDepositToDiscord: z.boolean().optional(),
 });
 
@@ -1101,9 +1102,16 @@ apiV1Router.get(
     const batchCfg = BrowserAssistService.getBatchState().config;
     const stripDecorativeBg = batchCfg?.proxyDataSaver ?? true;
     const homeRedirectMode = batchCfg?.homeRedirectMode ?? 'WAIT_3S';
+    const postHomeRedirectToGame = Boolean(batchCfg?.postHomeRedirectToGame);
     res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-    res.send(buildManualUserscriptSource(apiBaseUrl, { stripDecorativeBg, homeRedirectMode }));
+    res.send(
+      buildManualUserscriptSource(apiBaseUrl, {
+        stripDecorativeBg,
+        homeRedirectMode,
+        postHomeRedirectToGame,
+      })
+    );
   })
 );
 
@@ -1155,6 +1163,19 @@ apiV1Router.post(
       BrowserAssistService.notifyManualCookieCaptured(workerId, body.cookie);
     }
     BrowserAssistService.notifyManualHomeRedirect(workerId);
+    res.json({ success: true, data: { received: true, workerId: workerId ?? 0 } });
+  })
+);
+
+apiV1Router.post(
+  '/registration/manual-game-signal',
+  asyncHandler((req, res) => {
+    if (!isLoopbackRequest(req)) {
+      throw new ApiError(403, 'FORBIDDEN_NON_LOOPBACK', 'Signal endpoint only accessible on loopback');
+    }
+    const body = (req.body ?? {}) as { workerId?: unknown };
+    const workerId = resolveManualWorkerId(req, body.workerId);
+    BrowserAssistService.notifyManualGameRedirect(workerId);
     res.json({ success: true, data: { received: true, workerId: workerId ?? 0 } });
   })
 );

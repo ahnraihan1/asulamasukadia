@@ -95,6 +95,8 @@ import {
 } from '../src/server/services/windowTiling.js';
 import {
   HOME_REDIRECT_HALT_DELAY_MS,
+  POST_HOME_REDIRECT_DWELL_MS,
+  POST_HOME_REDIRECT_URL,
   ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN,
   buildManualUserscriptSource,
   buildStripDecorativeBgInitScript,
@@ -916,7 +918,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         .get('/api/v1/registration/rage-autofill.user.js')
         .set('Host', '127.0.0.1:4000');
       expect(res.status).toBe(200);
-      expect(res.text).toContain('1.6.0');
+      expect(res.text).toContain('1.6.1');
       expect(res.text).toContain('document-start');
       expect(res.text).toContain('window.stop()');
       expect(res.text).not.toContain('rw=');
@@ -2426,9 +2428,9 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         await new Promise<void>((resolve) => mockServer.close(() => resolve()));
       }
 
-      // 2) Verify userscript v1.6.0 includes 0-reflow modal-only error watcher, username mutation sync, roblox.cn fast-abort, & pushState hook
+      // 2) Verify userscript v1.6.1 includes 0-reflow modal-only error watcher, username mutation sync, roblox.cn fast-abort, & pushState hook
       const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.6.0');
+      expect(us).toContain('@version      1.6.1');
       expect(us).toContain('https://www.roblox.cn/*');
       expect(us).toContain('manual-error-signal');
       expect(us).toContain('manual-username-update');
@@ -5493,7 +5495,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
 
         // 18) Brazilian Portuguese (pt-BR) Violentmonkey @match (/pt root), buttons, modal & Step 2 error handling
         const ptUs = buildManualUserscriptSource('http://127.0.0.1:4000');
-        expect(ptUs).toContain('@version      1.6.0');
+        expect(ptUs).toContain('@version      1.6.1');
         expect(ptUs).toContain('@updateURL    http://127.0.0.1:4000/api/v1/registration/rage-autofill.user.js');
         expect(ptUs).toContain('// @match        https://www.roblox.com/*');
         expect(ptUs).toContain('button[aria-label="Continuar"]');
@@ -5533,41 +5535,58 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       // 3. Firefox Data Saver prefs return empty when OFF
       expect(buildFirefoxDataSaverPrefs(false)).toEqual([]);
 
-      // 4. Userscript, watcher, & addons support both WAIT_3S (default) and BLOCK_INSTANT /home modes
+      // 4. Userscript, watcher, & addons support both WAIT_3S (default) and BLOCK_INSTANT /home modes + optional Adopt Me 5s redirect
       expect(HOME_REDIRECT_HALT_DELAY_MS).toBe(3000);
       expect(BrowserAssistService.HOME_REDIRECT_DWELL_MS).toBe(3000);
+      expect(POST_HOME_REDIRECT_URL).toBe('https://www.roblox.com/id/games/920587237/Adopt-Me');
+      expect(POST_HOME_REDIRECT_DWELL_MS).toBe(5000);
+      expect(BrowserAssistService.POST_HOME_GAME_URL).toBe(
+        'https://www.roblox.com/id/games/920587237/Adopt-Me'
+      );
+      expect(BrowserAssistService.POST_HOME_GAME_DWELL_MS).toBe(5000);
+
       const usOff = buildManualUserscriptSource('http://127.0.0.1:4000', { stripDecorativeBg: false });
       expect(usOff).toContain('var RAGE_STRIP_BG_ENABLED = false;');
       expect(usOff).toContain('var HOME_HALT_DELAY_MS = 3000;');
+      expect(usOff).toContain('var POST_HOME_GAME_DWELL_MS = 5000;');
       expect(usOff).toContain("var RAGE_HOME_REDIRECT_MODE = 'WAIT_3S';");
+      expect(usOff).toContain('var RAGE_POST_HOME_GAME_ENABLED = false;');
+      expect(usOff).toContain('https://www.roblox.com/id/games/920587237/Adopt-Me');
+      expect(usOff).toContain('manual-game-signal');
       expect(usOff).toContain('function haltHomeAndSignal()');
       expect(usOff).toContain('manual-home-signal');
       expect(usOff).toContain("resolveHomeRedirectMode() === 'BLOCK_INSTANT'");
       expect(usOff).toContain('}, HOME_HALT_DELAY_MS);');
       expect(() => new Function('GM_xmlhttpRequest', usOff)).not.toThrow();
 
-      const usBlock = buildManualUserscriptSource('http://127.0.0.1:4000', {
+      const usBlockAndGame = buildManualUserscriptSource('http://127.0.0.1:4000', {
         stripDecorativeBg: false,
         homeRedirectMode: 'BLOCK_INSTANT',
+        postHomeRedirectToGame: true,
       });
-      expect(usBlock).toContain("var RAGE_HOME_REDIRECT_MODE = 'BLOCK_INSTANT';");
-      expect(() => new Function('GM_xmlhttpRequest', usBlock)).not.toThrow();
+      expect(usBlockAndGame).toContain("var RAGE_HOME_REDIRECT_MODE = 'BLOCK_INSTANT';");
+      expect(usBlockAndGame).toContain('var RAGE_POST_HOME_GAME_ENABLED = true;');
+      expect(() => new Function('GM_xmlhttpRequest', usBlockAndGame)).not.toThrow();
 
-      const watcherWait = buildChromiumWatcherContentScript('WAIT_3S');
+      const watcherWait = buildChromiumWatcherContentScript('WAIT_3S', false);
       expect(watcherWait).toContain('var HOME_HALT_DELAY_MS = 3000;');
+      expect(watcherWait).toContain('var POST_HOME_GAME_DWELL_MS = 5000;');
       expect(watcherWait).toContain("var RAGE_HOME_REDIRECT_MODE = 'WAIT_3S';");
+      expect(watcherWait).toContain('var RAGE_POST_HOME_GAME_ENABLED = false;');
       expect(watcherWait).toContain("resolveHomeMode() === 'BLOCK_INSTANT'");
       expect(() => new Function(watcherWait)).not.toThrow();
 
-      const watcherBlock = buildChromiumWatcherContentScript('BLOCK_INSTANT');
-      expect(watcherBlock).toContain("var RAGE_HOME_REDIRECT_MODE = 'BLOCK_INSTANT';");
-      expect(() => new Function(watcherBlock)).not.toThrow();
+      const watcherBlockGame = buildChromiumWatcherContentScript('BLOCK_INSTANT', true);
+      expect(watcherBlockGame).toContain("var RAGE_HOME_REDIRECT_MODE = 'BLOCK_INSTANT';");
+      expect(watcherBlockGame).toContain('var RAGE_POST_HOME_GAME_ENABLED = true;');
+      expect(() => new Function(watcherBlockGame)).not.toThrow();
 
       const camAddonOff = ensureCamoufoxRageAutofillAddon(
         'http://127.0.0.1:4000',
         12,
         false,
-        'BLOCK_INSTANT'
+        'BLOCK_INSTANT',
+        true
       );
       const bgOff = fs.readFileSync(path.join(camAddonOff, 'background.js'), 'utf8');
       const contentOff = fs.readFileSync(path.join(camAddonOff, 'content.js'), 'utf8');
@@ -5576,22 +5595,26 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(contentOff).toContain('function haltHomeAndSignal()');
       expect(contentOff).toContain('var HOME_HALT_DELAY_MS = 3000;');
       expect(contentOff).toContain("var RAGE_HOME_REDIRECT_MODE = 'BLOCK_INSTANT';");
+      expect(contentOff).toContain('var RAGE_POST_HOME_GAME_ENABLED = true;');
 
       const chromAddonBlock = ensureChromiumRageAutofillAddon(
         'http://127.0.0.1:4000',
         12,
         false,
-        'BLOCK_INSTANT'
+        'BLOCK_INSTANT',
+        true
       );
       try {
         const chromContent = fs.readFileSync(path.join(chromAddonBlock, 'content.js'), 'utf8');
         expect(chromContent).toContain("var RAGE_HOME_REDIRECT_MODE = 'BLOCK_INSTANT';");
+        expect(chromContent).toContain('var RAGE_POST_HOME_GAME_ENABLED = true;');
       } finally {
         fs.rmSync(chromAddonBlock, { recursive: true, force: true });
       }
     });
 
-    it('waits for /home redirect and dwells before closing browser via waitManualHomeRedirectAndDwell', async () => {
+    it('waits for /home and optional Adopt Me redirect signals and dwells before closing browser', async () => {
+      const app = createApp();
       const workerId = 77;
       const sessionStartMs = Date.now();
       let waitingNotified = 0;
@@ -5626,6 +5649,38 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         });
         expect(fastRes.reachedHome).toBe(true);
         expect(fastRes.waitedMs).toBeLessThan(100);
+
+        // Uji sinyal redirect ke Adopt Me via loopback endpoint /api/v1/registration/manual-game-signal + dwell
+        const gameSessionStart = Date.now();
+        let landedGameNotified = 0;
+        let gameSigStatus = 0;
+        const gameSigTimer = setTimeout(() => {
+          void request(app)
+            .post('/api/v1/registration/manual-game-signal')
+            .set('Host', '127.0.0.1:4000')
+            .send({ workerId: 78, url: POST_HOME_REDIRECT_URL })
+            .then((r) => {
+              gameSigStatus = r.status;
+            });
+        }, 60);
+        try {
+          const gameRes = await BrowserAssistService.waitManualPostHomeGameAndDwell({
+            workerId: 78,
+            sessionStartMs: gameSessionStart,
+            allowGlobalFallback: false,
+            dwellMs: 180,
+            maxWaitGameMs: 1500,
+            onLandedGame: () => {
+              landedGameNotified++;
+            },
+          });
+          expect(gameSigStatus).toBe(200);
+          expect(gameRes.reachedGame).toBe(true);
+          expect(gameRes.waitedMs).toBeGreaterThanOrEqual(210);
+          expect(landedGameNotified).toBe(1);
+        } finally {
+          clearTimeout(gameSigTimer);
+        }
       } finally {
         clearTimeout(timer);
       }

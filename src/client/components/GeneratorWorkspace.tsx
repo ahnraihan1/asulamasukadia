@@ -139,6 +139,8 @@ interface GeneratorWorkspaceProps {
   setProxyDistributionMode: (v: ProxyDistributionMode) => void;
   homeRedirectMode: HomeRedirectMode;
   setHomeRedirectMode: (v: HomeRedirectMode) => void;
+  postHomeRedirectToGame: boolean;
+  setPostHomeRedirectToGame: (v: boolean) => void;
   onExpandStickyPorts: () => void;
   onSaveProxyConfig: () => void;
   genLoading: boolean;
@@ -266,6 +268,8 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setProxyDistributionMode,
     homeRedirectMode,
     setHomeRedirectMode,
+    postHomeRedirectToGame,
+    setPostHomeRedirectToGame,
     onExpandStickyPorts,
     onSaveProxyConfig,
     genLoading,
@@ -802,6 +806,47 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     {homeRedirectMode === 'BLOCK_INSTANT'
                       ? 'Blokir Instan (seperti sebelumnya): langsung hentikan pemuatan /home (window.stop → about:blank) & tutup browser seketika saat .ROBLOSECURITY tertangkap (lebih hemat kuota & cepat).'
                       : 'Direct ke /home (~3 detik): biarkan halaman /home termuat normal selama ~3 detik setelah signup sebelum menghentikan halaman & menutup browser.'}
+                  </div>
+
+                  {/* Opsi Lanjutan: Redirect ke Adopt Me (5 detik) */}
+                  <div className="pt-2 mt-1 border-t border-zinc-800/70 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 font-mono text-[11px] font-semibold text-cyan-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={postHomeRedirectToGame}
+                          onChange={(e) => setPostHomeRedirectToGame(e.target.checked)}
+                          className="accent-cyan-400 rounded"
+                        />
+                        <span>Setelah /home, redirect ke Adopt Me &amp; tunggu 5 detik</span>
+                      </label>
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
+                          postHomeRedirectToGame
+                            ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/40'
+                            : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
+                        }`}
+                      >
+                        {postHomeRedirectToGame ? 'AKTIF (5 DTK)' : 'NONAKTIF'}
+                      </span>
+                    </div>
+                    <div className="pl-5 font-mono text-[10px] text-zinc-400 leading-relaxed">
+                      {postHomeRedirectToGame ? (
+                        <>
+                          Alur:{' '}
+                          <span className="text-emerald-300">
+                            {homeRedirectMode === 'BLOCK_INSTANT' ? '/home (langsung lanjut)' : '/home (~3 dtk)'}
+                          </span>{' '}
+                          →{' '}
+                          <code className="text-cyan-300">
+                            https://www.roblox.com/id/games/920587237/Adopt-Me
+                          </code>{' '}
+                          → <span className="text-cyan-200">tunggu 5 detik</span> → tutup browser.
+                        </>
+                      ) : (
+                        'Nonaktif: browser berhenti di tahap /home sesuai mode di atas.'
+                      )}
+                    </div>
                   </div>
                 </div>
 

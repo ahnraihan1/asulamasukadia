@@ -165,6 +165,9 @@ export function App() {
   const [homeRedirectMode, setHomeRedirectMode] = useState<HomeRedirectMode>(() =>
     savedCfg.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S'
   );
+  const [postHomeRedirectToGame, setPostHomeRedirectToGame] = useState<boolean>(() =>
+    Boolean(savedCfg.postHomeRedirectToGame)
+  );
   const [autoSplitWindow, setAutoSplitWindow] = useState<boolean>(
     () => savedCfg.autoSplitWindow ?? true
   );
@@ -1489,6 +1492,7 @@ export function App() {
           proxyStickyMode,
           proxyDistributionMode,
           homeRedirectMode,
+          postHomeRedirectToGame,
           autoSplitWindow,
           windowSplitMode,
           workerTimeoutSeconds,
@@ -1526,6 +1530,7 @@ export function App() {
     proxyStickyMode,
     proxyDistributionMode,
     homeRedirectMode,
+    postHomeRedirectToGame,
     autoSplitWindow,
     windowSplitMode,
     workerTimeoutSeconds,
@@ -2520,6 +2525,7 @@ export function App() {
             proxyStickyMode,
             proxyDistributionMode,
             homeRedirectMode,
+            postHomeRedirectToGame,
             autoSplitWindow,
             windowSplitMode,
             workerTimeoutSeconds,
@@ -2580,6 +2586,7 @@ export function App() {
           proxyStickyMode,
           proxyDistributionMode,
           homeRedirectMode,
+          postHomeRedirectToGame,
           autoSplitWindow,
           windowSplitMode,
           workerTimeoutSeconds,
@@ -3354,6 +3361,8 @@ export function App() {
           setProxyDistributionMode={setProxyDistributionMode}
           homeRedirectMode={homeRedirectMode}
           setHomeRedirectMode={setHomeRedirectMode}
+          postHomeRedirectToGame={postHomeRedirectToGame}
+          setPostHomeRedirectToGame={setPostHomeRedirectToGame}
           onExpandStickyPorts={() => void handleExpandStickyPorts()}
           onSaveProxyConfig={() => void handleSaveProxyConfig()}
           genLoading={genLoading}

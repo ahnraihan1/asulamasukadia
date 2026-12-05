@@ -30,6 +30,14 @@ export type HomeRedirectMode = 'WAIT_3S' | 'BLOCK_INSTANT';
 export const HOME_REDIRECT_HALT_DELAY_MS = 3000;
 
 /**
+ * URL halaman game Roblox (Adopt Me) untuk redirect opsional setelah `/home`
+ * beserta durasi tunggu 5 detik setelah sampai di halaman game tersebut.
+ */
+export const POST_HOME_REDIRECT_URL = 'https://www.roblox.com/id/games/920587237/Adopt-Me';
+export const POST_HOME_REDIRECT_GAME_ID = '920587237';
+export const POST_HOME_REDIRECT_DWELL_MS = 5000;
+
+/**
  * Skrip JS murni (ES2020) hasil inspeksi langsung DOM https://www.roblox.com/CreateAccount.
  * Mendukung dua variasi UI Roblox:
  *  - V2 (Radix Combobox + Continue -> #signup-v2-password + button[aria-label="Add password"])
@@ -1489,16 +1497,21 @@ export function buildStripDecorativeBgInitScript(): string {
  */
 export function buildManualUserscriptSource(
   bridgeBaseUrl = 'http://127.0.0.1:4000',
-  options?: { stripDecorativeBg?: boolean; homeRedirectMode?: HomeRedirectMode }
+  options?: {
+    stripDecorativeBg?: boolean;
+    homeRedirectMode?: HomeRedirectMode;
+    postHomeRedirectToGame?: boolean;
+  }
 ): string {
   const cleanBase = bridgeBaseUrl.replace(/\/+$/, '');
   const stripDecorativeBg = options?.stripDecorativeBg ?? true;
   const homeRedirectMode: HomeRedirectMode =
     options?.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
+  const postHomeRedirectToGame = Boolean(options?.postHomeRedirectToGame);
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.6.0
+// @version      1.6.1
 // @updateURL    ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @downloadURL  ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @description  Isi otomatis form CreateAccount Roblox per-worker (1x klik anti double-submit, 0-reflow modal/error watcher, sync mutasi username, toleran proxy lambat & multi-bahasa termasuk PT-BR /pt)
@@ -1636,14 +1649,15 @@ export function buildManualUserscriptSource(
   }
 
   // Guard jalur halaman: karena @match mencakup https://www.roblox.com/* (untuk /pt, /es, /, dll.),
-  // jalankan skrip HANYA pada halaman signup/CreateAccount, /home, atau redirect roblox.cn
+  // jalankan skrip HANYA pada halaman signup/CreateAccount, /home, halaman game pasca-/home, atau redirect roblox.cn
   var curPath = location.pathname || '/';
   var isRobloxCnHost = /(?:^|\\.)roblox\\.cn$/i.test(location.hostname);
   var isHomePath = /(?:^|\\/)home(?:\\/|$)/i.test(curPath);
+  var isPostHomeGamePath = /(?:^|\\/)games\\/${POST_HOME_REDIRECT_GAME_ID}(?:\\/|$)/i.test(curPath);
   var isSignupPath =
     /createaccount|signup/i.test(curPath) ||
     /^\\/(?:[a-z]{2}(?:-[a-z]{2,4})?\\/?)?$/i.test(curPath);
-  if (!isRobloxCnHost && !isHomePath && !isSignupPath) {
+  if (!isRobloxCnHost && !isHomePath && !isPostHomeGamePath && !isSignupPath) {
     return;
   }
 
@@ -1660,7 +1674,7 @@ export function buildManualUserscriptSource(
   // hilangkan gambar latar kolase game & badge store di CreateAccount / landing signup sejak document_start
   var RAGE_STRIP_BG_ENABLED = ${stripDecorativeBg ? 'true' : 'false'};
   try {
-    if (RAGE_STRIP_BG_ENABLED && isSignupPath && !isHomePath && !document.getElementById('rage-strip-bg-style')) {
+    if (RAGE_STRIP_BG_ENABLED && isSignupPath && !isHomePath && !isPostHomeGamePath && !document.getElementById('rage-strip-bg-style')) {
       var bgStyle = document.createElement('style');
       bgStyle.id = 'rage-strip-bg-style';
       bgStyle.textContent = ${JSON.stringify(ROBLOX_STRIP_DECORATIVE_BG_CSS)};
@@ -1701,7 +1715,10 @@ export function buildManualUserscriptSource(
 
   var spaHomeWatch = null;
   var HOME_HALT_DELAY_MS = ${HOME_REDIRECT_HALT_DELAY_MS};
+  var POST_HOME_GAME_URL = ${JSON.stringify(POST_HOME_REDIRECT_URL)};
+  var POST_HOME_GAME_DWELL_MS = ${POST_HOME_REDIRECT_DWELL_MS};
   var RAGE_HOME_REDIRECT_MODE = '${homeRedirectMode}';
+  var RAGE_POST_HOME_GAME_ENABLED = ${postHomeRedirectToGame ? 'true' : 'false'};
 
   function resolveHomeRedirectMode() {
     try {
@@ -1709,6 +1726,38 @@ export function buildManualUserscriptSource(
       if (stored === 'BLOCK_INSTANT' || stored === 'WAIT_3S') return stored;
     } catch (_e) {}
     return RAGE_HOME_REDIRECT_MODE;
+  }
+
+  function resolvePostHomeRedirectToGame() {
+    try {
+      var stored = window.sessionStorage.getItem('rage_post_home_game');
+      if (stored === '1') return true;
+      if (stored === '0') return false;
+    } catch (_e) {}
+    return RAGE_POST_HOME_GAME_ENABLED;
+  }
+
+  function handlePostHomeGameAndSignal() {
+    if (homeHalted) return;
+    homeHalted = true;
+    if (spaHomeWatch) {
+      clearInterval(spaHomeWatch);
+      spaHomeWatch = null;
+    }
+    var gameWid = resolveWorkerId() || initialWorkerId;
+    try {
+      GM_xmlhttpRequest({
+        method: 'POST',
+        url: '${cleanBase}/api/v1/registration/manual-game-signal',
+        headers: { 'Content-Type': 'application/json' },
+        data: JSON.stringify({ workerId: gameWid ? Number(gameWid) : 0, url: location.href })
+      });
+    } catch (_e) {}
+    // Tunggu 5 detik di halaman game Adopt Me sebelum berhenti & pindah ke about:blank
+    setTimeout(function() {
+      try { window.stop(); } catch (_e) {}
+      try { window.location.replace('about:blank'); } catch (_e) {}
+    }, POST_HOME_GAME_DWELL_MS);
   }
 
   function haltHomeAndSignal() {
@@ -1727,20 +1776,32 @@ export function buildManualUserscriptSource(
         data: JSON.stringify({ workerId: homeWid ? Number(homeWid) : 0, url: location.href })
       });
     } catch (_e) {}
+    var goAdoptMe = resolvePostHomeRedirectToGame();
     if (resolveHomeRedirectMode() === 'BLOCK_INSTANT') {
-      // Mode Blokir /home Instan: stop parsing /home & pindah ke about:blank dalam ~80ms
+      // Mode Blokir /home Instan: stop parsing /home & pindah ke Adopt Me (bila aktif) atau about:blank dalam ~80ms
       try { window.stop(); } catch (_e) {}
       setTimeout(function() {
         try { window.stop(); } catch (_e) {}
-        try { window.location.replace('about:blank'); } catch (_e) {}
+        try { window.location.replace(goAdoptMe ? POST_HOME_GAME_URL : 'about:blank'); } catch (_e) {}
       }, 80);
     } else {
-      // Mode Direct ke /home (~3 detik): biarkan /home termuat normal dahulu, baru hentikan & pindah ke about:blank
+      // Mode Direct ke /home (~3 detik): biarkan /home termuat normal dahulu, lalu redirect ke Adopt Me (bila aktif) atau about:blank
       setTimeout(function() {
-        try { window.stop(); } catch (_e) {}
-        try { window.location.replace('about:blank'); } catch (_e) {}
+        if (goAdoptMe) {
+          try { window.location.replace(POST_HOME_GAME_URL); } catch (_e) {}
+        } else {
+          try { window.stop(); } catch (_e) {}
+          try { window.location.replace('about:blank'); } catch (_e) {}
+        }
       }, HOME_HALT_DELAY_MS);
     }
+  }
+
+  if (isPostHomeGamePath) {
+    if (resolvePostHomeRedirectToGame()) {
+      handlePostHomeGameAndSignal();
+    }
+    return;
   }
 
   if (/\\/home/i.test(location.pathname)) {
@@ -1931,6 +1992,14 @@ export function buildManualUserscriptSource(
           }
           if (t.homeRedirectMode === 'BLOCK_INSTANT' || t.homeRedirectMode === 'WAIT_3S') {
             try { window.sessionStorage.setItem('rage_home_mode', t.homeRedirectMode); } catch (_e) {}
+          }
+          if (typeof t.postHomeRedirectToGame === 'boolean') {
+            try {
+              window.sessionStorage.setItem(
+                'rage_post_home_game',
+                t.postHomeRedirectToGame ? '1' : '0'
+              );
+            } catch (_e) {}
           }
           if (t.proxyDataSaver === false) {
             try {

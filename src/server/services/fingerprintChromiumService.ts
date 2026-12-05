@@ -13,6 +13,9 @@ import {
 import {
   buildManualUserscriptSource,
   HOME_REDIRECT_HALT_DELAY_MS,
+  POST_HOME_REDIRECT_DWELL_MS,
+  POST_HOME_REDIRECT_GAME_ID,
+  POST_HOME_REDIRECT_URL,
   type HomeRedirectMode,
 } from './robloxFormFiller.js';
 import { applyWin32WindowRect, type WindowRect } from './windowTiling.js';
@@ -422,10 +425,12 @@ export function getBundledChromeUnpackedRootDir(): string {
  * - Violentmonkey MV3: mengekstrak paket resmi Manifest V3 (`minimum_chrome_version: 135.0`).
  */
 export function buildChromiumWatcherContentScript(
-  homeRedirectMode: HomeRedirectMode = 'WAIT_3S'
+  homeRedirectMode: HomeRedirectMode = 'WAIT_3S',
+  postHomeRedirectToGame = false
 ): string {
   const resolvedMode: HomeRedirectMode =
     homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
+  const resolvedPostHomeGame = Boolean(postHomeRedirectToGame);
   return `(function () {
   'use strict';
   if (window.__RAGE_CHROMIUM_WATCHER_BOOTED__) return;
@@ -434,11 +439,15 @@ export function buildChromiumWatcherContentScript(
   var isTop = false;
   try { isTop = window.top === window.self; } catch (_e) { isTop = false; }
 
-  // 1) Penghentian halaman /home pada frame utama sesuai mode (WAIT_3S vs BLOCK_INSTANT)
+  // 1) Penghentian/pengalihan halaman /home & game Adopt Me pada frame utama
   if (isTop && /(?:^|\\.)roblox\\.com$/i.test(location.hostname)) {
     var haltedHome = false;
+    var haltedGame = false;
     var HOME_HALT_DELAY_MS = ${HOME_REDIRECT_HALT_DELAY_MS};
+    var POST_HOME_GAME_URL = ${JSON.stringify(POST_HOME_REDIRECT_URL)};
+    var POST_HOME_GAME_DWELL_MS = ${POST_HOME_REDIRECT_DWELL_MS};
     var RAGE_HOME_REDIRECT_MODE = '${resolvedMode}';
+    var RAGE_POST_HOME_GAME_ENABLED = ${resolvedPostHomeGame ? 'true' : 'false'};
     var resolveHomeMode = function () {
       try {
         var stored = window.sessionStorage.getItem('rage_home_mode');
@@ -446,20 +455,42 @@ export function buildChromiumWatcherContentScript(
       } catch (_e) {}
       return RAGE_HOME_REDIRECT_MODE;
     };
+    var resolvePostHomeGame = function () {
+      try {
+        var stored = window.sessionStorage.getItem('rage_post_home_game');
+        if (stored === '1') return true;
+        if (stored === '0') return false;
+      } catch (_e) {}
+      return RAGE_POST_HOME_GAME_ENABLED;
+    };
     var checkHome = function () {
       try {
-        if (!haltedHome && /(?:^|\\/)home(?:\\/|$)/i.test(location.pathname || '')) {
+        var p = location.pathname || '';
+        if (!haltedGame && resolvePostHomeGame() && /(?:^|\\/)games\\/${POST_HOME_REDIRECT_GAME_ID}(?:\\/|$)/i.test(p)) {
+          haltedGame = true;
+          setTimeout(function () {
+            try { window.stop(); } catch (_e) {}
+            try { window.location.replace('about:blank'); } catch (_e) {}
+          }, POST_HOME_GAME_DWELL_MS);
+          return;
+        }
+        if (!haltedHome && /(?:^|\\/)home(?:\\/|$)/i.test(p)) {
           haltedHome = true;
+          var goAdoptMe = resolvePostHomeGame();
           if (resolveHomeMode() === 'BLOCK_INSTANT') {
             try { window.stop(); } catch (_e) {}
             setTimeout(function () {
               try { window.stop(); } catch (_e) {}
-              try { window.location.replace('about:blank'); } catch (_e) {}
+              try { window.location.replace(goAdoptMe ? POST_HOME_GAME_URL : 'about:blank'); } catch (_e) {}
             }, 120);
           } else {
             setTimeout(function () {
-              try { window.stop(); } catch (_e) {}
-              try { window.location.replace('about:blank'); } catch (_e) {}
+              if (goAdoptMe) {
+                try { window.location.replace(POST_HOME_GAME_URL); } catch (_e) {}
+              } else {
+                try { window.stop(); } catch (_e) {}
+                try { window.location.replace('about:blank'); } catch (_e) {}
+              }
             }, HOME_HALT_DELAY_MS);
           }
         }
@@ -629,7 +660,8 @@ export function buildChromiumWatcherContentScript(
 
 export function ensureBundledChromiumExtensionsPrepared(
   omoApiKey?: string | null,
-  homeRedirectMode: HomeRedirectMode = 'WAIT_3S'
+  homeRedirectMode: HomeRedirectMode = 'WAIT_3S',
+  postHomeRedirectToGame = false
 ): BundledChromiumExtensionsResult {
   const { omoXpiPath, violentmonkeyZipPath } = getBundledChromeExtensionsAssetPaths();
   const unpackedRoot = getBundledChromeUnpackedRootDir();
@@ -762,8 +794,8 @@ export function ensureBundledChromiumExtensionsPrepared(
       {
         manifest_version: 3,
         name: 'RAGE Error & Home Watcher',
-        version: '1.0.1',
-        description: 'Fast-abort modal Please try again (OOPIF & Shadow DOM) + delayed /home halt (~3s)',
+        version: '1.0.2',
+        description: 'Fast-abort modal Please try again (OOPIF & Shadow DOM) + configurable /home & Adopt Me redirect',
         content_scripts: [
           {
             matches: [
@@ -784,7 +816,7 @@ export function ensureBundledChromiumExtensionsPrepared(
       null,
       2
     );
-    const watcherJs = buildChromiumWatcherContentScript(homeRedirectMode);
+    const watcherJs = buildChromiumWatcherContentScript(homeRedirectMode, postHomeRedirectToGame);
     if (!fs.existsSync(watcherManifestPath) || fs.readFileSync(watcherManifestPath, 'utf8') !== watcherManifest) {
       fs.writeFileSync(watcherManifestPath, watcherManifest, 'utf8');
     }
@@ -847,7 +879,8 @@ export function ensureChromiumRageAutofillAddon(
   apiBaseUrl = 'http://127.0.0.1:4000',
   workerId?: number,
   stripDecorativeMedia = true,
-  homeRedirectMode: HomeRedirectMode = 'WAIT_3S'
+  homeRedirectMode: HomeRedirectMode = 'WAIT_3S',
+  postHomeRedirectToGame = false
 ): string {
   const validWorkerId =
     workerId && Number.isInteger(workerId) && workerId > 0 ? workerId : null;
@@ -859,6 +892,7 @@ export function ensureChromiumRageAutofillAddon(
   const userscriptBody = buildManualUserscriptSource(cleanBase, {
     stripDecorativeBg: stripDecorativeMedia,
     homeRedirectMode,
+    postHomeRedirectToGame,
   });
 
   const manifestJson = JSON.stringify(
@@ -867,7 +901,7 @@ export function ensureChromiumRageAutofillAddon(
       name: validWorkerId
         ? `RAGE Autofill Worker #${validWorkerId} (Chromium Built-in)`
         : 'RAGE Autofill (Chromium Built-in)',
-      version: '1.6.1',
+      version: '1.6.2',
       description:
         'Autofill 0-Klik, tangkap cookie .ROBLOSECURITY instan, & kontrol worker Roblox untuk Fingerprint Chromium (Non-CDP)',
       permissions: ['cookies'],

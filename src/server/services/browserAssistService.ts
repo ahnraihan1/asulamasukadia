@@ -89,6 +89,9 @@ import {
 import {
   buildStripDecorativeBgInitScript,
   HOME_REDIRECT_HALT_DELAY_MS,
+  POST_HOME_REDIRECT_DWELL_MS,
+  POST_HOME_REDIRECT_GAME_ID,
+  POST_HOME_REDIRECT_URL,
   type HomeRedirectMode,
   RobloxSignupFormPayload,
   runRobloxAutofillInMarionette,
@@ -243,6 +246,7 @@ export interface BatchRegistrationConfig {
   proxyStickyMode?: ProxyStickyMode;
   proxyDistributionMode?: ProxyDistributionMode;
   homeRedirectMode?: HomeRedirectMode;
+  postHomeRedirectToGame?: boolean;
 }
 
 export interface WorkerSlotStatus {
@@ -323,6 +327,7 @@ export class BrowserAssistService {
     { handle: OpenedFingerprintChromiumHandle; profileDir: string }
   >();
   private static manualHomeRedirectSignals = new Map<number, number>();
+  private static manualGameRedirectSignals = new Map<number, number>();
   private static manualCapturedCookies = new Map<number, { at: number; cookie: string }>();
   private static manualErrorSignals = new Map<number, { at: number; reason: string }>();
   private static homeSignalWaiters = new Map<number, Set<() => void>>();
@@ -339,6 +344,7 @@ export class BrowserAssistService {
       candidateId: string;
       proxyDataSaver?: boolean;
       homeRedirectMode?: HomeRedirectMode;
+      postHomeRedirectToGame?: boolean;
     }
   >();
   private static workerMutatedUsernames = new Map<
@@ -430,6 +436,27 @@ export class BrowserAssistService {
     const now = Date.now();
     const key = workerId && workerId > 0 ? workerId : 0;
     this.manualHomeRedirectSignals.set(key, now);
+
+    const waiters = this.homeSignalWaiters.get(key);
+    if (waiters && waiters.size > 0) {
+      const list = Array.from(waiters);
+      waiters.clear();
+      for (const resolve of list) resolve();
+    }
+    if (key === 0) {
+      const w1 = this.homeSignalWaiters.get(1);
+      if (w1 && w1.size > 0) {
+        const list = Array.from(w1);
+        w1.clear();
+        for (const resolve of list) resolve();
+      }
+    }
+  }
+
+  public static notifyManualGameRedirect(workerId?: number): void {
+    const now = Date.now();
+    const key = workerId && workerId > 0 ? workerId : 0;
+    this.manualGameRedirectSignals.set(key, now);
 
     const waiters = this.homeSignalWaiters.get(key);
     if (waiters && waiters.size > 0) {
@@ -651,6 +678,115 @@ export class BrowserAssistService {
     }
 
     return { reachedHome: true, waitedMs: Date.now() - startAt };
+  }
+
+  public static readonly POST_HOME_GAME_URL = POST_HOME_REDIRECT_URL;
+  public static readonly POST_HOME_GAME_DWELL_MS = POST_HOME_REDIRECT_DWELL_MS;
+  private static readonly POST_HOME_GAME_WAIT_MAX_MS = 12000;
+
+  private static getManualGameSignalAt(
+    workerId: number,
+    sinceMs: number,
+    allowGlobalFallback: boolean
+  ): number {
+    const sigWorker = this.manualGameRedirectSignals.get(workerId) ?? 0;
+    if (sigWorker >= sinceMs) return sigWorker;
+    if (allowGlobalFallback) {
+      const sigGlobal = this.manualGameRedirectSignals.get(0) ?? 0;
+      if (sigGlobal >= sinceMs) return sigGlobal;
+    }
+    return 0;
+  }
+
+  /**
+   * Menunggu browser sampai ke halaman game pasca-`/home` (Adopt Me) lalu menunggu `dwellMs` (default 5 detik)
+   * sebelum browser ditutup.
+   */
+  public static async waitManualPostHomeGameAndDwell(params: {
+    workerId: number;
+    sessionStartMs: number;
+    allowGlobalFallback: boolean;
+    dwellMs?: number;
+    maxWaitGameMs?: number;
+    isBrowserGone?: () => boolean | Promise<boolean>;
+    onWaitingGame?: () => void;
+    onLandedGame?: () => void;
+  }): Promise<{ reachedGame: boolean; waitedMs: number }> {
+    const startAt = Date.now();
+    const dwellMs = Math.max(0, params.dwellMs ?? this.POST_HOME_GAME_DWELL_MS);
+    const maxWaitGameMs = Math.max(0, params.maxWaitGameMs ?? this.POST_HOME_GAME_WAIT_MAX_MS);
+
+    let gameReachedAt = this.getManualGameSignalAt(
+      params.workerId,
+      params.sessionStartMs,
+      params.allowGlobalFallback
+    );
+
+    if (!gameReachedAt && maxWaitGameMs > 0 && !this.stopRequested) {
+      params.onWaitingGame?.();
+      const waitDeadline = Date.now() + maxWaitGameMs;
+      while (Date.now() < waitDeadline && !this.stopRequested) {
+        if (params.isBrowserGone && (await params.isBrowserGone())) {
+          return { reachedGame: false, waitedMs: Date.now() - startAt };
+        }
+        gameReachedAt = this.getManualGameSignalAt(
+          params.workerId,
+          params.sessionStartMs,
+          params.allowGlobalFallback
+        );
+        if (gameReachedAt) break;
+        const remaining = waitDeadline - Date.now();
+        if (remaining <= 0) break;
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          let waiterSet = this.homeSignalWaiters.get(params.workerId);
+          if (!waiterSet) {
+            waiterSet = new Set();
+            this.homeSignalWaiters.set(params.workerId, waiterSet);
+          }
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            waiterSet?.delete(onWake);
+            resolve();
+          };
+          const onWake = () => {
+            if (
+              this.getManualGameSignalAt(
+                params.workerId,
+                params.sessionStartMs,
+                params.allowGlobalFallback
+              ) > 0
+            ) {
+              done();
+            }
+          };
+          waiterSet.add(onWake);
+          const timer = setTimeout(done, Math.min(200, remaining));
+          timer.unref();
+        });
+      }
+    }
+
+    if (!gameReachedAt || this.stopRequested) {
+      return { reachedGame: Boolean(gameReachedAt), waitedMs: Date.now() - startAt };
+    }
+
+    const dwellUntil = gameReachedAt + dwellMs;
+    if (Date.now() < dwellUntil) {
+      params.onLandedGame?.();
+    }
+    while (Date.now() < dwellUntil && !this.stopRequested) {
+      if (params.isBrowserGone && (await params.isBrowserGone())) {
+        return { reachedGame: true, waitedMs: Date.now() - startAt };
+      }
+      const left = dwellUntil - Date.now();
+      if (left <= 0) break;
+      await new Promise((r) => setTimeout(r, Math.min(200, left)));
+    }
+
+    return { reachedGame: true, waitedMs: Date.now() - startAt };
   }
 
   public static updateActiveWorkerUsername(
@@ -2401,6 +2537,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     fingerprintChromiumUseGeoIp?: boolean;
     fingerprintChromiumHeadless?: boolean;
     homeRedirectMode?: HomeRedirectMode;
+    postHomeRedirectToGame?: boolean;
   }): Promise<{
     context: BrowserContext;
     effectiveVariant: string;
@@ -2499,7 +2636,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         const fpExtInfo = this.syncChromeExtensionsToWorkerProfile(fpProfileDir);
         const bundledChromExt = ensureBundledChromiumExtensionsPrepared(
           this.getSavedCamoufoxOmoKeyRaw(),
-          params.homeRedirectMode ?? 'WAIT_3S'
+          params.homeRedirectMode ?? 'WAIT_3S',
+          Boolean(params.postHomeRedirectToGame)
         );
         syncWorkerOmoExtensionSettingsState(fpProfileDir, bundledChromExt.omoKeyHash);
         const fpCustomExtPaths = Array.from(
@@ -2611,7 +2749,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       const appExtInfo = this.syncChromeExtensionsToWorkerProfile(appProfileDir);
       const appBundledExt = ensureBundledChromiumExtensionsPrepared(
         this.getSavedCamoufoxOmoKeyRaw(),
-        params.homeRedirectMode ?? 'WAIT_3S'
+        params.homeRedirectMode ?? 'WAIT_3S',
+        Boolean(params.postHomeRedirectToGame)
       );
       syncWorkerOmoExtensionSettingsState(appProfileDir, appBundledExt.omoKeyHash);
       const appCustomExtPaths = Array.from(
@@ -3028,7 +3167,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       // Siapkan ekstensi bawaan MV3 (OMOcaptcha + Violentmonkey) SEKALI sebelum N worker berjalan serentak (anti race-condition!)
       ensureBundledChromiumExtensionsPrepared(
         this.getSavedCamoufoxOmoKeyRaw(),
-        config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S'
+        config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S',
+        Boolean(config.postHomeRedirectToGame)
       );
       if (fingerprintChromiumUseGeoIp) {
         await CamoufoxService.ensureGeoipDatabaseReady().catch(() => {});
@@ -3037,7 +3177,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     if (browserVariant === 'CHROME_FINGERPRINT') {
       ensureBundledChromiumExtensionsPrepared(
         this.getSavedCamoufoxOmoKeyRaw(),
-        config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S'
+        config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S',
+        Boolean(config.postHomeRedirectToGame)
       );
     }
     const isFirefoxMainOrManual =
@@ -3190,6 +3331,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           config.proxyDistributionMode === 'RANDOM' ? 'RANDOM' : 'WORKER_GROUP',
         homeRedirectMode:
           config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S',
+        postHomeRedirectToGame: Boolean(config.postHomeRedirectToGame),
       },
       workers,
       registeredLines: [],
@@ -3383,6 +3525,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             (config.proxyDataSaver ?? true) ? (config.proxyBlockHeavyMedia ?? false) : false,
           homeRedirectMode:
             config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S',
+          postHomeRedirectToGame: Boolean(config.postHomeRedirectToGame),
           timeoutSeconds: workerTimeoutSeconds,
           onDeadline: (deadlineAt) => {
             workerSlot.deadlineAt = deadlineAt;
@@ -3713,6 +3856,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
     homeRedirectMode?: HomeRedirectMode;
+    postHomeRedirectToGame?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -3753,6 +3897,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const homeRedirectMode: HomeRedirectMode =
       params.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
     const blockHomeInstant = homeRedirectMode === 'BLOCK_INSTANT';
+    const postHomeRedirectToGame = Boolean(params.postHomeRedirectToGame);
 
     const releaseOrParkSession = async (keepAliveForReuse: boolean): Promise<void> => {
       if (reusableChromeApp) {
@@ -3804,6 +3949,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         fingerprintChromiumUseGeoIp: params.fingerprintChromiumUseGeoIp,
         fingerprintChromiumHeadless: params.fingerprintChromiumHeadless,
         homeRedirectMode,
+        postHomeRedirectToGame,
       });
       context = launched.context;
       reusableChromeApp = launched.reusableChromeApp ?? null;
@@ -3853,13 +3999,17 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       });
 
       await page
-        .evaluate((mode) => {
-          try {
-            window.sessionStorage.setItem('rage_home_mode', mode);
-          } catch {
-            // ignore
-          }
-        }, homeRedirectMode)
+        .evaluate(
+          ({ mode, goGame }) => {
+            try {
+              window.sessionStorage.setItem('rage_home_mode', mode);
+              window.sessionStorage.setItem('rage_post_home_game', goGame ? '1' : '0');
+            } catch {
+              // ignore
+            }
+          },
+          { mode: homeRedirectMode, goGame: postHomeRedirectToGame }
+        )
         .catch(() => {});
 
       // Deteksi halaman error jaringan ("This site can't be reached") atau redirect China (roblox.cn) langsung setelah goto
@@ -3973,16 +4123,23 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       const isRobloxHomeUrl = (rawUrl: string): boolean =>
         /roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home(?:\/|\?|$)/i.test(rawUrl);
+      const isPostHomeGameUrl = (rawUrl: string): boolean =>
+        new RegExp(`roblox\\.com\\/(?:[a-z]{2}(?:-[a-z]{2,4})?\\/)?games\\/${POST_HOME_REDIRECT_GAME_ID}(?:\\/|\\?|$)`, 'i').test(
+          rawUrl
+        );
 
-      // Catat waktu saat frame utama berpindah ke /home (dan hentikan seketika jika mode BLOCK_INSTANT)
+      // Catat waktu saat frame utama berpindah ke /home atau game Adopt Me
       let chromiumHomeReachedAt = 0;
+      let chromiumGameReachedAt = 0;
       const onFrameNav = (frame: any) => {
         try {
           if (frame === page.mainFrame()) {
             const u = String(frame.url() || '');
-            if (isRobloxHomeUrl(u) && !chromiumHomeReachedAt) {
+            if (isPostHomeGameUrl(u) && !chromiumGameReachedAt) {
+              chromiumGameReachedAt = Date.now();
+            } else if (isRobloxHomeUrl(u) && !chromiumHomeReachedAt) {
               chromiumHomeReachedAt = Date.now();
-              if (blockHomeInstant) {
+              if (blockHomeInstant && !postHomeRedirectToGame) {
                 void haltChromiumHomePage();
               }
             }
@@ -3994,7 +4151,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       page.on('framenavigated', onFrameNav);
 
       const waitChromiumHomeDwellAndHalt = async () => {
-        if (blockHomeInstant) {
+        if (blockHomeInstant && !postHomeRedirectToGame) {
           await haltChromiumHomePage();
           return;
         }
@@ -4003,9 +4160,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             chromiumHomeReachedAt = Date.now();
           } else {
             this.updateStatus(candidate.id, {
-              message: `Worker #${workerId} [${launched.effectiveVariant}]: Akun berhasil terdaftar! Menunggu redirect /home (~${Math.round(
-                this.HOME_REDIRECT_DWELL_MS / 1000
-              )} detik)...`,
+              message: `Worker #${workerId} [${launched.effectiveVariant}]: Akun berhasil terdaftar! Menunggu redirect /home...`,
             });
             const waitDeadline = Date.now() + this.HOME_REDIRECT_WAIT_MAX_MS;
             while (!chromiumHomeReachedAt && Date.now() < waitDeadline && !this.stopRequested) {
@@ -4019,18 +4174,52 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           }
         }
 
-        if (chromiumHomeReachedAt && !this.stopRequested && !page.isClosed() && !contextClosed) {
+        if (!blockHomeInstant && chromiumHomeReachedAt && !this.stopRequested && !page.isClosed() && !contextClosed) {
           const dwellUntil = chromiumHomeReachedAt + this.HOME_REDIRECT_DWELL_MS;
           if (Date.now() < dwellUntil) {
             this.updateStatus(candidate.id, {
               message: `Worker #${workerId} [${launched.effectiveVariant}]: Di halaman /home — menunggu ~${Math.round(
                 this.HOME_REDIRECT_DWELL_MS / 1000
-              )} detik sebelum menutup browser...`,
+              )} detik${postHomeRedirectToGame ? ' sebelum redirect ke Adopt Me...' : ' sebelum menutup browser...'}`,
             });
           }
           while (Date.now() < dwellUntil && !this.stopRequested) {
             if (page.isClosed() || contextClosed) return;
+            if (postHomeRedirectToGame && chromiumGameReachedAt) break;
             const left = dwellUntil - Date.now();
+            if (left <= 0) break;
+            await new Promise((r) => setTimeout(r, Math.min(200, left)));
+          }
+        }
+
+        if (postHomeRedirectToGame && !this.stopRequested && !page.isClosed() && !contextClosed) {
+          if (!chromiumGameReachedAt && !isPostHomeGameUrl(page.url())) {
+            this.updateStatus(candidate.id, {
+              message: `Worker #${workerId} [${launched.effectiveVariant}]: Mengarahkan ke Adopt Me & menunggu ${Math.round(
+                this.POST_HOME_GAME_DWELL_MS / 1000
+              )} detik...`,
+            });
+            await page
+              .goto(this.POST_HOME_GAME_URL, {
+                waitUntil: 'domcontentloaded',
+                timeout: 15000,
+              })
+              .catch(() => {});
+          }
+          if (!chromiumGameReachedAt) {
+            chromiumGameReachedAt = Date.now();
+          }
+          const gameDwellUntil = chromiumGameReachedAt + this.POST_HOME_GAME_DWELL_MS;
+          if (Date.now() < gameDwellUntil) {
+            this.updateStatus(candidate.id, {
+              message: `Worker #${workerId} [${launched.effectiveVariant}]: Di halaman Adopt Me — menunggu ${Math.round(
+                this.POST_HOME_GAME_DWELL_MS / 1000
+              )} detik sebelum menutup browser...`,
+            });
+          }
+          while (Date.now() < gameDwellUntil && !this.stopRequested) {
+            if (page.isClosed() || contextClosed) return;
+            const left = gameDwellUntil - Date.now();
             if (left <= 0) break;
             await new Promise((r) => setTimeout(r, Math.min(200, left)));
           }
@@ -4309,6 +4498,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
     homeRedirectMode?: HomeRedirectMode;
+    postHomeRedirectToGame?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -4322,6 +4512,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const homeRedirectMode: HomeRedirectMode =
       params.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
     const blockHomeInstant = homeRedirectMode === 'BLOCK_INSTANT';
+    const postHomeRedirectToGame = Boolean(params.postHomeRedirectToGame);
     const useGeoIp = params.fingerprintChromiumUseGeoIp ?? true;
     const useHeadless = Boolean(params.fingerprintChromiumHeadless);
     const fpDet = FingerprintChromiumService.detectExecutable();
@@ -4398,14 +4589,16 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     wipeChromiumHistoryKeepExtensions(fpProfileDir);
     const bundledChromExt = ensureBundledChromiumExtensionsPrepared(
       this.getSavedCamoufoxOmoKeyRaw(),
-      homeRedirectMode
+      homeRedirectMode,
+      postHomeRedirectToGame
     );
     syncWorkerOmoExtensionSettingsState(fpProfileDir, bundledChromExt.omoKeyHash);
     const rageAutofillDir = ensureChromiumRageAutofillAddon(
       `http://127.0.0.1:${env.PORT || 4000}`,
       workerId,
       dataSaver,
-      homeRedirectMode
+      homeRedirectMode,
+      postHomeRedirectToGame
     );
     const fpExtInfo = this.syncChromeExtensionsToWorkerProfile(fpProfileDir);
     const loadExtensionPaths = Array.from(
@@ -4443,10 +4636,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         candidateId: candidate.id,
         proxyDataSaver: dataSaver,
         homeRedirectMode,
+        postHomeRedirectToGame,
       });
 
       const sessionStart = Date.now();
       this.manualHomeRedirectSignals.set(workerId, 0);
+      this.manualGameRedirectSignals.set(workerId, 0);
       this.manualCapturedCookies.delete(workerId);
       this.manualErrorSignals.delete(workerId);
 
@@ -4510,20 +4705,50 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         const nowMs = Date.now();
 
         const waitChromiumHomeDwell = async () => {
-          if (blockHomeInstant) return;
+          if (blockHomeInstant && !postHomeRedirectToGame) return;
+          const isGone = () => Boolean(launchedHandle?.exited);
           await this.waitManualHomeRedirectAndDwell({
             workerId,
             sessionStartMs,
             allowGlobalFallback: totalWorkers <= 1,
-            isBrowserGone: () => Boolean(launchedHandle?.exited),
+            dwellMs: blockHomeInstant ? 0 : this.HOME_REDIRECT_DWELL_MS,
+            isBrowserGone: isGone,
             onWaitingHome: () => {
               this.updateStatus(candidate.id, {
-                message: `Worker #${workerId}: Akun berhasil terdaftar! Membiarkan halaman /home terbuka ~${Math.round(
-                  this.HOME_REDIRECT_DWELL_MS / 1000
-                )} detik sebelum menutup Chromium...`,
+                message: postHomeRedirectToGame
+                  ? blockHomeInstant
+                    ? `Worker #${workerId}: Akun berhasil terdaftar! Menunggu redirect /home → Adopt Me...`
+                    : `Worker #${workerId}: Akun berhasil terdaftar! Menunggu /home (~${Math.round(
+                        this.HOME_REDIRECT_DWELL_MS / 1000
+                      )} dtk) lalu lanjut ke Adopt Me...`
+                  : `Worker #${workerId}: Akun berhasil terdaftar! Membiarkan halaman /home terbuka ~${Math.round(
+                      this.HOME_REDIRECT_DWELL_MS / 1000
+                    )} detik sebelum menutup Chromium...`,
               });
             },
           });
+          if (postHomeRedirectToGame && !this.stopRequested) {
+            await this.waitManualPostHomeGameAndDwell({
+              workerId,
+              sessionStartMs,
+              allowGlobalFallback: totalWorkers <= 1,
+              isBrowserGone: isGone,
+              onWaitingGame: () => {
+                this.updateStatus(candidate.id, {
+                  message: `Worker #${workerId}: Mengarahkan ke Adopt Me & menunggu ${Math.round(
+                    this.POST_HOME_GAME_DWELL_MS / 1000
+                  )} detik...`,
+                });
+              },
+              onLandedGame: () => {
+                this.updateStatus(candidate.id, {
+                  message: `Worker #${workerId}: Di halaman Adopt Me — menunggu ${Math.round(
+                    this.POST_HOME_GAME_DWELL_MS / 1000
+                  )} detik sebelum menutup Chromium...`,
+                });
+              },
+            });
+          }
         };
 
         // 1) Jalur instan 0ms: cookie dikirim langsung dari memori background service worker MV3 (chrome.cookies.onChanged / manual-home-signal)
@@ -4725,6 +4950,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
     homeRedirectMode?: HomeRedirectMode;
+    postHomeRedirectToGame?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -4747,6 +4973,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const homeRedirectMode: HomeRedirectMode =
       params.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
     const blockHomeInstant = homeRedirectMode === 'BLOCK_INSTANT';
+    const postHomeRedirectToGame = Boolean(params.postHomeRedirectToGame);
     const preferMaster = params.useMasterWarmProfile ?? true;
 
     const info = params.cachedFirefoxInfo ?? detectFirefoxProfiles(params.customFirefoxProfilePath);
@@ -4950,6 +5177,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             prefetchedExitIp,
             stripDecorativeMedia: dataSaver || blockHeavyMedia,
             homeRedirectMode,
+            postHomeRedirectToGame,
           }),
         ]);
         initBaselineCookie = baseline;
@@ -4986,6 +5214,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         candidateId: candidate.id,
         proxyDataSaver: dataSaver,
         homeRedirectMode,
+        postHomeRedirectToGame,
       });
 
       this.updateStatus(candidate.id, {
@@ -5002,6 +5231,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       const sessionStart = Date.now();
       this.manualHomeRedirectSignals.set(workerId, 0);
+      this.manualGameRedirectSignals.set(workerId, 0);
       this.manualCapturedCookies.delete(workerId);
       this.manualErrorSignals.delete(workerId);
 
@@ -5066,7 +5296,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         !launchedHandle.wasMainProfileLockedBeforeLaunch;
 
       const waitHomeRedirect = async (alreadySawHomeSignal = false) => {
-        if (blockHomeInstant) {
+        if (blockHomeInstant && !postHomeRedirectToGame) {
           if (alreadySawHomeSignal) return;
           // Mode Blokir /home Instan: tunggu singkat sinyal /home (maks ~350ms) lalu langsung tutup
           const homeWaitDeadline = Date.now() + 350;
@@ -5087,28 +5317,58 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           }
           return;
         }
-        // Mode Direct ke /home (~3 detik): biarkan browser benar-benar masuk ke /home & tetap terbuka ~3 detik sebelum ditutup
+        const isGone = () =>
+          Boolean(
+            canDetectWindowClose &&
+              (sawLock || Date.now() > lockGraceUntil) &&
+              !isFirefoxProfileLocked(profileDirToUse) &&
+              !isProcessAlive(launchedHandle?.pid ?? null)
+          );
+        // Mode Direct ke /home (~3 detik) atau lanjut ke Adopt Me: biarkan browser masuk /home dahulu
         await this.waitManualHomeRedirectAndDwell({
           workerId,
           sessionStartMs,
           allowGlobalFallback: totalWorkers <= 1,
-          isBrowserGone: () =>
-            Boolean(
-              canDetectWindowClose &&
-                (sawLock || Date.now() > lockGraceUntil) &&
-                !isFirefoxProfileLocked(profileDirToUse) &&
-                !isProcessAlive(launchedHandle?.pid ?? null)
-            ),
+          dwellMs: blockHomeInstant ? 0 : this.HOME_REDIRECT_DWELL_MS,
+          isBrowserGone: isGone,
           checkFallbackHomeVisit: () =>
             hasRecentRobloxHomeVisitAsync(profileDirToUse, sessionStartMs),
           onWaitingHome: () => {
             this.updateStatus(candidate.id, {
-              message: `Worker #${workerId}: Akun berhasil terdaftar! Membiarkan halaman /home terbuka ~${Math.round(
-                this.HOME_REDIRECT_DWELL_MS / 1000
-              )} detik sebelum menutup ${isCamoufox ? 'Camoufox' : 'Firefox'}...`,
+              message: postHomeRedirectToGame
+                ? blockHomeInstant
+                  ? `Worker #${workerId}: Akun berhasil terdaftar! Menunggu redirect /home → Adopt Me...`
+                  : `Worker #${workerId}: Akun berhasil terdaftar! Menunggu /home (~${Math.round(
+                      this.HOME_REDIRECT_DWELL_MS / 1000
+                    )} dtk) lalu lanjut ke Adopt Me...`
+                : `Worker #${workerId}: Akun berhasil terdaftar! Membiarkan halaman /home terbuka ~${Math.round(
+                    this.HOME_REDIRECT_DWELL_MS / 1000
+                  )} detik sebelum menutup ${isCamoufox ? 'Camoufox' : 'Firefox'}...`,
             });
           },
         });
+        if (postHomeRedirectToGame && !this.stopRequested) {
+          await this.waitManualPostHomeGameAndDwell({
+            workerId,
+            sessionStartMs,
+            allowGlobalFallback: totalWorkers <= 1,
+            isBrowserGone: isGone,
+            onWaitingGame: () => {
+              this.updateStatus(candidate.id, {
+                message: `Worker #${workerId}: Mengarahkan ke Adopt Me & menunggu ${Math.round(
+                  this.POST_HOME_GAME_DWELL_MS / 1000
+                )} detik...`,
+              });
+            },
+            onLandedGame: () => {
+              this.updateStatus(candidate.id, {
+                message: `Worker #${workerId}: Di halaman Adopt Me — menunggu ${Math.round(
+                  this.POST_HOME_GAME_DWELL_MS / 1000
+                )} detik sebelum menutup ${isCamoufox ? 'Camoufox' : 'Firefox'}...`,
+              });
+            },
+          });
+        }
       };
 
       const pollIntervalMs = totalWorkers <= 15 ? 500 : totalWorkers <= 30 ? 750 : 1000;
@@ -5428,6 +5688,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
     homeRedirectMode?: HomeRedirectMode;
+    postHomeRedirectToGame?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -5439,6 +5700,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
     const blockHomeInstant = params.homeRedirectMode === 'BLOCK_INSTANT';
+    const postHomeRedirectToGame = Boolean(params.postHomeRedirectToGame);
     let session: FirefoxMarionetteSession | null = null;
 
     const executablePath = detectInstalledFirefoxExecutable();
@@ -5609,6 +5871,22 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               `
             )
             .catch(() => ({ id: null, name: null }));
+
+          if (postHomeRedirectToGame && !this.stopRequested) {
+            this.updateStatus(candidate.id, {
+              message: `Worker #${workerId} [${effectiveVariantLabel}]: Mengarahkan ke Adopt Me & menunggu ${Math.round(
+                this.POST_HOME_GAME_DWELL_MS / 1000
+              )} detik...`,
+            });
+            await session.navigate(this.POST_HOME_GAME_URL).catch(() => {});
+            const gameDwellUntil = Date.now() + this.POST_HOME_GAME_DWELL_MS;
+            while (Date.now() < gameDwellUntil && !this.stopRequested) {
+              if (!(await session.isWindowOpen())) break;
+              const left = gameDwellUntil - Date.now();
+              if (left <= 0) break;
+              await new Promise((r) => setTimeout(r, Math.min(200, left)));
+            }
+          }
 
           detectedUserId = metaInfo?.id || null;
           detectedUsername = metaInfo?.name || null;
