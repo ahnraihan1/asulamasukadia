@@ -20,23 +20,6 @@ export interface RobloxAutofillResult {
   finalUsername?: string;
 }
 
-export type HomeRedirectMode = 'WAIT_3S' | 'BLOCK_INSTANT';
-
-/**
- * Durasi tunggu (~3 detik) saat halaman diarahkan ke `/home` pasca-signup
- * sebelum menghentikan pemuatan halaman / menutup browser, agar redirect `/home`
- * tidak langsung diblokir seketika.
- */
-export const HOME_REDIRECT_HALT_DELAY_MS = 3000;
-
-/**
- * URL halaman pengaturan akun Roblox (`/my/account`) untuk redirect opsional setelah `/home`
- * beserta durasi tunggu 5 detik setelah sampai di halaman tersebut.
- */
-export const POST_HOME_REDIRECT_URL = 'https://www.roblox.com/my/account';
-export const POST_HOME_REDIRECT_PATH_PATTERN = '(?:^|\\/)my\\/account(?:\\/|$)';
-export const POST_HOME_REDIRECT_DWELL_MS = 5000;
-
 /**
  * Skrip JS murni (ES2020) hasil inspeksi langsung DOM https://www.roblox.com/CreateAccount.
  * Mendukung dua variasi UI Roblox:
@@ -1497,21 +1480,14 @@ export function buildStripDecorativeBgInitScript(): string {
  */
 export function buildManualUserscriptSource(
   bridgeBaseUrl = 'http://127.0.0.1:4000',
-  options?: {
-    stripDecorativeBg?: boolean;
-    homeRedirectMode?: HomeRedirectMode;
-    postHomeRedirectToGame?: boolean;
-  }
+  options?: { stripDecorativeBg?: boolean }
 ): string {
   const cleanBase = bridgeBaseUrl.replace(/\/+$/, '');
   const stripDecorativeBg = options?.stripDecorativeBg ?? true;
-  const homeRedirectMode: HomeRedirectMode =
-    options?.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
-  const postHomeRedirectToGame = Boolean(options?.postHomeRedirectToGame);
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.6.2
+// @version      1.5.9
 // @updateURL    ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @downloadURL  ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @description  Isi otomatis form CreateAccount Roblox per-worker (1x klik anti double-submit, 0-reflow modal/error watcher, sync mutasi username, toleran proxy lambat & multi-bahasa termasuk PT-BR /pt)
@@ -1649,15 +1625,14 @@ export function buildManualUserscriptSource(
   }
 
   // Guard jalur halaman: karena @match mencakup https://www.roblox.com/* (untuk /pt, /es, /, dll.),
-  // jalankan skrip HANYA pada halaman signup/CreateAccount, /home, /my/account, atau redirect roblox.cn
+  // jalankan skrip HANYA pada halaman signup/CreateAccount, /home, atau redirect roblox.cn
   var curPath = location.pathname || '/';
   var isRobloxCnHost = /(?:^|\\.)roblox\\.cn$/i.test(location.hostname);
   var isHomePath = /(?:^|\\/)home(?:\\/|$)/i.test(curPath);
-  var isPostHomeGamePath = /(?:^|\\/)my\\/account(?:\\/|$)/i.test(curPath);
   var isSignupPath =
     /createaccount|signup/i.test(curPath) ||
     /^\\/(?:[a-z]{2}(?:-[a-z]{2,4})?\\/?)?$/i.test(curPath);
-  if (!isRobloxCnHost && !isHomePath && !isPostHomeGamePath && !isSignupPath) {
+  if (!isRobloxCnHost && !isHomePath && !isSignupPath) {
     return;
   }
 
@@ -1674,7 +1649,7 @@ export function buildManualUserscriptSource(
   // hilangkan gambar latar kolase game & badge store di CreateAccount / landing signup sejak document_start
   var RAGE_STRIP_BG_ENABLED = ${stripDecorativeBg ? 'true' : 'false'};
   try {
-    if (RAGE_STRIP_BG_ENABLED && isSignupPath && !isHomePath && !isPostHomeGamePath && !document.getElementById('rage-strip-bg-style')) {
+    if (RAGE_STRIP_BG_ENABLED && isSignupPath && !isHomePath && !document.getElementById('rage-strip-bg-style')) {
       var bgStyle = document.createElement('style');
       bgStyle.id = 'rage-strip-bg-style';
       bgStyle.textContent = ${JSON.stringify(ROBLOX_STRIP_DECORATIVE_BG_CSS)};
@@ -1714,51 +1689,6 @@ export function buildManualUserscriptSource(
   }
 
   var spaHomeWatch = null;
-  var HOME_HALT_DELAY_MS = ${HOME_REDIRECT_HALT_DELAY_MS};
-  var POST_HOME_GAME_URL = ${JSON.stringify(POST_HOME_REDIRECT_URL)};
-  var POST_HOME_GAME_DWELL_MS = ${POST_HOME_REDIRECT_DWELL_MS};
-  var RAGE_HOME_REDIRECT_MODE = '${homeRedirectMode}';
-  var RAGE_POST_HOME_GAME_ENABLED = ${postHomeRedirectToGame ? 'true' : 'false'};
-
-  function resolveHomeRedirectMode() {
-    try {
-      var stored = window.sessionStorage.getItem('rage_home_mode');
-      if (stored === 'BLOCK_INSTANT' || stored === 'WAIT_3S') return stored;
-    } catch (_e) {}
-    return RAGE_HOME_REDIRECT_MODE;
-  }
-
-  function resolvePostHomeRedirectToGame() {
-    try {
-      var stored = window.sessionStorage.getItem('rage_post_home_game');
-      if (stored === '1') return true;
-      if (stored === '0') return false;
-    } catch (_e) {}
-    return RAGE_POST_HOME_GAME_ENABLED;
-  }
-
-  function handlePostHomeGameAndSignal() {
-    if (homeHalted) return;
-    homeHalted = true;
-    if (spaHomeWatch) {
-      clearInterval(spaHomeWatch);
-      spaHomeWatch = null;
-    }
-    var gameWid = resolveWorkerId() || initialWorkerId;
-    try {
-      GM_xmlhttpRequest({
-        method: 'POST',
-        url: '${cleanBase}/api/v1/registration/manual-game-signal',
-        headers: { 'Content-Type': 'application/json' },
-        data: JSON.stringify({ workerId: gameWid ? Number(gameWid) : 0, url: location.href })
-      });
-    } catch (_e) {}
-    // Tunggu 5 detik di halaman /my/account sebelum berhenti & pindah ke about:blank
-    setTimeout(function() {
-      try { window.stop(); } catch (_e) {}
-      try { window.location.replace('about:blank'); } catch (_e) {}
-    }, POST_HOME_GAME_DWELL_MS);
-  }
 
   function haltHomeAndSignal() {
     if (homeHalted) return;
@@ -1776,32 +1706,12 @@ export function buildManualUserscriptSource(
         data: JSON.stringify({ workerId: homeWid ? Number(homeWid) : 0, url: location.href })
       });
     } catch (_e) {}
-    var goAccountPage = resolvePostHomeRedirectToGame();
-    if (resolveHomeRedirectMode() === 'BLOCK_INSTANT') {
-      // Mode Blokir /home Instan: stop parsing /home & pindah ke /my/account (bila aktif) atau about:blank dalam ~80ms
+    // Hemat kuota ekstrem: stop parsing /home & pindah ke about:blank dalam ~80ms agar apis.roblox.com (omni/home) tidak sempat tereksekusi
+    try { window.stop(); } catch (_e) {}
+    setTimeout(function() {
       try { window.stop(); } catch (_e) {}
-      setTimeout(function() {
-        try { window.stop(); } catch (_e) {}
-        try { window.location.replace(goAccountPage ? POST_HOME_GAME_URL : 'about:blank'); } catch (_e) {}
-      }, 80);
-    } else {
-      // Mode Direct ke /home (~3 detik): biarkan /home termuat normal dahulu, lalu redirect ke /my/account (bila aktif) atau about:blank
-      setTimeout(function() {
-        if (goAccountPage) {
-          try { window.location.replace(POST_HOME_GAME_URL); } catch (_e) {}
-        } else {
-          try { window.stop(); } catch (_e) {}
-          try { window.location.replace('about:blank'); } catch (_e) {}
-        }
-      }, HOME_HALT_DELAY_MS);
-    }
-  }
-
-  if (isPostHomeGamePath) {
-    if (resolvePostHomeRedirectToGame()) {
-      handlePostHomeGameAndSignal();
-    }
-    return;
+      try { window.location.replace('about:blank'); } catch (_e) {}
+    }, 80);
   }
 
   if (/\\/home/i.test(location.pathname)) {
@@ -1989,17 +1899,6 @@ export function buildManualUserscriptSource(
           if (activeWid && t.workerId && String(t.workerId) !== String(activeWid)) {
             if (!started && fetchAttempt < 12) setTimeout(fetchAndFill, 900);
             return;
-          }
-          if (t.homeRedirectMode === 'BLOCK_INSTANT' || t.homeRedirectMode === 'WAIT_3S') {
-            try { window.sessionStorage.setItem('rage_home_mode', t.homeRedirectMode); } catch (_e) {}
-          }
-          if (typeof t.postHomeRedirectToGame === 'boolean') {
-            try {
-              window.sessionStorage.setItem(
-                'rage_post_home_game',
-                t.postHomeRedirectToGame ? '1' : '0'
-              );
-            } catch (_e) {}
           }
           if (t.proxyDataSaver === false) {
             try {

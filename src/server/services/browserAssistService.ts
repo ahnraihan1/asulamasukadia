@@ -88,10 +88,6 @@ import {
 } from './windowTiling.js';
 import {
   buildStripDecorativeBgInitScript,
-  HOME_REDIRECT_HALT_DELAY_MS,
-  POST_HOME_REDIRECT_DWELL_MS,
-  POST_HOME_REDIRECT_URL,
-  type HomeRedirectMode,
   RobloxSignupFormPayload,
   runRobloxAutofillInMarionette,
   runRobloxAutofillInPlaywright,
@@ -244,8 +240,6 @@ export interface BatchRegistrationConfig {
   proxyOneAccountOneSticky?: boolean;
   proxyStickyMode?: ProxyStickyMode;
   proxyDistributionMode?: ProxyDistributionMode;
-  homeRedirectMode?: HomeRedirectMode;
-  postHomeRedirectToGame?: boolean;
 }
 
 export interface WorkerSlotStatus {
@@ -326,7 +320,6 @@ export class BrowserAssistService {
     { handle: OpenedFingerprintChromiumHandle; profileDir: string }
   >();
   private static manualHomeRedirectSignals = new Map<number, number>();
-  private static manualGameRedirectSignals = new Map<number, number>();
   private static manualCapturedCookies = new Map<number, { at: number; cookie: string }>();
   private static manualErrorSignals = new Map<number, { at: number; reason: string }>();
   private static homeSignalWaiters = new Map<number, Set<() => void>>();
@@ -338,13 +331,7 @@ export class BrowserAssistService {
   private static exportFileQueue: Promise<void> = Promise.resolve();
   private static activeAutofillTargets = new Map<
     number,
-    RobloxSignupFormPayload & {
-      workerId: number;
-      candidateId: string;
-      proxyDataSaver?: boolean;
-      homeRedirectMode?: HomeRedirectMode;
-      postHomeRedirectToGame?: boolean;
-    }
+    RobloxSignupFormPayload & { workerId: number; candidateId: string; proxyDataSaver?: boolean }
   >();
   private static workerMutatedUsernames = new Map<
     number,
@@ -452,27 +439,6 @@ export class BrowserAssistService {
     }
   }
 
-  public static notifyManualGameRedirect(workerId?: number): void {
-    const now = Date.now();
-    const key = workerId && workerId > 0 ? workerId : 0;
-    this.manualGameRedirectSignals.set(key, now);
-
-    const waiters = this.homeSignalWaiters.get(key);
-    if (waiters && waiters.size > 0) {
-      const list = Array.from(waiters);
-      waiters.clear();
-      for (const resolve of list) resolve();
-    }
-    if (key === 0) {
-      const w1 = this.homeSignalWaiters.get(1);
-      if (w1 && w1.size > 0) {
-        const list = Array.from(w1);
-        w1.clear();
-        for (const resolve of list) resolve();
-      }
-    }
-  }
-
   public static notifyManualSignupError(workerId?: number, reason?: string): void {
     const now = Date.now();
     const key = workerId && workerId > 0 ? workerId : 0;
@@ -554,238 +520,6 @@ export class BrowserAssistService {
       timer.unref();
       set.add(onSignal);
     });
-  }
-
-  /**
-   * Durasi jeda (~3 detik) pada halaman `/home` setelah registrasi berhasil
-   * sebelum menghentikan halaman / menutup browser agar redirect `/home` tidak langsung diblokir.
-   */
-  public static readonly HOME_REDIRECT_DWELL_MS = HOME_REDIRECT_HALT_DELAY_MS;
-  private static readonly HOME_REDIRECT_WAIT_MAX_MS = 6000;
-
-  private static getManualHomeSignalAt(
-    workerId: number,
-    sinceMs: number,
-    allowGlobalFallback: boolean
-  ): number {
-    const sigWorker = this.manualHomeRedirectSignals.get(workerId) ?? 0;
-    if (sigWorker >= sinceMs) return sigWorker;
-    if (allowGlobalFallback) {
-      const sigGlobal = this.manualHomeRedirectSignals.get(0) ?? 0;
-      if (sigGlobal >= sinceMs) return sigGlobal;
-    }
-    return 0;
-  }
-
-  /**
-   * Menunggu browser benar-benar masuk ke `/home` pasca-signup lalu membiarkannya terbuka
-   * sekitar `dwellMs` (default ~3 detik) sebelum browser ditutup.
-   */
-  public static async waitManualHomeRedirectAndDwell(params: {
-    workerId: number;
-    sessionStartMs: number;
-    allowGlobalFallback: boolean;
-    dwellMs?: number;
-    maxWaitHomeMs?: number;
-    isBrowserGone?: () => boolean | Promise<boolean>;
-    checkFallbackHomeVisit?: () => Promise<boolean>;
-    onWaitingHome?: () => void;
-  }): Promise<{ reachedHome: boolean; waitedMs: number }> {
-    const startAt = Date.now();
-    const dwellMs = Math.max(0, params.dwellMs ?? this.HOME_REDIRECT_DWELL_MS);
-    const maxWaitHomeMs = Math.max(0, params.maxWaitHomeMs ?? this.HOME_REDIRECT_WAIT_MAX_MS);
-    let notified = false;
-    const notifyWaiting = () => {
-      if (!notified) {
-        notified = true;
-        params.onWaitingHome?.();
-      }
-    };
-
-    let homeReachedAt = this.getManualHomeSignalAt(
-      params.workerId,
-      params.sessionStartMs,
-      params.allowGlobalFallback
-    );
-
-    if (!homeReachedAt && maxWaitHomeMs > 0 && !this.stopRequested) {
-      notifyWaiting();
-      const waitDeadline = Date.now() + maxWaitHomeMs;
-      while (Date.now() < waitDeadline && !this.stopRequested) {
-        if (params.isBrowserGone && (await params.isBrowserGone())) {
-          return { reachedHome: false, waitedMs: Date.now() - startAt };
-        }
-        homeReachedAt = this.getManualHomeSignalAt(
-          params.workerId,
-          params.sessionStartMs,
-          params.allowGlobalFallback
-        );
-        if (homeReachedAt) break;
-        if (params.checkFallbackHomeVisit && (await params.checkFallbackHomeVisit())) {
-          homeReachedAt = Date.now();
-          break;
-        }
-        const remaining = waitDeadline - Date.now();
-        if (remaining <= 0) break;
-        await new Promise<void>((resolve) => {
-          let settled = false;
-          let waiterSet = this.homeSignalWaiters.get(params.workerId);
-          if (!waiterSet) {
-            waiterSet = new Set();
-            this.homeSignalWaiters.set(params.workerId, waiterSet);
-          }
-          const done = () => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            waiterSet?.delete(onWake);
-            resolve();
-          };
-          const onWake = () => {
-            if (
-              this.getManualHomeSignalAt(
-                params.workerId,
-                params.sessionStartMs,
-                params.allowGlobalFallback
-              ) > 0
-            ) {
-              done();
-            }
-          };
-          waiterSet.add(onWake);
-          const timer = setTimeout(done, Math.min(200, remaining));
-          timer.unref();
-        });
-      }
-    }
-
-    if (!homeReachedAt || this.stopRequested) {
-      return { reachedHome: Boolean(homeReachedAt), waitedMs: Date.now() - startAt };
-    }
-
-    const dwellUntil = homeReachedAt + dwellMs;
-    if (Date.now() < dwellUntil) {
-      notifyWaiting();
-    }
-    while (Date.now() < dwellUntil && !this.stopRequested) {
-      if (params.isBrowserGone && (await params.isBrowserGone())) {
-        return { reachedHome: true, waitedMs: Date.now() - startAt };
-      }
-      const left = dwellUntil - Date.now();
-      if (left <= 0) break;
-      await new Promise((r) => setTimeout(r, Math.min(200, left)));
-    }
-
-    return { reachedHome: true, waitedMs: Date.now() - startAt };
-  }
-
-  public static readonly POST_HOME_GAME_URL = POST_HOME_REDIRECT_URL;
-  public static readonly POST_HOME_GAME_DWELL_MS = POST_HOME_REDIRECT_DWELL_MS;
-  private static readonly POST_HOME_GAME_WAIT_MAX_MS = 12000;
-
-  private static getManualGameSignalAt(
-    workerId: number,
-    sinceMs: number,
-    allowGlobalFallback: boolean
-  ): number {
-    const sigWorker = this.manualGameRedirectSignals.get(workerId) ?? 0;
-    if (sigWorker >= sinceMs) return sigWorker;
-    if (allowGlobalFallback) {
-      const sigGlobal = this.manualGameRedirectSignals.get(0) ?? 0;
-      if (sigGlobal >= sinceMs) return sigGlobal;
-    }
-    return 0;
-  }
-
-  /**
-   * Menunggu browser sampai ke halaman pasca-`/home` (`/my/account`) lalu menunggu `dwellMs` (default 5 detik)
-   * sebelum browser ditutup.
-   */
-  public static async waitManualPostHomeGameAndDwell(params: {
-    workerId: number;
-    sessionStartMs: number;
-    allowGlobalFallback: boolean;
-    dwellMs?: number;
-    maxWaitGameMs?: number;
-    isBrowserGone?: () => boolean | Promise<boolean>;
-    onWaitingGame?: () => void;
-    onLandedGame?: () => void;
-  }): Promise<{ reachedGame: boolean; waitedMs: number }> {
-    const startAt = Date.now();
-    const dwellMs = Math.max(0, params.dwellMs ?? this.POST_HOME_GAME_DWELL_MS);
-    const maxWaitGameMs = Math.max(0, params.maxWaitGameMs ?? this.POST_HOME_GAME_WAIT_MAX_MS);
-
-    let gameReachedAt = this.getManualGameSignalAt(
-      params.workerId,
-      params.sessionStartMs,
-      params.allowGlobalFallback
-    );
-
-    if (!gameReachedAt && maxWaitGameMs > 0 && !this.stopRequested) {
-      params.onWaitingGame?.();
-      const waitDeadline = Date.now() + maxWaitGameMs;
-      while (Date.now() < waitDeadline && !this.stopRequested) {
-        if (params.isBrowserGone && (await params.isBrowserGone())) {
-          return { reachedGame: false, waitedMs: Date.now() - startAt };
-        }
-        gameReachedAt = this.getManualGameSignalAt(
-          params.workerId,
-          params.sessionStartMs,
-          params.allowGlobalFallback
-        );
-        if (gameReachedAt) break;
-        const remaining = waitDeadline - Date.now();
-        if (remaining <= 0) break;
-        await new Promise<void>((resolve) => {
-          let settled = false;
-          let waiterSet = this.homeSignalWaiters.get(params.workerId);
-          if (!waiterSet) {
-            waiterSet = new Set();
-            this.homeSignalWaiters.set(params.workerId, waiterSet);
-          }
-          const done = () => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            waiterSet?.delete(onWake);
-            resolve();
-          };
-          const onWake = () => {
-            if (
-              this.getManualGameSignalAt(
-                params.workerId,
-                params.sessionStartMs,
-                params.allowGlobalFallback
-              ) > 0
-            ) {
-              done();
-            }
-          };
-          waiterSet.add(onWake);
-          const timer = setTimeout(done, Math.min(200, remaining));
-          timer.unref();
-        });
-      }
-    }
-
-    if (!gameReachedAt || this.stopRequested) {
-      return { reachedGame: Boolean(gameReachedAt), waitedMs: Date.now() - startAt };
-    }
-
-    const dwellUntil = gameReachedAt + dwellMs;
-    if (Date.now() < dwellUntil) {
-      params.onLandedGame?.();
-    }
-    while (Date.now() < dwellUntil && !this.stopRequested) {
-      if (params.isBrowserGone && (await params.isBrowserGone())) {
-        return { reachedGame: true, waitedMs: Date.now() - startAt };
-      }
-      const left = dwellUntil - Date.now();
-      if (left <= 0) break;
-      await new Promise((r) => setTimeout(r, Math.min(200, left)));
-    }
-
-    return { reachedGame: true, waitedMs: Date.now() - startAt };
   }
 
   public static updateActiveWorkerUsername(
@@ -2535,8 +2269,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     chromeFingerprintCompactApp?: boolean;
     fingerprintChromiumUseGeoIp?: boolean;
     fingerprintChromiumHeadless?: boolean;
-    homeRedirectMode?: HomeRedirectMode;
-    postHomeRedirectToGame?: boolean;
   }): Promise<{
     context: BrowserContext;
     effectiveVariant: string;
@@ -2634,9 +2366,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
         const fpExtInfo = this.syncChromeExtensionsToWorkerProfile(fpProfileDir);
         const bundledChromExt = ensureBundledChromiumExtensionsPrepared(
-          this.getSavedCamoufoxOmoKeyRaw(),
-          params.homeRedirectMode ?? 'WAIT_3S',
-          Boolean(params.postHomeRedirectToGame)
+          this.getSavedCamoufoxOmoKeyRaw()
         );
         syncWorkerOmoExtensionSettingsState(fpProfileDir, bundledChromExt.omoKeyHash);
         const fpCustomExtPaths = Array.from(
@@ -2747,9 +2477,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       );
       const appExtInfo = this.syncChromeExtensionsToWorkerProfile(appProfileDir);
       const appBundledExt = ensureBundledChromiumExtensionsPrepared(
-        this.getSavedCamoufoxOmoKeyRaw(),
-        params.homeRedirectMode ?? 'WAIT_3S',
-        Boolean(params.postHomeRedirectToGame)
+        this.getSavedCamoufoxOmoKeyRaw()
       );
       syncWorkerOmoExtensionSettingsState(appProfileDir, appBundledExt.omoKeyHash);
       const appCustomExtPaths = Array.from(
@@ -3164,21 +2892,13 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         );
       }
       // Siapkan ekstensi bawaan MV3 (OMOcaptcha + Violentmonkey) SEKALI sebelum N worker berjalan serentak (anti race-condition!)
-      ensureBundledChromiumExtensionsPrepared(
-        this.getSavedCamoufoxOmoKeyRaw(),
-        config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S',
-        Boolean(config.postHomeRedirectToGame)
-      );
+      ensureBundledChromiumExtensionsPrepared(this.getSavedCamoufoxOmoKeyRaw());
       if (fingerprintChromiumUseGeoIp) {
         await CamoufoxService.ensureGeoipDatabaseReady().catch(() => {});
       }
     }
     if (browserVariant === 'CHROME_FINGERPRINT') {
-      ensureBundledChromiumExtensionsPrepared(
-        this.getSavedCamoufoxOmoKeyRaw(),
-        config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S',
-        Boolean(config.postHomeRedirectToGame)
-      );
+      ensureBundledChromiumExtensionsPrepared(this.getSavedCamoufoxOmoKeyRaw());
     }
     const isFirefoxMainOrManual =
       browserVariant === 'FIREFOX_MANUAL' ||
@@ -3328,9 +3048,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           config.proxyStickyMode === 'STICKY_PORT' ? 'STICKY_PORT' : 'SESSION_ID',
         proxyDistributionMode:
           config.proxyDistributionMode === 'RANDOM' ? 'RANDOM' : 'WORKER_GROUP',
-        homeRedirectMode:
-          config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S',
-        postHomeRedirectToGame: Boolean(config.postHomeRedirectToGame),
       },
       workers,
       registeredLines: [],
@@ -3522,9 +3239,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           proxyDataSaver: config.proxyDataSaver ?? true,
           proxyBlockHeavyMedia:
             (config.proxyDataSaver ?? true) ? (config.proxyBlockHeavyMedia ?? false) : false,
-          homeRedirectMode:
-            config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S',
-          postHomeRedirectToGame: Boolean(config.postHomeRedirectToGame),
           timeoutSeconds: workerTimeoutSeconds,
           onDeadline: (deadlineAt) => {
             workerSlot.deadlineAt = deadlineAt;
@@ -3854,8 +3568,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
-    homeRedirectMode?: HomeRedirectMode;
-    postHomeRedirectToGame?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -3893,10 +3605,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     let reusableChromeApp: PersistentChromeAppWorker | null = null;
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
-    const homeRedirectMode: HomeRedirectMode =
-      params.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
-    const blockHomeInstant = homeRedirectMode === 'BLOCK_INSTANT';
-    const postHomeRedirectToGame = Boolean(params.postHomeRedirectToGame);
 
     const releaseOrParkSession = async (keepAliveForReuse: boolean): Promise<void> => {
       if (reusableChromeApp) {
@@ -3947,8 +3655,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         chromeFingerprintCompactApp: params.chromeFingerprintCompactApp,
         fingerprintChromiumUseGeoIp: params.fingerprintChromiumUseGeoIp,
         fingerprintChromiumHeadless: params.fingerprintChromiumHeadless,
-        homeRedirectMode,
-        postHomeRedirectToGame,
       });
       context = launched.context;
       reusableChromeApp = launched.reusableChromeApp ?? null;
@@ -3996,20 +3702,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         waitUntil: 'domcontentloaded',
         timeout: 45000,
       });
-
-      await page
-        .evaluate(
-          ({ mode, goGame }) => {
-            try {
-              window.sessionStorage.setItem('rage_home_mode', mode);
-              window.sessionStorage.setItem('rage_post_home_game', goGame ? '1' : '0');
-            } catch {
-              // ignore
-            }
-          },
-          { mode: homeRedirectMode, goGame: postHomeRedirectToGame }
-        )
-        .catch(() => {});
 
       // Deteksi halaman error jaringan ("This site can't be reached") atau redirect China (roblox.cn) langsung setelah goto
       const landedUrl = page.url();
@@ -4105,7 +3797,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         return null;
       };
 
-      // Hentikan pemuatan halaman /home setelah jeda ~3 detik (tidak langsung memblokir redirect /home)
+      // Hentikan pemuatan halaman /home seketika (termasuk saat Data Saver OFF: "0 blokir kecuali /home")
       const haltChromiumHomePage = async () => {
         if (page.isClosed()) return;
         await page
@@ -4120,25 +3812,15 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           .catch(() => {});
       };
 
-      const isRobloxHomeUrl = (rawUrl: string): boolean =>
-        /roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home(?:\/|\?|$)/i.test(rawUrl);
-      const isPostHomeGameUrl = (rawUrl: string): boolean =>
-        /roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?my\/account(?:\/|\?|#|$)/i.test(rawUrl);
-
-      // Catat waktu saat frame utama berpindah ke /home atau /my/account
-      let chromiumHomeReachedAt = 0;
-      let chromiumGameReachedAt = 0;
+      // Listener instan: begitu frame utama berpindah ke /home, langsung stop loading /home
+      let sawChromiumHomeNav = false;
       const onFrameNav = (frame: any) => {
         try {
           if (frame === page.mainFrame()) {
             const u = String(frame.url() || '');
-            if (isPostHomeGameUrl(u) && !chromiumGameReachedAt) {
-              chromiumGameReachedAt = Date.now();
-            } else if (isRobloxHomeUrl(u) && !chromiumHomeReachedAt) {
-              chromiumHomeReachedAt = Date.now();
-              if (blockHomeInstant && !postHomeRedirectToGame) {
-                void haltChromiumHomePage();
-              }
+            if (/roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home(?:\/|\?|$)/i.test(u)) {
+              sawChromiumHomeNav = true;
+              void haltChromiumHomePage();
             }
           }
         } catch {
@@ -4146,84 +3828,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         }
       };
       page.on('framenavigated', onFrameNav);
-
-      const waitChromiumHomeDwellAndHalt = async () => {
-        if (blockHomeInstant && !postHomeRedirectToGame) {
-          await haltChromiumHomePage();
-          return;
-        }
-        if (!chromiumHomeReachedAt && !page.isClosed() && !contextClosed && !this.stopRequested) {
-          if (isRobloxHomeUrl(page.url())) {
-            chromiumHomeReachedAt = Date.now();
-          } else {
-            this.updateStatus(candidate.id, {
-              message: `Worker #${workerId} [${launched.effectiveVariant}]: Akun berhasil terdaftar! Menunggu redirect /home...`,
-            });
-            const waitDeadline = Date.now() + this.HOME_REDIRECT_WAIT_MAX_MS;
-            while (!chromiumHomeReachedAt && Date.now() < waitDeadline && !this.stopRequested) {
-              if (page.isClosed() || contextClosed) return;
-              if (isRobloxHomeUrl(page.url())) {
-                chromiumHomeReachedAt = Date.now();
-                break;
-              }
-              await new Promise((r) => setTimeout(r, 150));
-            }
-          }
-        }
-
-        if (!blockHomeInstant && chromiumHomeReachedAt && !this.stopRequested && !page.isClosed() && !contextClosed) {
-          const dwellUntil = chromiumHomeReachedAt + this.HOME_REDIRECT_DWELL_MS;
-          if (Date.now() < dwellUntil) {
-            this.updateStatus(candidate.id, {
-              message: `Worker #${workerId} [${launched.effectiveVariant}]: Di halaman /home — menunggu ~${Math.round(
-                this.HOME_REDIRECT_DWELL_MS / 1000
-              )} detik${postHomeRedirectToGame ? ' sebelum redirect ke /my/account...' : ' sebelum menutup browser...'}`,
-            });
-          }
-          while (Date.now() < dwellUntil && !this.stopRequested) {
-            if (page.isClosed() || contextClosed) return;
-            if (postHomeRedirectToGame && chromiumGameReachedAt) break;
-            const left = dwellUntil - Date.now();
-            if (left <= 0) break;
-            await new Promise((r) => setTimeout(r, Math.min(200, left)));
-          }
-        }
-
-        if (postHomeRedirectToGame && !this.stopRequested && !page.isClosed() && !contextClosed) {
-          if (!chromiumGameReachedAt && !isPostHomeGameUrl(page.url())) {
-            this.updateStatus(candidate.id, {
-              message: `Worker #${workerId} [${launched.effectiveVariant}]: Mengarahkan ke /my/account & menunggu ${Math.round(
-                this.POST_HOME_GAME_DWELL_MS / 1000
-              )} detik...`,
-            });
-            await page
-              .goto(this.POST_HOME_GAME_URL, {
-                waitUntil: 'domcontentloaded',
-                timeout: 15000,
-              })
-              .catch(() => {});
-          }
-          if (!chromiumGameReachedAt) {
-            chromiumGameReachedAt = Date.now();
-          }
-          const gameDwellUntil = chromiumGameReachedAt + this.POST_HOME_GAME_DWELL_MS;
-          if (Date.now() < gameDwellUntil) {
-            this.updateStatus(candidate.id, {
-              message: `Worker #${workerId} [${launched.effectiveVariant}]: Di halaman /my/account — menunggu ${Math.round(
-                this.POST_HOME_GAME_DWELL_MS / 1000
-              )} detik sebelum menutup browser...`,
-            });
-          }
-          while (Date.now() < gameDwellUntil && !this.stopRequested) {
-            if (page.isClosed() || contextClosed) return;
-            const left = gameDwellUntil - Date.now();
-            if (left <= 0) break;
-            await new Promise((r) => setTimeout(r, Math.min(200, left)));
-          }
-        }
-
-        await haltChromiumHomePage();
-      };
 
       let fastErrorReason: string | null = null;
       let tryAgainHits = 0;
@@ -4241,12 +3845,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         const freshCookie = await readContextRoblosecurity();
         if (freshCookie && this.claimFreshCapturedCookie(freshCookie)) {
           roblosecurityCookie = freshCookie;
-          // Biarkan redirect /home berjalan & tunggu ~3 detik sebelum menghentikan halaman /home
-          await waitChromiumHomeDwellAndHalt();
+          // Hentikan /home seketika agar tidak membuang kuota proxy atau waktu tunggu
+          await haltChromiumHomePage();
           break;
         }
 
-        if (chromiumHomeReachedAt > 0) {
+        if (sawChromiumHomeNav) {
           // Tunggu sebentar (maks 1,5 dtk) bila /home sudah tercapai namun cookie baru ter-commit
           const flushEnd = Date.now() + 1500;
           while (!roblosecurityCookie && Date.now() < flushEnd && !this.stopRequested) {
@@ -4257,16 +3861,13 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             }
             await new Promise((r) => setTimeout(r, 150));
           }
-          if (roblosecurityCookie) {
-            await waitChromiumHomeDwellAndHalt();
-            break;
-          }
+          if (roblosecurityCookie) break;
         }
 
         // Deteksi cepat modal "Please try again" / error fatal Step 2 tiap tick (~750ms) agar Chromium langsung tutup:
         // 1) Membaca sinyal `dataset.rageFatalError` dari ekstensi RAGE Watcher MV3 (menembus OOPIF Arkose/PX & Shadow DOM)
         // 2) Fallback pemindaian langsung DOM + Shadow DOM (tanpa pemotongan 1200 karakter) pada main frame & child frames
-        if (!page.isClosed() && !chromiumHomeReachedAt) {
+        if (!page.isClosed()) {
           try {
             const topWatcherErr = await page
               .evaluate(() => {
@@ -4411,7 +4012,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         });
       }
 
-      // Setelah redirect /home diberi jeda ~3 detik, tutup browser secara paralel dengan verifikasi username Roblox
+      // Tutup browser SEGERA secara paralel dengan verifikasi username Roblox (persis seperti Camoufox)
+      // agar /home tidak pernah termuat penuh dan RAM segera bebas!
       const [authInfo] = await Promise.all([
         this.fetchAuthenticatedRobloxUser(roblosecurityCookie, launched.bridge?.url),
         releaseOrParkSession(true),
@@ -4480,7 +4082,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
    * - 1 Akun = 1 Proxy Sticky + 1 Seed C++ Baru (`--fingerprint=<seed>`) + GeoIP (`--timezone`, `--lang`, `--accept-lang`)
    * - 0 History & 0 Cookie situs (hanya ekstensi: OMOcaptcha MV3 + Violentmonkey MV3 + RAGE Autofill MV3 bawaan)
    * - Autofill 0-Klik, tangkap `.ROBLOSECURITY` (HttpOnly) instan via `chrome.cookies.onChanged`,
-   *   fast-abort modal "Please try again" / Step 2 error / `roblox.cn`, & stop `/home` setelah ~3 detik.
+   *   fast-abort modal "Please try again" / Step 2 error / `roblox.cn`, & stop instan `/home`.
    */
   private static async executeFingerprintChromiumManualRegistration(params: {
     candidate: GeneratedAccountDataRecord;
@@ -4494,8 +4096,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
-    homeRedirectMode?: HomeRedirectMode;
-    postHomeRedirectToGame?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -4506,10 +4106,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const { candidate, password, performedById, workerId, proxy } = params;
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
-    const homeRedirectMode: HomeRedirectMode =
-      params.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
-    const blockHomeInstant = homeRedirectMode === 'BLOCK_INSTANT';
-    const postHomeRedirectToGame = Boolean(params.postHomeRedirectToGame);
     const useGeoIp = params.fingerprintChromiumUseGeoIp ?? true;
     const useHeadless = Boolean(params.fingerprintChromiumHeadless);
     const fpDet = FingerprintChromiumService.detectExecutable();
@@ -4585,17 +4181,13 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     // 2) Bersihkan 100% history/cookie/storage situs + siapkan ekstensi MV3 (OMOcaptcha + Violentmonkey + RAGE Autofill w<N>)
     wipeChromiumHistoryKeepExtensions(fpProfileDir);
     const bundledChromExt = ensureBundledChromiumExtensionsPrepared(
-      this.getSavedCamoufoxOmoKeyRaw(),
-      homeRedirectMode,
-      postHomeRedirectToGame
+      this.getSavedCamoufoxOmoKeyRaw()
     );
     syncWorkerOmoExtensionSettingsState(fpProfileDir, bundledChromExt.omoKeyHash);
     const rageAutofillDir = ensureChromiumRageAutofillAddon(
       `http://127.0.0.1:${env.PORT || 4000}`,
       workerId,
-      dataSaver,
-      homeRedirectMode,
-      postHomeRedirectToGame
+      dataSaver
     );
     const fpExtInfo = this.syncChromeExtensionsToWorkerProfile(fpProfileDir);
     const loadExtensionPaths = Array.from(
@@ -4632,13 +4224,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         workerId,
         candidateId: candidate.id,
         proxyDataSaver: dataSaver,
-        homeRedirectMode,
-        postHomeRedirectToGame,
       });
 
       const sessionStart = Date.now();
       this.manualHomeRedirectSignals.set(workerId, 0);
-      this.manualGameRedirectSignals.set(workerId, 0);
       this.manualCapturedCookies.delete(workerId);
       this.manualErrorSignals.delete(workerId);
 
@@ -4701,53 +4290,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         );
         const nowMs = Date.now();
 
-        const waitChromiumHomeDwell = async () => {
-          if (blockHomeInstant && !postHomeRedirectToGame) return;
-          const isGone = () => Boolean(launchedHandle?.exited);
-          await this.waitManualHomeRedirectAndDwell({
-            workerId,
-            sessionStartMs,
-            allowGlobalFallback: totalWorkers <= 1,
-            dwellMs: blockHomeInstant ? 0 : this.HOME_REDIRECT_DWELL_MS,
-            isBrowserGone: isGone,
-            onWaitingHome: () => {
-              this.updateStatus(candidate.id, {
-                message: postHomeRedirectToGame
-                  ? blockHomeInstant
-                    ? `Worker #${workerId}: Akun berhasil terdaftar! Menunggu redirect /home → /my/account...`
-                    : `Worker #${workerId}: Akun berhasil terdaftar! Menunggu /home (~${Math.round(
-                        this.HOME_REDIRECT_DWELL_MS / 1000
-                      )} dtk) lalu lanjut ke /my/account...`
-                  : `Worker #${workerId}: Akun berhasil terdaftar! Membiarkan halaman /home terbuka ~${Math.round(
-                      this.HOME_REDIRECT_DWELL_MS / 1000
-                    )} detik sebelum menutup Chromium...`,
-              });
-            },
-          });
-          if (postHomeRedirectToGame && !this.stopRequested) {
-            await this.waitManualPostHomeGameAndDwell({
-              workerId,
-              sessionStartMs,
-              allowGlobalFallback: totalWorkers <= 1,
-              isBrowserGone: isGone,
-              onWaitingGame: () => {
-                this.updateStatus(candidate.id, {
-                  message: `Worker #${workerId}: Mengarahkan ke /my/account & menunggu ${Math.round(
-                    this.POST_HOME_GAME_DWELL_MS / 1000
-                  )} detik...`,
-                });
-              },
-              onLandedGame: () => {
-                this.updateStatus(candidate.id, {
-                  message: `Worker #${workerId}: Di halaman /my/account — menunggu ${Math.round(
-                    this.POST_HOME_GAME_DWELL_MS / 1000
-                  )} detik sebelum menutup Chromium...`,
-                });
-              },
-            });
-          }
-        };
-
         // 1) Jalur instan 0ms: cookie dikirim langsung dari memori background service worker MV3 (chrome.cookies.onChanged / manual-home-signal)
         const directCookie = this.consumeManualCapturedCookie(
           workerId,
@@ -4757,7 +4299,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         if (directCookie && this.claimFreshCapturedCookie(directCookie)) {
           cookie = directCookie;
           this.activeAutofillTargets.delete(workerId);
-          await waitChromiumHomeDwell();
           break;
         }
 
@@ -4780,10 +4321,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             }
             await new Promise((r) => setTimeout(r, 100));
           }
-          if (cookie) {
-            await waitChromiumHomeDwell();
-            break;
-          }
+          if (cookie) break;
         }
 
         // 3) Fast-abort instan saat modal "Please try again", Step 2 unknown error, atau roblox.cn terdeteksi
@@ -4849,7 +4387,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       launchedHandle = null;
       this.activeFingerprintChromiumHandles.delete(workerId);
 
-      // Setelah redirect /home diberi jeda ~3 detik, tutup Chromium secara paralel dengan verifikasi username Roblox
+      // Tutup Chromium SEGERA secara paralel dengan verifikasi username Roblox (persis Camoufox)
       const [authInfo] = await Promise.all([
         this.fetchAuthenticatedRobloxUser(cookie, localBridge?.url),
         closeFingerprintChromiumProcess(handleToClose, fpProfileDir),
@@ -4946,8 +4484,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
-    homeRedirectMode?: HomeRedirectMode;
-    postHomeRedirectToGame?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -4967,10 +4503,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       : 'FIREFOX UTAMA (Manual, tanpa otomasi)';
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
-    const homeRedirectMode: HomeRedirectMode =
-      params.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
-    const blockHomeInstant = homeRedirectMode === 'BLOCK_INSTANT';
-    const postHomeRedirectToGame = Boolean(params.postHomeRedirectToGame);
     const preferMaster = params.useMasterWarmProfile ?? true;
 
     const info = params.cachedFirefoxInfo ?? detectFirefoxProfiles(params.customFirefoxProfilePath);
@@ -5173,8 +4705,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             screenArea: params.screenArea ?? null,
             prefetchedExitIp,
             stripDecorativeMedia: dataSaver || blockHeavyMedia,
-            homeRedirectMode,
-            postHomeRedirectToGame,
           }),
         ]);
         initBaselineCookie = baseline;
@@ -5210,8 +4740,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         workerId,
         candidateId: candidate.id,
         proxyDataSaver: dataSaver,
-        homeRedirectMode,
-        postHomeRedirectToGame,
       });
 
       this.updateStatus(candidate.id, {
@@ -5228,7 +4756,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       const sessionStart = Date.now();
       this.manualHomeRedirectSignals.set(workerId, 0);
-      this.manualGameRedirectSignals.set(workerId, 0);
       this.manualCapturedCookies.delete(workerId);
       this.manualErrorSignals.delete(workerId);
 
@@ -5271,11 +4798,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       this.updateStatus(candidate.id, {
         message: `Worker #${workerId}: ${isCamoufox ? 'Camoufox' : 'Firefox'} terbuka (${candidate.candidate_username}). Batas waktu ${timeoutSec > 0 ? `${timeoutSec} detik` : 'tanpa batas'
-          } — ${
-            blockHomeInstant
-              ? 'otomatis blokir & tutup instan saat masuk roblox.com/home...'
-              : `otomatis tutup ~${Math.round(this.HOME_REDIRECT_DWELL_MS / 1000)} detik setelah masuk roblox.com/home...`
-          }`,
+          } — otomatis tutup saat masuk roblox.com/home...`,
       });
 
       let cookie: string | null = null;
@@ -5292,79 +4815,23 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         launchedHandle.usedIsolatedInstance ||
         !launchedHandle.wasMainProfileLockedBeforeLaunch;
 
-      const waitHomeRedirect = async (alreadySawHomeSignal = false) => {
-        if (blockHomeInstant && !postHomeRedirectToGame) {
-          if (alreadySawHomeSignal) return;
-          // Mode Blokir /home Instan: tunggu singkat sinyal /home (maks ~350ms) lalu langsung tutup
-          const homeWaitDeadline = Date.now() + 350;
-          while (Date.now() < homeWaitDeadline && !this.stopRequested) {
-            const sigWorker = this.manualHomeRedirectSignals.get(workerId) ?? 0;
-            const sigFallback =
-              totalWorkers <= 1 ? (this.manualHomeRedirectSignals.get(0) ?? 0) : 0;
-            if (
-              sigWorker >= sessionStartMs ||
-              sigFallback >= sessionStartMs ||
-              (await hasRecentRobloxHomeVisitAsync(profileDirToUse, sessionStartMs))
-            ) {
-              break;
-            }
-            const remaining = homeWaitDeadline - Date.now();
-            if (remaining <= 0) break;
-            await this.waitForHomeRedirectSignal(workerId, Math.min(200, remaining), sessionStartMs);
+      const waitHomeRedirect = async () => {
+        // Tunggu sinyal instan /home (maks ~350ms karena cookie .ROBLOSECURITY sudah tersimpan)
+        const homeWaitDeadline = Date.now() + 350;
+        while (Date.now() < homeWaitDeadline && !this.stopRequested) {
+          const sigWorker = this.manualHomeRedirectSignals.get(workerId) ?? 0;
+          const sigFallback =
+            totalWorkers <= 1 ? (this.manualHomeRedirectSignals.get(0) ?? 0) : 0;
+          if (
+            sigWorker >= sessionStartMs ||
+            sigFallback >= sessionStartMs ||
+            (await hasRecentRobloxHomeVisitAsync(profileDirToUse, sessionStartMs))
+          ) {
+            break;
           }
-          return;
-        }
-        const isGone = () =>
-          Boolean(
-            canDetectWindowClose &&
-              (sawLock || Date.now() > lockGraceUntil) &&
-              !isFirefoxProfileLocked(profileDirToUse) &&
-              !isProcessAlive(launchedHandle?.pid ?? null)
-          );
-        // Mode Direct ke /home (~3 detik) atau lanjut ke /my/account: biarkan browser masuk /home dahulu
-        await this.waitManualHomeRedirectAndDwell({
-          workerId,
-          sessionStartMs,
-          allowGlobalFallback: totalWorkers <= 1,
-          dwellMs: blockHomeInstant ? 0 : this.HOME_REDIRECT_DWELL_MS,
-          isBrowserGone: isGone,
-          checkFallbackHomeVisit: () =>
-            hasRecentRobloxHomeVisitAsync(profileDirToUse, sessionStartMs),
-          onWaitingHome: () => {
-            this.updateStatus(candidate.id, {
-              message: postHomeRedirectToGame
-                ? blockHomeInstant
-                  ? `Worker #${workerId}: Akun berhasil terdaftar! Menunggu redirect /home → /my/account...`
-                  : `Worker #${workerId}: Akun berhasil terdaftar! Menunggu /home (~${Math.round(
-                      this.HOME_REDIRECT_DWELL_MS / 1000
-                    )} dtk) lalu lanjut ke /my/account...`
-                : `Worker #${workerId}: Akun berhasil terdaftar! Membiarkan halaman /home terbuka ~${Math.round(
-                    this.HOME_REDIRECT_DWELL_MS / 1000
-                  )} detik sebelum menutup ${isCamoufox ? 'Camoufox' : 'Firefox'}...`,
-            });
-          },
-        });
-        if (postHomeRedirectToGame && !this.stopRequested) {
-          await this.waitManualPostHomeGameAndDwell({
-            workerId,
-            sessionStartMs,
-            allowGlobalFallback: totalWorkers <= 1,
-            isBrowserGone: isGone,
-            onWaitingGame: () => {
-              this.updateStatus(candidate.id, {
-                message: `Worker #${workerId}: Mengarahkan ke /my/account & menunggu ${Math.round(
-                  this.POST_HOME_GAME_DWELL_MS / 1000
-                )} detik...`,
-              });
-            },
-            onLandedGame: () => {
-              this.updateStatus(candidate.id, {
-                message: `Worker #${workerId}: Di halaman /my/account — menunggu ${Math.round(
-                  this.POST_HOME_GAME_DWELL_MS / 1000
-                )} detik sebelum menutup ${isCamoufox ? 'Camoufox' : 'Firefox'}...`,
-              });
-            },
-          });
+          const remaining = homeWaitDeadline - Date.now();
+          if (remaining <= 0) break;
+          await this.waitForHomeRedirectSignal(workerId, Math.min(200, remaining), sessionStartMs);
         }
       };
 
@@ -5451,7 +4918,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           cookie = current;
           // Langsung hapus target autofill worker ini agar tab/worker lain tidak pernah membaca target yang sudah selesai
           this.activeAutofillTargets.delete(workerId);
-          await waitHomeRedirect(sawHomeRedirectSignal);
+          if (!sawHomeRedirectSignal) {
+            await waitHomeRedirect();
+          }
           break;
         }
 
@@ -5584,7 +5053,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       }
 
       const mutatedUsername = this.consumeMutatedWorkerUsername(workerId, candidate.id);
-      // Setelah jeda ~3 detik di /home, tutup browser secara paralel dengan verifikasi username Roblox
+      // Tutup browser SEGERA secara paralel dengan verifikasi username Roblox agar /home langsung berhenti
+      // menyedot proxy, RAM ~450 MB segera bebas, dan menghemat ~500ms per akun berhasil!
       const handleToClose = launchedHandle;
       launchedHandle = null;
       const [authInfo] = await Promise.all([
@@ -5684,8 +5154,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
-    homeRedirectMode?: HomeRedirectMode;
-    postHomeRedirectToGame?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -5696,8 +5164,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const { candidate, password, performedById, workerId, variant, clearProfile, proxy } = params;
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
-    const blockHomeInstant = params.homeRedirectMode === 'BLOCK_INSTANT';
-    const postHomeRedirectToGame = Boolean(params.postHomeRedirectToGame);
     let session: FirefoxMarionetteSession | null = null;
 
     const executablePath = detectInstalledFirefoxExecutable();
@@ -5834,27 +5300,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         if (authCookie && this.claimFreshCapturedCookie(authCookie.value)) {
           roblosecurityCookie = authCookie.value;
 
-          // Pastikan redirect ke roblox.com/home selesai & tunggu ~3 detik sebelum menutup browser
-          const homeDeadline = Date.now() + this.HOME_REDIRECT_WAIT_MAX_MS;
-          let reachedHome = false;
+          // Pastikan redirect ke roblox.com/home selesai sebelum menutup browser
+          const homeDeadline = Date.now() + 6000;
           while (Date.now() < homeDeadline && !this.stopRequested) {
             const curUrl = await session
               .executeScript<string>(`return location.href || '';`)
               .catch(() => '');
-            if (curUrl.toLowerCase().includes('/home')) {
-              reachedHome = true;
-              break;
-            }
+            if (curUrl.toLowerCase().includes('/home')) break;
             await new Promise((r) => setTimeout(r, 350));
-          }
-          if (!blockHomeInstant && reachedHome && !this.stopRequested) {
-            const dwellUntil = Date.now() + this.HOME_REDIRECT_DWELL_MS;
-            while (Date.now() < dwellUntil && !this.stopRequested) {
-              if (!(await session.isWindowOpen())) break;
-              const left = dwellUntil - Date.now();
-              if (left <= 0) break;
-              await new Promise((r) => setTimeout(r, Math.min(200, left)));
-            }
           }
 
           const metaInfo = await session
@@ -5868,22 +5321,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               `
             )
             .catch(() => ({ id: null, name: null }));
-
-          if (postHomeRedirectToGame && !this.stopRequested) {
-            this.updateStatus(candidate.id, {
-              message: `Worker #${workerId} [${effectiveVariantLabel}]: Mengarahkan ke /my/account & menunggu ${Math.round(
-                this.POST_HOME_GAME_DWELL_MS / 1000
-              )} detik...`,
-            });
-            await session.navigate(this.POST_HOME_GAME_URL).catch(() => {});
-            const gameDwellUntil = Date.now() + this.POST_HOME_GAME_DWELL_MS;
-            while (Date.now() < gameDwellUntil && !this.stopRequested) {
-              if (!(await session.isWindowOpen())) break;
-              const left = gameDwellUntil - Date.now();
-              if (left <= 0) break;
-              await new Promise((r) => setTimeout(r, Math.min(200, left)));
-            }
-          }
 
           detectedUserId = metaInfo?.id || null;
           detectedUsername = metaInfo?.name || null;

@@ -10,13 +10,7 @@ import {
   sanitizeChromeWorkerProfileBeforeLaunch,
   type ChromeGeoIpInfo,
 } from './chromeFingerprintService.js';
-import {
-  buildManualUserscriptSource,
-  HOME_REDIRECT_HALT_DELAY_MS,
-  POST_HOME_REDIRECT_DWELL_MS,
-  POST_HOME_REDIRECT_URL,
-  type HomeRedirectMode,
-} from './robloxFormFiller.js';
+import { buildManualUserscriptSource } from './robloxFormFiller.js';
 import { applyWin32WindowRect, type WindowRect } from './windowTiling.js';
 
 export interface FingerprintChromiumStatus {
@@ -423,13 +417,7 @@ export function getBundledChromeUnpackedRootDir(): string {
  *   serta menyuntikkan `api_key` OMOcaptcha langsung ke `configs.json` (0ms aktif tanpa buka omocaptcha.com!).
  * - Violentmonkey MV3: mengekstrak paket resmi Manifest V3 (`minimum_chrome_version: 135.0`).
  */
-export function buildChromiumWatcherContentScript(
-  homeRedirectMode: HomeRedirectMode = 'WAIT_3S',
-  postHomeRedirectToGame = false
-): string {
-  const resolvedMode: HomeRedirectMode =
-    homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
-  const resolvedPostHomeGame = Boolean(postHomeRedirectToGame);
+export function buildChromiumWatcherContentScript(): string {
   return `(function () {
   'use strict';
   if (window.__RAGE_CHROMIUM_WATCHER_BOOTED__) return;
@@ -438,60 +426,18 @@ export function buildChromiumWatcherContentScript(
   var isTop = false;
   try { isTop = window.top === window.self; } catch (_e) { isTop = false; }
 
-  // 1) Penghentian/pengalihan halaman /home & /my/account pada frame utama
+  // 1) Instant /home halt pada frame utama (menghormati aturan 0 blokir kecuali /home)
   if (isTop && /(?:^|\\.)roblox\\.com$/i.test(location.hostname)) {
     var haltedHome = false;
-    var haltedGame = false;
-    var HOME_HALT_DELAY_MS = ${HOME_REDIRECT_HALT_DELAY_MS};
-    var POST_HOME_GAME_URL = ${JSON.stringify(POST_HOME_REDIRECT_URL)};
-    var POST_HOME_GAME_DWELL_MS = ${POST_HOME_REDIRECT_DWELL_MS};
-    var RAGE_HOME_REDIRECT_MODE = '${resolvedMode}';
-    var RAGE_POST_HOME_GAME_ENABLED = ${resolvedPostHomeGame ? 'true' : 'false'};
-    var resolveHomeMode = function () {
-      try {
-        var stored = window.sessionStorage.getItem('rage_home_mode');
-        if (stored === 'BLOCK_INSTANT' || stored === 'WAIT_3S') return stored;
-      } catch (_e) {}
-      return RAGE_HOME_REDIRECT_MODE;
-    };
-    var resolvePostHomeGame = function () {
-      try {
-        var stored = window.sessionStorage.getItem('rage_post_home_game');
-        if (stored === '1') return true;
-        if (stored === '0') return false;
-      } catch (_e) {}
-      return RAGE_POST_HOME_GAME_ENABLED;
-    };
     var checkHome = function () {
       try {
-        var p = location.pathname || '';
-        if (!haltedGame && resolvePostHomeGame() && /(?:^|\\/)my\\/account(?:\\/|$)/i.test(p)) {
-          haltedGame = true;
+        if (!haltedHome && /(?:^|\\/)home(?:\\/|$)/i.test(location.pathname || '')) {
+          haltedHome = true;
+          try { window.stop(); } catch (_e) {}
           setTimeout(function () {
             try { window.stop(); } catch (_e) {}
             try { window.location.replace('about:blank'); } catch (_e) {}
-          }, POST_HOME_GAME_DWELL_MS);
-          return;
-        }
-        if (!haltedHome && /(?:^|\\/)home(?:\\/|$)/i.test(p)) {
-          haltedHome = true;
-          var goAccountPage = resolvePostHomeGame();
-          if (resolveHomeMode() === 'BLOCK_INSTANT') {
-            try { window.stop(); } catch (_e) {}
-            setTimeout(function () {
-              try { window.stop(); } catch (_e) {}
-              try { window.location.replace(goAccountPage ? POST_HOME_GAME_URL : 'about:blank'); } catch (_e) {}
-            }, 120);
-          } else {
-            setTimeout(function () {
-              if (goAccountPage) {
-                try { window.location.replace(POST_HOME_GAME_URL); } catch (_e) {}
-              } else {
-                try { window.stop(); } catch (_e) {}
-                try { window.location.replace('about:blank'); } catch (_e) {}
-              }
-            }, HOME_HALT_DELAY_MS);
-          }
+          }, 120);
         }
       } catch (_e) {}
     };
@@ -658,9 +604,7 @@ export function buildChromiumWatcherContentScript(
 }
 
 export function ensureBundledChromiumExtensionsPrepared(
-  omoApiKey?: string | null,
-  homeRedirectMode: HomeRedirectMode = 'WAIT_3S',
-  postHomeRedirectToGame = false
+  omoApiKey?: string | null
 ): BundledChromiumExtensionsResult {
   const { omoXpiPath, violentmonkeyZipPath } = getBundledChromeExtensionsAssetPaths();
   const unpackedRoot = getBundledChromeUnpackedRootDir();
@@ -793,8 +737,8 @@ export function ensureBundledChromiumExtensionsPrepared(
       {
         manifest_version: 3,
         name: 'RAGE Error & Home Watcher',
-        version: '1.0.3',
-        description: 'Fast-abort modal Please try again (OOPIF & Shadow DOM) + configurable /home & /my/account redirect',
+        version: '1.0.0',
+        description: 'Fast-abort modal Please try again (OOPIF & Shadow DOM) + instant /home halt',
         content_scripts: [
           {
             matches: [
@@ -815,7 +759,7 @@ export function ensureBundledChromiumExtensionsPrepared(
       null,
       2
     );
-    const watcherJs = buildChromiumWatcherContentScript(homeRedirectMode, postHomeRedirectToGame);
+    const watcherJs = buildChromiumWatcherContentScript();
     if (!fs.existsSync(watcherManifestPath) || fs.readFileSync(watcherManifestPath, 'utf8') !== watcherManifest) {
       fs.writeFileSync(watcherManifestPath, watcherManifest, 'utf8');
     }
@@ -872,14 +816,12 @@ export function syncWorkerOmoExtensionSettingsState(profileDir: string, omoKeyHa
  * - `background.js` (Service Worker MV3): menangkap `.ROBLOSECURITY` (HttpOnly) instan via `chrome.cookies.onChanged`
  *   dan meneruskan `GM_xmlhttpRequest` dari content script ke server lokal RAGE (`127.0.0.1`).
  * - `content.js`: menjalankan `buildManualUserscriptSource()` (autofill 0-klik V1/V2/PT-BR/TH/EN,
- *   deteksi cepat "Please try again" + Step 2 error + roblox.cn, dan stop `/home` setelah ~3 detik).
+ *   deteksi cepat "Please try again" + Step 2 error + roblox.cn, dan stop instan `/home`).
  */
 export function ensureChromiumRageAutofillAddon(
   apiBaseUrl = 'http://127.0.0.1:4000',
   workerId?: number,
-  stripDecorativeMedia = true,
-  homeRedirectMode: HomeRedirectMode = 'WAIT_3S',
-  postHomeRedirectToGame = false
+  stripDecorativeMedia = true
 ): string {
   const validWorkerId =
     workerId && Number.isInteger(workerId) && workerId > 0 ? workerId : null;
@@ -890,8 +832,6 @@ export function ensureChromiumRageAutofillAddon(
   const cleanBase = apiBaseUrl.replace(/\/+$/, '');
   const userscriptBody = buildManualUserscriptSource(cleanBase, {
     stripDecorativeBg: stripDecorativeMedia,
-    homeRedirectMode,
-    postHomeRedirectToGame,
   });
 
   const manifestJson = JSON.stringify(
@@ -900,7 +840,7 @@ export function ensureChromiumRageAutofillAddon(
       name: validWorkerId
         ? `RAGE Autofill Worker #${validWorkerId} (Chromium Built-in)`
         : 'RAGE Autofill (Chromium Built-in)',
-      version: '1.6.3',
+      version: '1.6.0',
       description:
         'Autofill 0-Klik, tangkap cookie .ROBLOSECURITY instan, & kontrol worker Roblox untuk Fingerprint Chromium (Non-CDP)',
       permissions: ['cookies'],

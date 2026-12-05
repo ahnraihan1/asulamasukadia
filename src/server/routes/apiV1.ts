@@ -649,8 +649,6 @@ const batchStartSchema = z.object({
   proxyOneAccountOneSticky: z.boolean().optional().default(true),
   proxyStickyMode: z.enum(['SESSION_ID', 'STICKY_PORT']).optional().default('SESSION_ID'),
   proxyDistributionMode: z.enum(['WORKER_GROUP', 'RANDOM']).optional().default('WORKER_GROUP'),
-  homeRedirectMode: z.enum(['WAIT_3S', 'BLOCK_INSTANT']).optional().default('WAIT_3S'),
-  postHomeRedirectToGame: z.boolean().optional().default(false),
   autoDepositToDiscord: z.boolean().optional(),
 });
 
@@ -1099,19 +1097,10 @@ apiV1Router.get(
       throw new ApiError(403, 'FORBIDDEN_NON_LOOPBACK', 'Userscript only accessible on loopback');
     }
     const apiBaseUrl = resolveLocalApiBaseUrl(req);
-    const batchCfg = BrowserAssistService.getBatchState().config;
-    const stripDecorativeBg = batchCfg?.proxyDataSaver ?? true;
-    const homeRedirectMode = batchCfg?.homeRedirectMode ?? 'WAIT_3S';
-    const postHomeRedirectToGame = Boolean(batchCfg?.postHomeRedirectToGame);
+    const stripDecorativeBg = BrowserAssistService.getBatchState().config?.proxyDataSaver ?? true;
     res.setHeader('Cache-Control', 'no-store, max-age=0');
     res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-    res.send(
-      buildManualUserscriptSource(apiBaseUrl, {
-        stripDecorativeBg,
-        homeRedirectMode,
-        postHomeRedirectToGame,
-      })
-    );
+    res.send(buildManualUserscriptSource(apiBaseUrl, { stripDecorativeBg }));
   })
 );
 
@@ -1163,19 +1152,6 @@ apiV1Router.post(
       BrowserAssistService.notifyManualCookieCaptured(workerId, body.cookie);
     }
     BrowserAssistService.notifyManualHomeRedirect(workerId);
-    res.json({ success: true, data: { received: true, workerId: workerId ?? 0 } });
-  })
-);
-
-apiV1Router.post(
-  '/registration/manual-game-signal',
-  asyncHandler((req, res) => {
-    if (!isLoopbackRequest(req)) {
-      throw new ApiError(403, 'FORBIDDEN_NON_LOOPBACK', 'Signal endpoint only accessible on loopback');
-    }
-    const body = (req.body ?? {}) as { workerId?: unknown };
-    const workerId = resolveManualWorkerId(req, body.workerId);
-    BrowserAssistService.notifyManualGameRedirect(workerId);
     res.json({ success: true, data: { received: true, workerId: workerId ?? 0 } });
   })
 );

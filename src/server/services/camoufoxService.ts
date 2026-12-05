@@ -14,7 +14,7 @@ import {
 } from 'camoufox';
 
 import { env } from '../config/env.js';
-import { buildManualUserscriptSource, type HomeRedirectMode } from './robloxFormFiller.js';
+import { buildManualUserscriptSource } from './robloxFormFiller.js';
 import type { MasterCamoufoxProfileStatus } from './firefoxManualCapture.js';
 import { isFirefoxProfileLocked } from './firefoxMarionetteDriver.js';
 import type { WindowRect } from './windowTiling.js';
@@ -88,9 +88,7 @@ export function getCamoufoxAutofillAddonDir(workerId?: number): string {
 export function ensureCamoufoxRageAutofillAddon(
   apiBaseUrl = 'http://127.0.0.1:4000',
   workerId?: number,
-  stripDecorativeMedia = true,
-  homeRedirectMode: HomeRedirectMode = 'WAIT_3S',
-  postHomeRedirectToGame = false
+  stripDecorativeMedia = true
 ): string {
   const validWorkerId =
     workerId && Number.isInteger(workerId) && workerId > 0 ? workerId : null;
@@ -98,8 +96,6 @@ export function ensureCamoufoxRageAutofillAddon(
   const cleanBase = apiBaseUrl.replace(/\/+$/, '');
   const userscriptBody = buildManualUserscriptSource(cleanBase, {
     stripDecorativeBg: stripDecorativeMedia,
-    homeRedirectMode,
-    postHomeRedirectToGame,
   });
 
   const manifestJson = JSON.stringify(
@@ -108,7 +104,7 @@ export function ensureCamoufoxRageAutofillAddon(
       name: validWorkerId
         ? `RAGE Autofill Worker #${validWorkerId} (Camoufox Built-in)`
         : 'RAGE Autofill (Camoufox Built-in)',
-      version: '1.6.2',
+      version: '1.5.9',
       description: 'Autofill & kontrol worker Roblox CreateAccount 0-Klik bawaan RAGE untuk Camoufox',
       browser_specific_settings: {
         gecko: {
@@ -925,8 +921,6 @@ export class CamoufoxService {
     screenArea?: { width: number; height: number } | null;
     prefetchedExitIp?: string | null;
     stripDecorativeMedia?: boolean;
-    homeRedirectMode?: HomeRedirectMode;
-    postHomeRedirectToGame?: boolean;
   }): Promise<CamoufoxManualLaunchBundle> {
     const det = this.detectExecutable(params.executablePath);
     if (!det.executablePath) {
@@ -953,9 +947,7 @@ export class CamoufoxService {
     const autofillAddonDir = ensureCamoufoxRageAutofillAddon(
       `http://127.0.0.1:${env.PORT || 4000}`,
       params.workerId,
-      params.stripDecorativeMedia ?? true,
-      params.homeRedirectMode ?? 'WAIT_3S',
-      Boolean(params.postHomeRedirectToGame)
+      params.stripDecorativeMedia ?? true
     );
 
     await this.installCachedMmdbReader();

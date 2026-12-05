@@ -288,7 +288,6 @@ export interface WorkerSlotStatus {
 
 export type ProxyDistributionMode = 'WORKER_GROUP' | 'RANDOM';
 export type ProxyStickyMode = 'SESSION_ID' | 'STICKY_PORT';
-export type HomeRedirectMode = 'WAIT_3S' | 'BLOCK_INSTANT';
 
 export interface BatchFailureBreakdown {
   chinaRedirect: number;
