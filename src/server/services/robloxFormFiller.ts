@@ -30,11 +30,11 @@ export type HomeRedirectMode = 'WAIT_3S' | 'BLOCK_INSTANT';
 export const HOME_REDIRECT_HALT_DELAY_MS = 3000;
 
 /**
- * URL halaman game Roblox (Adopt Me) untuk redirect opsional setelah `/home`
- * beserta durasi tunggu 5 detik setelah sampai di halaman game tersebut.
+ * URL halaman pengaturan akun Roblox (`/my/account`) untuk redirect opsional setelah `/home`
+ * beserta durasi tunggu 5 detik setelah sampai di halaman tersebut.
  */
-export const POST_HOME_REDIRECT_URL = 'https://www.roblox.com/id/games/920587237/Adopt-Me';
-export const POST_HOME_REDIRECT_GAME_ID = '920587237';
+export const POST_HOME_REDIRECT_URL = 'https://www.roblox.com/my/account';
+export const POST_HOME_REDIRECT_PATH_PATTERN = '(?:^|\\/)my\\/account(?:\\/|$)';
 export const POST_HOME_REDIRECT_DWELL_MS = 5000;
 
 /**
@@ -1511,7 +1511,7 @@ export function buildManualUserscriptSource(
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.6.1
+// @version      1.6.2
 // @updateURL    ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @downloadURL  ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @description  Isi otomatis form CreateAccount Roblox per-worker (1x klik anti double-submit, 0-reflow modal/error watcher, sync mutasi username, toleran proxy lambat & multi-bahasa termasuk PT-BR /pt)
@@ -1649,11 +1649,11 @@ export function buildManualUserscriptSource(
   }
 
   // Guard jalur halaman: karena @match mencakup https://www.roblox.com/* (untuk /pt, /es, /, dll.),
-  // jalankan skrip HANYA pada halaman signup/CreateAccount, /home, halaman game pasca-/home, atau redirect roblox.cn
+  // jalankan skrip HANYA pada halaman signup/CreateAccount, /home, /my/account, atau redirect roblox.cn
   var curPath = location.pathname || '/';
   var isRobloxCnHost = /(?:^|\\.)roblox\\.cn$/i.test(location.hostname);
   var isHomePath = /(?:^|\\/)home(?:\\/|$)/i.test(curPath);
-  var isPostHomeGamePath = /(?:^|\\/)games\\/${POST_HOME_REDIRECT_GAME_ID}(?:\\/|$)/i.test(curPath);
+  var isPostHomeGamePath = /(?:^|\\/)my\\/account(?:\\/|$)/i.test(curPath);
   var isSignupPath =
     /createaccount|signup/i.test(curPath) ||
     /^\\/(?:[a-z]{2}(?:-[a-z]{2,4})?\\/?)?$/i.test(curPath);
@@ -1753,7 +1753,7 @@ export function buildManualUserscriptSource(
         data: JSON.stringify({ workerId: gameWid ? Number(gameWid) : 0, url: location.href })
       });
     } catch (_e) {}
-    // Tunggu 5 detik di halaman game Adopt Me sebelum berhenti & pindah ke about:blank
+    // Tunggu 5 detik di halaman /my/account sebelum berhenti & pindah ke about:blank
     setTimeout(function() {
       try { window.stop(); } catch (_e) {}
       try { window.location.replace('about:blank'); } catch (_e) {}
@@ -1776,18 +1776,18 @@ export function buildManualUserscriptSource(
         data: JSON.stringify({ workerId: homeWid ? Number(homeWid) : 0, url: location.href })
       });
     } catch (_e) {}
-    var goAdoptMe = resolvePostHomeRedirectToGame();
+    var goAccountPage = resolvePostHomeRedirectToGame();
     if (resolveHomeRedirectMode() === 'BLOCK_INSTANT') {
-      // Mode Blokir /home Instan: stop parsing /home & pindah ke Adopt Me (bila aktif) atau about:blank dalam ~80ms
+      // Mode Blokir /home Instan: stop parsing /home & pindah ke /my/account (bila aktif) atau about:blank dalam ~80ms
       try { window.stop(); } catch (_e) {}
       setTimeout(function() {
         try { window.stop(); } catch (_e) {}
-        try { window.location.replace(goAdoptMe ? POST_HOME_GAME_URL : 'about:blank'); } catch (_e) {}
+        try { window.location.replace(goAccountPage ? POST_HOME_GAME_URL : 'about:blank'); } catch (_e) {}
       }, 80);
     } else {
-      // Mode Direct ke /home (~3 detik): biarkan /home termuat normal dahulu, lalu redirect ke Adopt Me (bila aktif) atau about:blank
+      // Mode Direct ke /home (~3 detik): biarkan /home termuat normal dahulu, lalu redirect ke /my/account (bila aktif) atau about:blank
       setTimeout(function() {
-        if (goAdoptMe) {
+        if (goAccountPage) {
           try { window.location.replace(POST_HOME_GAME_URL); } catch (_e) {}
         } else {
           try { window.stop(); } catch (_e) {}

@@ -14,7 +14,6 @@ import {
   buildManualUserscriptSource,
   HOME_REDIRECT_HALT_DELAY_MS,
   POST_HOME_REDIRECT_DWELL_MS,
-  POST_HOME_REDIRECT_GAME_ID,
   POST_HOME_REDIRECT_URL,
   type HomeRedirectMode,
 } from './robloxFormFiller.js';
@@ -439,7 +438,7 @@ export function buildChromiumWatcherContentScript(
   var isTop = false;
   try { isTop = window.top === window.self; } catch (_e) { isTop = false; }
 
-  // 1) Penghentian/pengalihan halaman /home & game Adopt Me pada frame utama
+  // 1) Penghentian/pengalihan halaman /home & /my/account pada frame utama
   if (isTop && /(?:^|\\.)roblox\\.com$/i.test(location.hostname)) {
     var haltedHome = false;
     var haltedGame = false;
@@ -466,7 +465,7 @@ export function buildChromiumWatcherContentScript(
     var checkHome = function () {
       try {
         var p = location.pathname || '';
-        if (!haltedGame && resolvePostHomeGame() && /(?:^|\\/)games\\/${POST_HOME_REDIRECT_GAME_ID}(?:\\/|$)/i.test(p)) {
+        if (!haltedGame && resolvePostHomeGame() && /(?:^|\\/)my\\/account(?:\\/|$)/i.test(p)) {
           haltedGame = true;
           setTimeout(function () {
             try { window.stop(); } catch (_e) {}
@@ -476,16 +475,16 @@ export function buildChromiumWatcherContentScript(
         }
         if (!haltedHome && /(?:^|\\/)home(?:\\/|$)/i.test(p)) {
           haltedHome = true;
-          var goAdoptMe = resolvePostHomeGame();
+          var goAccountPage = resolvePostHomeGame();
           if (resolveHomeMode() === 'BLOCK_INSTANT') {
             try { window.stop(); } catch (_e) {}
             setTimeout(function () {
               try { window.stop(); } catch (_e) {}
-              try { window.location.replace(goAdoptMe ? POST_HOME_GAME_URL : 'about:blank'); } catch (_e) {}
+              try { window.location.replace(goAccountPage ? POST_HOME_GAME_URL : 'about:blank'); } catch (_e) {}
             }, 120);
           } else {
             setTimeout(function () {
-              if (goAdoptMe) {
+              if (goAccountPage) {
                 try { window.location.replace(POST_HOME_GAME_URL); } catch (_e) {}
               } else {
                 try { window.stop(); } catch (_e) {}
@@ -794,8 +793,8 @@ export function ensureBundledChromiumExtensionsPrepared(
       {
         manifest_version: 3,
         name: 'RAGE Error & Home Watcher',
-        version: '1.0.2',
-        description: 'Fast-abort modal Please try again (OOPIF & Shadow DOM) + configurable /home & Adopt Me redirect',
+        version: '1.0.3',
+        description: 'Fast-abort modal Please try again (OOPIF & Shadow DOM) + configurable /home & /my/account redirect',
         content_scripts: [
           {
             matches: [
@@ -901,7 +900,7 @@ export function ensureChromiumRageAutofillAddon(
       name: validWorkerId
         ? `RAGE Autofill Worker #${validWorkerId} (Chromium Built-in)`
         : 'RAGE Autofill (Chromium Built-in)',
-      version: '1.6.2',
+      version: '1.6.3',
       description:
         'Autofill 0-Klik, tangkap cookie .ROBLOSECURITY instan, & kontrol worker Roblox untuk Fingerprint Chromium (Non-CDP)',
       permissions: ['cookies'],

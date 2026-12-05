@@ -90,7 +90,6 @@ import {
   buildStripDecorativeBgInitScript,
   HOME_REDIRECT_HALT_DELAY_MS,
   POST_HOME_REDIRECT_DWELL_MS,
-  POST_HOME_REDIRECT_GAME_ID,
   POST_HOME_REDIRECT_URL,
   type HomeRedirectMode,
   RobloxSignupFormPayload,
@@ -699,7 +698,7 @@ export class BrowserAssistService {
   }
 
   /**
-   * Menunggu browser sampai ke halaman game pasca-`/home` (Adopt Me) lalu menunggu `dwellMs` (default 5 detik)
+   * Menunggu browser sampai ke halaman pasca-`/home` (`/my/account`) lalu menunggu `dwellMs` (default 5 detik)
    * sebelum browser ditutup.
    */
   public static async waitManualPostHomeGameAndDwell(params: {
@@ -4124,11 +4123,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       const isRobloxHomeUrl = (rawUrl: string): boolean =>
         /roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home(?:\/|\?|$)/i.test(rawUrl);
       const isPostHomeGameUrl = (rawUrl: string): boolean =>
-        new RegExp(`roblox\\.com\\/(?:[a-z]{2}(?:-[a-z]{2,4})?\\/)?games\\/${POST_HOME_REDIRECT_GAME_ID}(?:\\/|\\?|$)`, 'i').test(
-          rawUrl
-        );
+        /roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?my\/account(?:\/|\?|#|$)/i.test(rawUrl);
 
-      // Catat waktu saat frame utama berpindah ke /home atau game Adopt Me
+      // Catat waktu saat frame utama berpindah ke /home atau /my/account
       let chromiumHomeReachedAt = 0;
       let chromiumGameReachedAt = 0;
       const onFrameNav = (frame: any) => {
@@ -4180,7 +4177,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             this.updateStatus(candidate.id, {
               message: `Worker #${workerId} [${launched.effectiveVariant}]: Di halaman /home — menunggu ~${Math.round(
                 this.HOME_REDIRECT_DWELL_MS / 1000
-              )} detik${postHomeRedirectToGame ? ' sebelum redirect ke Adopt Me...' : ' sebelum menutup browser...'}`,
+              )} detik${postHomeRedirectToGame ? ' sebelum redirect ke /my/account...' : ' sebelum menutup browser...'}`,
             });
           }
           while (Date.now() < dwellUntil && !this.stopRequested) {
@@ -4195,7 +4192,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         if (postHomeRedirectToGame && !this.stopRequested && !page.isClosed() && !contextClosed) {
           if (!chromiumGameReachedAt && !isPostHomeGameUrl(page.url())) {
             this.updateStatus(candidate.id, {
-              message: `Worker #${workerId} [${launched.effectiveVariant}]: Mengarahkan ke Adopt Me & menunggu ${Math.round(
+              message: `Worker #${workerId} [${launched.effectiveVariant}]: Mengarahkan ke /my/account & menunggu ${Math.round(
                 this.POST_HOME_GAME_DWELL_MS / 1000
               )} detik...`,
             });
@@ -4212,7 +4209,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           const gameDwellUntil = chromiumGameReachedAt + this.POST_HOME_GAME_DWELL_MS;
           if (Date.now() < gameDwellUntil) {
             this.updateStatus(candidate.id, {
-              message: `Worker #${workerId} [${launched.effectiveVariant}]: Di halaman Adopt Me — menunggu ${Math.round(
+              message: `Worker #${workerId} [${launched.effectiveVariant}]: Di halaman /my/account — menunggu ${Math.round(
                 this.POST_HOME_GAME_DWELL_MS / 1000
               )} detik sebelum menutup browser...`,
             });
@@ -4717,10 +4714,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               this.updateStatus(candidate.id, {
                 message: postHomeRedirectToGame
                   ? blockHomeInstant
-                    ? `Worker #${workerId}: Akun berhasil terdaftar! Menunggu redirect /home → Adopt Me...`
+                    ? `Worker #${workerId}: Akun berhasil terdaftar! Menunggu redirect /home → /my/account...`
                     : `Worker #${workerId}: Akun berhasil terdaftar! Menunggu /home (~${Math.round(
                         this.HOME_REDIRECT_DWELL_MS / 1000
-                      )} dtk) lalu lanjut ke Adopt Me...`
+                      )} dtk) lalu lanjut ke /my/account...`
                   : `Worker #${workerId}: Akun berhasil terdaftar! Membiarkan halaman /home terbuka ~${Math.round(
                       this.HOME_REDIRECT_DWELL_MS / 1000
                     )} detik sebelum menutup Chromium...`,
@@ -4735,14 +4732,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               isBrowserGone: isGone,
               onWaitingGame: () => {
                 this.updateStatus(candidate.id, {
-                  message: `Worker #${workerId}: Mengarahkan ke Adopt Me & menunggu ${Math.round(
+                  message: `Worker #${workerId}: Mengarahkan ke /my/account & menunggu ${Math.round(
                     this.POST_HOME_GAME_DWELL_MS / 1000
                   )} detik...`,
                 });
               },
               onLandedGame: () => {
                 this.updateStatus(candidate.id, {
-                  message: `Worker #${workerId}: Di halaman Adopt Me — menunggu ${Math.round(
+                  message: `Worker #${workerId}: Di halaman /my/account — menunggu ${Math.round(
                     this.POST_HOME_GAME_DWELL_MS / 1000
                   )} detik sebelum menutup Chromium...`,
                 });
@@ -5324,7 +5321,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               !isFirefoxProfileLocked(profileDirToUse) &&
               !isProcessAlive(launchedHandle?.pid ?? null)
           );
-        // Mode Direct ke /home (~3 detik) atau lanjut ke Adopt Me: biarkan browser masuk /home dahulu
+        // Mode Direct ke /home (~3 detik) atau lanjut ke /my/account: biarkan browser masuk /home dahulu
         await this.waitManualHomeRedirectAndDwell({
           workerId,
           sessionStartMs,
@@ -5337,10 +5334,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             this.updateStatus(candidate.id, {
               message: postHomeRedirectToGame
                 ? blockHomeInstant
-                  ? `Worker #${workerId}: Akun berhasil terdaftar! Menunggu redirect /home → Adopt Me...`
+                  ? `Worker #${workerId}: Akun berhasil terdaftar! Menunggu redirect /home → /my/account...`
                   : `Worker #${workerId}: Akun berhasil terdaftar! Menunggu /home (~${Math.round(
                       this.HOME_REDIRECT_DWELL_MS / 1000
-                    )} dtk) lalu lanjut ke Adopt Me...`
+                    )} dtk) lalu lanjut ke /my/account...`
                 : `Worker #${workerId}: Akun berhasil terdaftar! Membiarkan halaman /home terbuka ~${Math.round(
                     this.HOME_REDIRECT_DWELL_MS / 1000
                   )} detik sebelum menutup ${isCamoufox ? 'Camoufox' : 'Firefox'}...`,
@@ -5355,14 +5352,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             isBrowserGone: isGone,
             onWaitingGame: () => {
               this.updateStatus(candidate.id, {
-                message: `Worker #${workerId}: Mengarahkan ke Adopt Me & menunggu ${Math.round(
+                message: `Worker #${workerId}: Mengarahkan ke /my/account & menunggu ${Math.round(
                   this.POST_HOME_GAME_DWELL_MS / 1000
                 )} detik...`,
               });
             },
             onLandedGame: () => {
               this.updateStatus(candidate.id, {
-                message: `Worker #${workerId}: Di halaman Adopt Me — menunggu ${Math.round(
+                message: `Worker #${workerId}: Di halaman /my/account — menunggu ${Math.round(
                   this.POST_HOME_GAME_DWELL_MS / 1000
                 )} detik sebelum menutup ${isCamoufox ? 'Camoufox' : 'Firefox'}...`,
               });
@@ -5874,7 +5871,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
           if (postHomeRedirectToGame && !this.stopRequested) {
             this.updateStatus(candidate.id, {
-              message: `Worker #${workerId} [${effectiveVariantLabel}]: Mengarahkan ke Adopt Me & menunggu ${Math.round(
+              message: `Worker #${workerId} [${effectiveVariantLabel}]: Mengarahkan ke /my/account & menunggu ${Math.round(
                 this.POST_HOME_GAME_DWELL_MS / 1000
               )} detik...`,
             });

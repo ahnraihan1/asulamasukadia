@@ -918,7 +918,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         .get('/api/v1/registration/rage-autofill.user.js')
         .set('Host', '127.0.0.1:4000');
       expect(res.status).toBe(200);
-      expect(res.text).toContain('1.6.1');
+      expect(res.text).toContain('1.6.2');
       expect(res.text).toContain('document-start');
       expect(res.text).toContain('window.stop()');
       expect(res.text).not.toContain('rw=');
@@ -2428,9 +2428,9 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         await new Promise<void>((resolve) => mockServer.close(() => resolve()));
       }
 
-      // 2) Verify userscript v1.6.1 includes 0-reflow modal-only error watcher, username mutation sync, roblox.cn fast-abort, & pushState hook
+      // 2) Verify userscript v1.6.2 includes 0-reflow modal-only error watcher, username mutation sync, roblox.cn fast-abort, & pushState hook
       const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.6.1');
+      expect(us).toContain('@version      1.6.2');
       expect(us).toContain('https://www.roblox.cn/*');
       expect(us).toContain('manual-error-signal');
       expect(us).toContain('manual-username-update');
@@ -5495,7 +5495,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
 
         // 18) Brazilian Portuguese (pt-BR) Violentmonkey @match (/pt root), buttons, modal & Step 2 error handling
         const ptUs = buildManualUserscriptSource('http://127.0.0.1:4000');
-        expect(ptUs).toContain('@version      1.6.1');
+        expect(ptUs).toContain('@version      1.6.2');
         expect(ptUs).toContain('@updateURL    http://127.0.0.1:4000/api/v1/registration/rage-autofill.user.js');
         expect(ptUs).toContain('// @match        https://www.roblox.com/*');
         expect(ptUs).toContain('button[aria-label="Continuar"]');
@@ -5535,13 +5535,13 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       // 3. Firefox Data Saver prefs return empty when OFF
       expect(buildFirefoxDataSaverPrefs(false)).toEqual([]);
 
-      // 4. Userscript, watcher, & addons support both WAIT_3S (default) and BLOCK_INSTANT /home modes + optional Adopt Me 5s redirect
+      // 4. Userscript, watcher, & addons support both WAIT_3S (default) and BLOCK_INSTANT /home modes + optional /my/account 5s redirect
       expect(HOME_REDIRECT_HALT_DELAY_MS).toBe(3000);
       expect(BrowserAssistService.HOME_REDIRECT_DWELL_MS).toBe(3000);
-      expect(POST_HOME_REDIRECT_URL).toBe('https://www.roblox.com/id/games/920587237/Adopt-Me');
+      expect(POST_HOME_REDIRECT_URL).toBe('https://www.roblox.com/my/account');
       expect(POST_HOME_REDIRECT_DWELL_MS).toBe(5000);
       expect(BrowserAssistService.POST_HOME_GAME_URL).toBe(
-        'https://www.roblox.com/id/games/920587237/Adopt-Me'
+        'https://www.roblox.com/my/account'
       );
       expect(BrowserAssistService.POST_HOME_GAME_DWELL_MS).toBe(5000);
 
@@ -5551,7 +5551,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(usOff).toContain('var POST_HOME_GAME_DWELL_MS = 5000;');
       expect(usOff).toContain("var RAGE_HOME_REDIRECT_MODE = 'WAIT_3S';");
       expect(usOff).toContain('var RAGE_POST_HOME_GAME_ENABLED = false;');
-      expect(usOff).toContain('https://www.roblox.com/id/games/920587237/Adopt-Me');
+      expect(usOff).toContain('https://www.roblox.com/my/account');
       expect(usOff).toContain('manual-game-signal');
       expect(usOff).toContain('function haltHomeAndSignal()');
       expect(usOff).toContain('manual-home-signal');
@@ -5613,7 +5613,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       }
     });
 
-    it('waits for /home and optional Adopt Me redirect signals and dwells before closing browser', async () => {
+    it('waits for /home and optional /my/account redirect signals and dwells before closing browser', async () => {
       const app = createApp();
       const workerId = 77;
       const sessionStartMs = Date.now();
@@ -5650,7 +5650,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(fastRes.reachedHome).toBe(true);
         expect(fastRes.waitedMs).toBeLessThan(100);
 
-        // Uji sinyal redirect ke Adopt Me via loopback endpoint /api/v1/registration/manual-game-signal + dwell
+        // Uji sinyal redirect ke /my/account via loopback endpoint /api/v1/registration/manual-game-signal + dwell
         const gameSessionStart = Date.now();
         let landedGameNotified = 0;
         let gameSigStatus = 0;

@@ -808,7 +808,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       : 'Direct ke /home (~3 detik): biarkan halaman /home termuat normal selama ~3 detik setelah signup sebelum menghentikan halaman & menutup browser.'}
                   </div>
 
-                  {/* Opsi Lanjutan: Redirect ke Adopt Me (5 detik) */}
+                  {/* Opsi Lanjutan: Redirect ke /my/account (5 detik) */}
                   <div className="pt-2 mt-1 border-t border-zinc-800/70 space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="flex items-center gap-2 font-mono text-[11px] font-semibold text-cyan-200 cursor-pointer">
@@ -818,7 +818,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                           onChange={(e) => setPostHomeRedirectToGame(e.target.checked)}
                           className="accent-cyan-400 rounded"
                         />
-                        <span>Setelah /home, redirect ke Adopt Me &amp; tunggu 5 detik</span>
+                        <span>Setelah /home, redirect ke /my/account &amp; tunggu 5 detik</span>
                       </label>
                       <span
                         className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
@@ -839,7 +839,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                           </span>{' '}
                           →{' '}
                           <code className="text-cyan-300">
-                            https://www.roblox.com/id/games/920587237/Adopt-Me
+                            https://www.roblox.com/my/account
                           </code>{' '}
                           → <span className="text-cyan-200">tunggu 5 detik</span> → tutup browser.
                         </>
