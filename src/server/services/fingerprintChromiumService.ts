@@ -10,7 +10,10 @@ import {
   sanitizeChromeWorkerProfileBeforeLaunch,
   type ChromeGeoIpInfo,
 } from './chromeFingerprintService.js';
-import { buildManualUserscriptSource } from './robloxFormFiller.js';
+import {
+  buildManualUserscriptSource,
+  HOME_REDIRECT_HALT_DELAY_MS,
+} from './robloxFormFiller.js';
 import { applyWin32WindowRect, type WindowRect } from './windowTiling.js';
 
 export interface FingerprintChromiumStatus {
@@ -426,18 +429,18 @@ export function buildChromiumWatcherContentScript(): string {
   var isTop = false;
   try { isTop = window.top === window.self; } catch (_e) { isTop = false; }
 
-  // 1) Instant /home halt pada frame utama (menghormati aturan 0 blokir kecuali /home)
+  // 1) Tunda penghentian halaman /home pada frame utama (~3 detik) agar redirect /home tidak langsung diblokir
   if (isTop && /(?:^|\\.)roblox\\.com$/i.test(location.hostname)) {
     var haltedHome = false;
+    var HOME_HALT_DELAY_MS = ${HOME_REDIRECT_HALT_DELAY_MS};
     var checkHome = function () {
       try {
         if (!haltedHome && /(?:^|\\/)home(?:\\/|$)/i.test(location.pathname || '')) {
           haltedHome = true;
-          try { window.stop(); } catch (_e) {}
           setTimeout(function () {
             try { window.stop(); } catch (_e) {}
             try { window.location.replace('about:blank'); } catch (_e) {}
-          }, 120);
+          }, HOME_HALT_DELAY_MS);
         }
       } catch (_e) {}
     };
@@ -737,8 +740,8 @@ export function ensureBundledChromiumExtensionsPrepared(
       {
         manifest_version: 3,
         name: 'RAGE Error & Home Watcher',
-        version: '1.0.0',
-        description: 'Fast-abort modal Please try again (OOPIF & Shadow DOM) + instant /home halt',
+        version: '1.0.1',
+        description: 'Fast-abort modal Please try again (OOPIF & Shadow DOM) + delayed /home halt (~3s)',
         content_scripts: [
           {
             matches: [
@@ -816,7 +819,7 @@ export function syncWorkerOmoExtensionSettingsState(profileDir: string, omoKeyHa
  * - `background.js` (Service Worker MV3): menangkap `.ROBLOSECURITY` (HttpOnly) instan via `chrome.cookies.onChanged`
  *   dan meneruskan `GM_xmlhttpRequest` dari content script ke server lokal RAGE (`127.0.0.1`).
  * - `content.js`: menjalankan `buildManualUserscriptSource()` (autofill 0-klik V1/V2/PT-BR/TH/EN,
- *   deteksi cepat "Please try again" + Step 2 error + roblox.cn, dan stop instan `/home`).
+ *   deteksi cepat "Please try again" + Step 2 error + roblox.cn, dan stop `/home` setelah ~3 detik).
  */
 export function ensureChromiumRageAutofillAddon(
   apiBaseUrl = 'http://127.0.0.1:4000',
@@ -840,7 +843,7 @@ export function ensureChromiumRageAutofillAddon(
       name: validWorkerId
         ? `RAGE Autofill Worker #${validWorkerId} (Chromium Built-in)`
         : 'RAGE Autofill (Chromium Built-in)',
-      version: '1.6.0',
+      version: '1.6.1',
       description:
         'Autofill 0-Klik, tangkap cookie .ROBLOSECURITY instan, & kontrol worker Roblox untuk Fingerprint Chromium (Non-CDP)',
       permissions: ['cookies'],

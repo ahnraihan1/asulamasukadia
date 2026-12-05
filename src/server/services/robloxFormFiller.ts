@@ -21,6 +21,13 @@ export interface RobloxAutofillResult {
 }
 
 /**
+ * Durasi tunggu (~3 detik) saat halaman diarahkan ke `/home` pasca-signup
+ * sebelum menghentikan pemuatan halaman / menutup browser, agar redirect `/home`
+ * tidak langsung diblokir seketika.
+ */
+export const HOME_REDIRECT_HALT_DELAY_MS = 3000;
+
+/**
  * Skrip JS murni (ES2020) hasil inspeksi langsung DOM https://www.roblox.com/CreateAccount.
  * Mendukung dua variasi UI Roblox:
  *  - V2 (Radix Combobox + Continue -> #signup-v2-password + button[aria-label="Add password"])
@@ -1487,7 +1494,7 @@ export function buildManualUserscriptSource(
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.5.9
+// @version      1.6.0
 // @updateURL    ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @downloadURL  ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @description  Isi otomatis form CreateAccount Roblox per-worker (1x klik anti double-submit, 0-reflow modal/error watcher, sync mutasi username, toleran proxy lambat & multi-bahasa termasuk PT-BR /pt)
@@ -1689,6 +1696,7 @@ export function buildManualUserscriptSource(
   }
 
   var spaHomeWatch = null;
+  var HOME_HALT_DELAY_MS = ${HOME_REDIRECT_HALT_DELAY_MS};
 
   function haltHomeAndSignal() {
     if (homeHalted) return;
@@ -1706,12 +1714,11 @@ export function buildManualUserscriptSource(
         data: JSON.stringify({ workerId: homeWid ? Number(homeWid) : 0, url: location.href })
       });
     } catch (_e) {}
-    // Hemat kuota ekstrem: stop parsing /home & pindah ke about:blank dalam ~80ms agar apis.roblox.com (omni/home) tidak sempat tereksekusi
-    try { window.stop(); } catch (_e) {}
+    // Biarkan redirect /home termuat normal terlebih dahulu (~3 detik), baru hentikan & pindah ke about:blank
     setTimeout(function() {
       try { window.stop(); } catch (_e) {}
       try { window.location.replace('about:blank'); } catch (_e) {}
-    }, 80);
+    }, HOME_HALT_DELAY_MS);
   }
 
   if (/\\/home/i.test(location.pathname)) {

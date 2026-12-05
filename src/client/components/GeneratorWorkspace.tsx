@@ -910,7 +910,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       </label>
                       <div className="pl-5 font-mono text-[10px] text-zinc-400">
                         1 Akun = 1 Seed C++ baru (--fingerprint) • 0 History &amp; 0 Cookie situs •
-                        Autofill 0-Klik &amp; stop otomatis di /home.
+                        Autofill 0-Klik &amp; stop otomatis di /home (~3 dtk).
                       </div>
                     </div>
 
@@ -1653,7 +1653,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   <p className="pl-5 text-[11px] text-zinc-400 leading-relaxed">
                     {proxyDataSaver
                       ? 'Hilangkan background gambar kolase CreateAccount & badge store (0-byte), blokir Google SafeBrowsing, Telemetry Mozilla, domain /home (catalog/groups/assetdelivery), bypass API solver (OMOcaptcha/YesCaptcha), & cache JS/CSS/font (CAPTCHA tetap aman).'
-                      : 'Mode Full Proxy aktif: 100% trafik (termasuk media, background, & API solver) lewat proxy tanpa blokir sama sekali. Hanya redirect /home pasca-signup yang tetap dihentikan otomatis.'}
+                      : 'Mode Full Proxy aktif: 100% trafik (termasuk media, background, & API solver) lewat proxy tanpa blokir sama sekali. Redirect /home pasca-signup dibiarkan terbuka ~3 detik lalu dihentikan otomatis.'}
                   </p>
 
                   <label

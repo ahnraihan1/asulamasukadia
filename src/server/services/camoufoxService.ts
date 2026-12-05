@@ -104,7 +104,7 @@ export function ensureCamoufoxRageAutofillAddon(
       name: validWorkerId
         ? `RAGE Autofill Worker #${validWorkerId} (Camoufox Built-in)`
         : 'RAGE Autofill (Camoufox Built-in)',
-      version: '1.5.9',
+      version: '1.6.0',
       description: 'Autofill & kontrol worker Roblox CreateAccount 0-Klik bawaan RAGE untuk Camoufox',
       browser_specific_settings: {
         gecko: {

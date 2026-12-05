@@ -88,6 +88,7 @@ import {
 } from './windowTiling.js';
 import {
   buildStripDecorativeBgInitScript,
+  HOME_REDIRECT_HALT_DELAY_MS,
   RobloxSignupFormPayload,
   runRobloxAutofillInMarionette,
   runRobloxAutofillInPlaywright,
@@ -520,6 +521,129 @@ export class BrowserAssistService {
       timer.unref();
       set.add(onSignal);
     });
+  }
+
+  /**
+   * Durasi jeda (~3 detik) pada halaman `/home` setelah registrasi berhasil
+   * sebelum menghentikan halaman / menutup browser agar redirect `/home` tidak langsung diblokir.
+   */
+  public static readonly HOME_REDIRECT_DWELL_MS = HOME_REDIRECT_HALT_DELAY_MS;
+  private static readonly HOME_REDIRECT_WAIT_MAX_MS = 6000;
+
+  private static getManualHomeSignalAt(
+    workerId: number,
+    sinceMs: number,
+    allowGlobalFallback: boolean
+  ): number {
+    const sigWorker = this.manualHomeRedirectSignals.get(workerId) ?? 0;
+    if (sigWorker >= sinceMs) return sigWorker;
+    if (allowGlobalFallback) {
+      const sigGlobal = this.manualHomeRedirectSignals.get(0) ?? 0;
+      if (sigGlobal >= sinceMs) return sigGlobal;
+    }
+    return 0;
+  }
+
+  /**
+   * Menunggu browser benar-benar masuk ke `/home` pasca-signup lalu membiarkannya terbuka
+   * sekitar `dwellMs` (default ~3 detik) sebelum browser ditutup.
+   */
+  public static async waitManualHomeRedirectAndDwell(params: {
+    workerId: number;
+    sessionStartMs: number;
+    allowGlobalFallback: boolean;
+    dwellMs?: number;
+    maxWaitHomeMs?: number;
+    isBrowserGone?: () => boolean | Promise<boolean>;
+    checkFallbackHomeVisit?: () => Promise<boolean>;
+    onWaitingHome?: () => void;
+  }): Promise<{ reachedHome: boolean; waitedMs: number }> {
+    const startAt = Date.now();
+    const dwellMs = Math.max(0, params.dwellMs ?? this.HOME_REDIRECT_DWELL_MS);
+    const maxWaitHomeMs = Math.max(0, params.maxWaitHomeMs ?? this.HOME_REDIRECT_WAIT_MAX_MS);
+    let notified = false;
+    const notifyWaiting = () => {
+      if (!notified) {
+        notified = true;
+        params.onWaitingHome?.();
+      }
+    };
+
+    let homeReachedAt = this.getManualHomeSignalAt(
+      params.workerId,
+      params.sessionStartMs,
+      params.allowGlobalFallback
+    );
+
+    if (!homeReachedAt && maxWaitHomeMs > 0 && !this.stopRequested) {
+      notifyWaiting();
+      const waitDeadline = Date.now() + maxWaitHomeMs;
+      while (Date.now() < waitDeadline && !this.stopRequested) {
+        if (params.isBrowserGone && (await params.isBrowserGone())) {
+          return { reachedHome: false, waitedMs: Date.now() - startAt };
+        }
+        homeReachedAt = this.getManualHomeSignalAt(
+          params.workerId,
+          params.sessionStartMs,
+          params.allowGlobalFallback
+        );
+        if (homeReachedAt) break;
+        if (params.checkFallbackHomeVisit && (await params.checkFallbackHomeVisit())) {
+          homeReachedAt = Date.now();
+          break;
+        }
+        const remaining = waitDeadline - Date.now();
+        if (remaining <= 0) break;
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          let waiterSet = this.homeSignalWaiters.get(params.workerId);
+          if (!waiterSet) {
+            waiterSet = new Set();
+            this.homeSignalWaiters.set(params.workerId, waiterSet);
+          }
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            waiterSet?.delete(onWake);
+            resolve();
+          };
+          const onWake = () => {
+            if (
+              this.getManualHomeSignalAt(
+                params.workerId,
+                params.sessionStartMs,
+                params.allowGlobalFallback
+              ) > 0
+            ) {
+              done();
+            }
+          };
+          waiterSet.add(onWake);
+          const timer = setTimeout(done, Math.min(200, remaining));
+          timer.unref();
+        });
+      }
+    }
+
+    if (!homeReachedAt || this.stopRequested) {
+      return { reachedHome: Boolean(homeReachedAt), waitedMs: Date.now() - startAt };
+    }
+
+    const dwellUntil = homeReachedAt + dwellMs;
+    if (Date.now() < dwellUntil) {
+      notifyWaiting();
+    }
+    while (Date.now() < dwellUntil && !this.stopRequested) {
+      if (params.isBrowserGone && (await params.isBrowserGone())) {
+        return { reachedHome: true, waitedMs: Date.now() - startAt };
+      }
+      const left = dwellUntil - Date.now();
+      if (left <= 0) break;
+      await new Promise((r) => setTimeout(r, Math.min(200, left)));
+    }
+
+    return { reachedHome: true, waitedMs: Date.now() - startAt };
   }
 
   public static updateActiveWorkerUsername(
@@ -3797,7 +3921,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         return null;
       };
 
-      // Hentikan pemuatan halaman /home seketika (termasuk saat Data Saver OFF: "0 blokir kecuali /home")
+      // Hentikan pemuatan halaman /home setelah jeda ~3 detik (tidak langsung memblokir redirect /home)
       const haltChromiumHomePage = async () => {
         if (page.isClosed()) return;
         await page
@@ -3812,15 +3936,17 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           .catch(() => {});
       };
 
-      // Listener instan: begitu frame utama berpindah ke /home, langsung stop loading /home
-      let sawChromiumHomeNav = false;
+      const isRobloxHomeUrl = (rawUrl: string): boolean =>
+        /roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home(?:\/|\?|$)/i.test(rawUrl);
+
+      // Catat waktu saat frame utama berpindah ke /home tanpa langsung memblokirnya
+      let chromiumHomeReachedAt = 0;
       const onFrameNav = (frame: any) => {
         try {
           if (frame === page.mainFrame()) {
             const u = String(frame.url() || '');
-            if (/roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home(?:\/|\?|$)/i.test(u)) {
-              sawChromiumHomeNav = true;
-              void haltChromiumHomePage();
+            if (isRobloxHomeUrl(u) && !chromiumHomeReachedAt) {
+              chromiumHomeReachedAt = Date.now();
             }
           }
         } catch {
@@ -3828,6 +3954,48 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         }
       };
       page.on('framenavigated', onFrameNav);
+
+      const waitChromiumHomeDwellAndHalt = async () => {
+        if (!chromiumHomeReachedAt && !page.isClosed() && !contextClosed && !this.stopRequested) {
+          if (isRobloxHomeUrl(page.url())) {
+            chromiumHomeReachedAt = Date.now();
+          } else {
+            this.updateStatus(candidate.id, {
+              message: `Worker #${workerId} [${launched.effectiveVariant}]: Akun berhasil terdaftar! Menunggu redirect /home (~${Math.round(
+                this.HOME_REDIRECT_DWELL_MS / 1000
+              )} detik)...`,
+            });
+            const waitDeadline = Date.now() + this.HOME_REDIRECT_WAIT_MAX_MS;
+            while (!chromiumHomeReachedAt && Date.now() < waitDeadline && !this.stopRequested) {
+              if (page.isClosed() || contextClosed) return;
+              if (isRobloxHomeUrl(page.url())) {
+                chromiumHomeReachedAt = Date.now();
+                break;
+              }
+              await new Promise((r) => setTimeout(r, 150));
+            }
+          }
+        }
+
+        if (chromiumHomeReachedAt && !this.stopRequested && !page.isClosed() && !contextClosed) {
+          const dwellUntil = chromiumHomeReachedAt + this.HOME_REDIRECT_DWELL_MS;
+          if (Date.now() < dwellUntil) {
+            this.updateStatus(candidate.id, {
+              message: `Worker #${workerId} [${launched.effectiveVariant}]: Di halaman /home — menunggu ~${Math.round(
+                this.HOME_REDIRECT_DWELL_MS / 1000
+              )} detik sebelum menutup browser...`,
+            });
+          }
+          while (Date.now() < dwellUntil && !this.stopRequested) {
+            if (page.isClosed() || contextClosed) return;
+            const left = dwellUntil - Date.now();
+            if (left <= 0) break;
+            await new Promise((r) => setTimeout(r, Math.min(200, left)));
+          }
+        }
+
+        await haltChromiumHomePage();
+      };
 
       let fastErrorReason: string | null = null;
       let tryAgainHits = 0;
@@ -3845,12 +4013,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         const freshCookie = await readContextRoblosecurity();
         if (freshCookie && this.claimFreshCapturedCookie(freshCookie)) {
           roblosecurityCookie = freshCookie;
-          // Hentikan /home seketika agar tidak membuang kuota proxy atau waktu tunggu
-          await haltChromiumHomePage();
+          // Biarkan redirect /home berjalan & tunggu ~3 detik sebelum menghentikan halaman /home
+          await waitChromiumHomeDwellAndHalt();
           break;
         }
 
-        if (sawChromiumHomeNav) {
+        if (chromiumHomeReachedAt > 0) {
           // Tunggu sebentar (maks 1,5 dtk) bila /home sudah tercapai namun cookie baru ter-commit
           const flushEnd = Date.now() + 1500;
           while (!roblosecurityCookie && Date.now() < flushEnd && !this.stopRequested) {
@@ -3861,13 +4029,16 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             }
             await new Promise((r) => setTimeout(r, 150));
           }
-          if (roblosecurityCookie) break;
+          if (roblosecurityCookie) {
+            await waitChromiumHomeDwellAndHalt();
+            break;
+          }
         }
 
         // Deteksi cepat modal "Please try again" / error fatal Step 2 tiap tick (~750ms) agar Chromium langsung tutup:
         // 1) Membaca sinyal `dataset.rageFatalError` dari ekstensi RAGE Watcher MV3 (menembus OOPIF Arkose/PX & Shadow DOM)
         // 2) Fallback pemindaian langsung DOM + Shadow DOM (tanpa pemotongan 1200 karakter) pada main frame & child frames
-        if (!page.isClosed()) {
+        if (!page.isClosed() && !chromiumHomeReachedAt) {
           try {
             const topWatcherErr = await page
               .evaluate(() => {
@@ -4012,8 +4183,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         });
       }
 
-      // Tutup browser SEGERA secara paralel dengan verifikasi username Roblox (persis seperti Camoufox)
-      // agar /home tidak pernah termuat penuh dan RAM segera bebas!
+      // Setelah redirect /home diberi jeda ~3 detik, tutup browser secara paralel dengan verifikasi username Roblox
       const [authInfo] = await Promise.all([
         this.fetchAuthenticatedRobloxUser(roblosecurityCookie, launched.bridge?.url),
         releaseOrParkSession(true),
@@ -4082,7 +4252,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
    * - 1 Akun = 1 Proxy Sticky + 1 Seed C++ Baru (`--fingerprint=<seed>`) + GeoIP (`--timezone`, `--lang`, `--accept-lang`)
    * - 0 History & 0 Cookie situs (hanya ekstensi: OMOcaptcha MV3 + Violentmonkey MV3 + RAGE Autofill MV3 bawaan)
    * - Autofill 0-Klik, tangkap `.ROBLOSECURITY` (HttpOnly) instan via `chrome.cookies.onChanged`,
-   *   fast-abort modal "Please try again" / Step 2 error / `roblox.cn`, & stop instan `/home`.
+   *   fast-abort modal "Please try again" / Step 2 error / `roblox.cn`, & stop `/home` setelah ~3 detik.
    */
   private static async executeFingerprintChromiumManualRegistration(params: {
     candidate: GeneratedAccountDataRecord;
@@ -4290,6 +4460,21 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         );
         const nowMs = Date.now();
 
+        const waitChromiumHomeDwell = () =>
+          this.waitManualHomeRedirectAndDwell({
+            workerId,
+            sessionStartMs,
+            allowGlobalFallback: totalWorkers <= 1,
+            isBrowserGone: () => Boolean(launchedHandle?.exited),
+            onWaitingHome: () => {
+              this.updateStatus(candidate.id, {
+                message: `Worker #${workerId}: Akun berhasil terdaftar! Membiarkan halaman /home terbuka ~${Math.round(
+                  this.HOME_REDIRECT_DWELL_MS / 1000
+                )} detik sebelum menutup Chromium...`,
+              });
+            },
+          });
+
         // 1) Jalur instan 0ms: cookie dikirim langsung dari memori background service worker MV3 (chrome.cookies.onChanged / manual-home-signal)
         const directCookie = this.consumeManualCapturedCookie(
           workerId,
@@ -4299,6 +4484,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         if (directCookie && this.claimFreshCapturedCookie(directCookie)) {
           cookie = directCookie;
           this.activeAutofillTargets.delete(workerId);
+          await waitChromiumHomeDwell();
           break;
         }
 
@@ -4321,7 +4507,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             }
             await new Promise((r) => setTimeout(r, 100));
           }
-          if (cookie) break;
+          if (cookie) {
+            await waitChromiumHomeDwell();
+            break;
+          }
         }
 
         // 3) Fast-abort instan saat modal "Please try again", Step 2 unknown error, atau roblox.cn terdeteksi
@@ -4387,7 +4576,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       launchedHandle = null;
       this.activeFingerprintChromiumHandles.delete(workerId);
 
-      // Tutup Chromium SEGERA secara paralel dengan verifikasi username Roblox (persis Camoufox)
+      // Setelah redirect /home diberi jeda ~3 detik, tutup Chromium secara paralel dengan verifikasi username Roblox
       const [authInfo] = await Promise.all([
         this.fetchAuthenticatedRobloxUser(cookie, localBridge?.url),
         closeFingerprintChromiumProcess(handleToClose, fpProfileDir),
@@ -4798,7 +4987,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       this.updateStatus(candidate.id, {
         message: `Worker #${workerId}: ${isCamoufox ? 'Camoufox' : 'Firefox'} terbuka (${candidate.candidate_username}). Batas waktu ${timeoutSec > 0 ? `${timeoutSec} detik` : 'tanpa batas'
-          } — otomatis tutup saat masuk roblox.com/home...`,
+          } — otomatis tutup ~${Math.round(this.HOME_REDIRECT_DWELL_MS / 1000)} detik setelah masuk roblox.com/home...`,
       });
 
       let cookie: string | null = null;
@@ -4816,23 +5005,28 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         !launchedHandle.wasMainProfileLockedBeforeLaunch;
 
       const waitHomeRedirect = async () => {
-        // Tunggu sinyal instan /home (maks ~350ms karena cookie .ROBLOSECURITY sudah tersimpan)
-        const homeWaitDeadline = Date.now() + 350;
-        while (Date.now() < homeWaitDeadline && !this.stopRequested) {
-          const sigWorker = this.manualHomeRedirectSignals.get(workerId) ?? 0;
-          const sigFallback =
-            totalWorkers <= 1 ? (this.manualHomeRedirectSignals.get(0) ?? 0) : 0;
-          if (
-            sigWorker >= sessionStartMs ||
-            sigFallback >= sessionStartMs ||
-            (await hasRecentRobloxHomeVisitAsync(profileDirToUse, sessionStartMs))
-          ) {
-            break;
-          }
-          const remaining = homeWaitDeadline - Date.now();
-          if (remaining <= 0) break;
-          await this.waitForHomeRedirectSignal(workerId, Math.min(200, remaining), sessionStartMs);
-        }
+        // Biarkan browser benar-benar masuk ke /home & tetap terbuka ~3 detik sebelum ditutup
+        await this.waitManualHomeRedirectAndDwell({
+          workerId,
+          sessionStartMs,
+          allowGlobalFallback: totalWorkers <= 1,
+          isBrowserGone: () =>
+            Boolean(
+              canDetectWindowClose &&
+                (sawLock || Date.now() > lockGraceUntil) &&
+                !isFirefoxProfileLocked(profileDirToUse) &&
+                !isProcessAlive(launchedHandle?.pid ?? null)
+            ),
+          checkFallbackHomeVisit: () =>
+            hasRecentRobloxHomeVisitAsync(profileDirToUse, sessionStartMs),
+          onWaitingHome: () => {
+            this.updateStatus(candidate.id, {
+              message: `Worker #${workerId}: Akun berhasil terdaftar! Membiarkan halaman /home terbuka ~${Math.round(
+                this.HOME_REDIRECT_DWELL_MS / 1000
+              )} detik sebelum menutup ${isCamoufox ? 'Camoufox' : 'Firefox'}...`,
+            });
+          },
+        });
       };
 
       const pollIntervalMs = totalWorkers <= 15 ? 500 : totalWorkers <= 30 ? 750 : 1000;
@@ -4918,9 +5112,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           cookie = current;
           // Langsung hapus target autofill worker ini agar tab/worker lain tidak pernah membaca target yang sudah selesai
           this.activeAutofillTargets.delete(workerId);
-          if (!sawHomeRedirectSignal) {
-            await waitHomeRedirect();
-          }
+          await waitHomeRedirect();
           break;
         }
 
@@ -5053,8 +5245,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       }
 
       const mutatedUsername = this.consumeMutatedWorkerUsername(workerId, candidate.id);
-      // Tutup browser SEGERA secara paralel dengan verifikasi username Roblox agar /home langsung berhenti
-      // menyedot proxy, RAM ~450 MB segera bebas, dan menghemat ~500ms per akun berhasil!
+      // Setelah jeda ~3 detik di /home, tutup browser secara paralel dengan verifikasi username Roblox
       const handleToClose = launchedHandle;
       launchedHandle = null;
       const [authInfo] = await Promise.all([
@@ -5300,14 +5491,27 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         if (authCookie && this.claimFreshCapturedCookie(authCookie.value)) {
           roblosecurityCookie = authCookie.value;
 
-          // Pastikan redirect ke roblox.com/home selesai sebelum menutup browser
-          const homeDeadline = Date.now() + 6000;
+          // Pastikan redirect ke roblox.com/home selesai & tunggu ~3 detik sebelum menutup browser
+          const homeDeadline = Date.now() + this.HOME_REDIRECT_WAIT_MAX_MS;
+          let reachedHome = false;
           while (Date.now() < homeDeadline && !this.stopRequested) {
             const curUrl = await session
               .executeScript<string>(`return location.href || '';`)
               .catch(() => '');
-            if (curUrl.toLowerCase().includes('/home')) break;
+            if (curUrl.toLowerCase().includes('/home')) {
+              reachedHome = true;
+              break;
+            }
             await new Promise((r) => setTimeout(r, 350));
+          }
+          if (reachedHome && !this.stopRequested) {
+            const dwellUntil = Date.now() + this.HOME_REDIRECT_DWELL_MS;
+            while (Date.now() < dwellUntil && !this.stopRequested) {
+              if (!(await session.isWindowOpen())) break;
+              const left = dwellUntil - Date.now();
+              if (left <= 0) break;
+              await new Promise((r) => setTimeout(r, Math.min(200, left)));
+            }
           }
 
           const metaInfo = await session

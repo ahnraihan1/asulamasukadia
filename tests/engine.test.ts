@@ -94,6 +94,7 @@ import {
   patchFirefoxXulstoreRect,
 } from '../src/server/services/windowTiling.js';
 import {
+  HOME_REDIRECT_HALT_DELAY_MS,
   ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN,
   buildManualUserscriptSource,
   buildStripDecorativeBgInitScript,
@@ -915,7 +916,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         .get('/api/v1/registration/rage-autofill.user.js')
         .set('Host', '127.0.0.1:4000');
       expect(res.status).toBe(200);
-      expect(res.text).toContain('1.5.9');
+      expect(res.text).toContain('1.6.0');
       expect(res.text).toContain('document-start');
       expect(res.text).toContain('window.stop()');
       expect(res.text).not.toContain('rw=');
@@ -2425,9 +2426,9 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         await new Promise<void>((resolve) => mockServer.close(() => resolve()));
       }
 
-      // 2) Verify userscript v1.5.9 includes 0-reflow modal-only error watcher, username mutation sync, roblox.cn fast-abort, & pushState hook
+      // 2) Verify userscript v1.6.0 includes 0-reflow modal-only error watcher, username mutation sync, roblox.cn fast-abort, & pushState hook
       const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.5.9');
+      expect(us).toContain('@version      1.6.0');
       expect(us).toContain('https://www.roblox.cn/*');
       expect(us).toContain('manual-error-signal');
       expect(us).toContain('manual-username-update');
@@ -5492,7 +5493,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
 
         // 18) Brazilian Portuguese (pt-BR) Violentmonkey @match (/pt root), buttons, modal & Step 2 error handling
         const ptUs = buildManualUserscriptSource('http://127.0.0.1:4000');
-        expect(ptUs).toContain('@version      1.5.9');
+        expect(ptUs).toContain('@version      1.6.0');
         expect(ptUs).toContain('@updateURL    http://127.0.0.1:4000/api/v1/registration/rage-autofill.user.js');
         expect(ptUs).toContain('// @match        https://www.roblox.com/*');
         expect(ptUs).toContain('button[aria-label="Continuar"]');
@@ -5532,11 +5533,28 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       // 3. Firefox Data Saver prefs return empty when OFF
       expect(buildFirefoxDataSaverPrefs(false)).toEqual([]);
 
-      // 4. Userscript & Camoufox built-in addon disable background/media stripping when OFF, while keeping /home halt
+      // 4. Userscript & Camoufox built-in addon disable background/media stripping when OFF, while keeping delayed /home halt (~3s)
+      expect(HOME_REDIRECT_HALT_DELAY_MS).toBe(3000);
+      expect(BrowserAssistService.HOME_REDIRECT_DWELL_MS).toBe(3000);
       const usOff = buildManualUserscriptSource('http://127.0.0.1:4000', { stripDecorativeBg: false });
       expect(usOff).toContain('var RAGE_STRIP_BG_ENABLED = false;');
+      expect(usOff).toContain('var HOME_HALT_DELAY_MS = 3000;');
       expect(usOff).toContain('function haltHomeAndSignal()');
       expect(usOff).toContain('manual-home-signal');
+      // Pastikan haltHomeAndSignal TIDAK langsung memanggil window.stop() sebelum setTimeout 3000ms
+      const haltFnMatch = usOff.match(/function haltHomeAndSignal\(\) \{[\s\S]*?\n  \}/);
+      expect(haltFnMatch).toBeTruthy();
+      const haltFnBody = haltFnMatch![0];
+      const beforeTimeout = haltFnBody.split('setTimeout(')[0];
+      expect(beforeTimeout).not.toContain('window.stop()');
+      expect(haltFnBody).toContain('}, HOME_HALT_DELAY_MS);');
+
+      const watcherScript = buildChromiumWatcherContentScript();
+      expect(watcherScript).toContain('var HOME_HALT_DELAY_MS = 3000;');
+      const watcherCheckMatch = watcherScript.match(/var checkHome = function \(\) \{[\s\S]*?\n    \};/);
+      expect(watcherCheckMatch).toBeTruthy();
+      expect(watcherCheckMatch![0].split('setTimeout(')[0]).not.toContain('window.stop()');
+      expect(watcherCheckMatch![0]).toContain('}, HOME_HALT_DELAY_MS);');
 
       const camAddonOff = ensureCamoufoxRageAutofillAddon('http://127.0.0.1:4000', 12, false);
       const bgOff = fs.readFileSync(path.join(camAddonOff, 'background.js'), 'utf8');
@@ -5544,6 +5562,47 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(bgOff).toContain('const STRIP_DECORATIVE_MEDIA = false;');
       expect(contentOff).toContain('var RAGE_STRIP_BG_ENABLED = false;');
       expect(contentOff).toContain('function haltHomeAndSignal()');
+      expect(contentOff).toContain('var HOME_HALT_DELAY_MS = 3000;');
+    });
+
+    it('waits for /home redirect and dwells before closing browser via waitManualHomeRedirectAndDwell', async () => {
+      const workerId = 77;
+      const sessionStartMs = Date.now();
+      let waitingNotified = 0;
+
+      // Simulasikan redirect /home tiba 60ms setelah cookie tertangkap, dengan dwell 180ms
+      const timer = setTimeout(() => {
+        BrowserAssistService.notifyManualHomeRedirect(workerId);
+      }, 60);
+
+      try {
+        const res = await BrowserAssistService.waitManualHomeRedirectAndDwell({
+          workerId,
+          sessionStartMs,
+          allowGlobalFallback: false,
+          dwellMs: 180,
+          maxWaitHomeMs: 1500,
+          onWaitingHome: () => {
+            waitingNotified++;
+          },
+        });
+        expect(res.reachedHome).toBe(true);
+        expect(res.waitedMs).toBeGreaterThanOrEqual(210);
+        expect(waitingNotified).toBe(1);
+
+        // Jika sinyal /home sudah lewat lebih dari dwellMs, tidak menunggu ulang
+        const fastRes = await BrowserAssistService.waitManualHomeRedirectAndDwell({
+          workerId,
+          sessionStartMs,
+          allowGlobalFallback: false,
+          dwellMs: 100,
+          maxWaitHomeMs: 500,
+        });
+        expect(fastRes.reachedHome).toBe(true);
+        expect(fastRes.waitedMs).toBeLessThan(100);
+      } finally {
+        clearTimeout(timer);
+      }
     });
 
     it('wipes all browser history, cookies, and site storage for Camoufox while keeping extensions and moz-extension storage', () => {
