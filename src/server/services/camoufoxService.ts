@@ -14,7 +14,7 @@ import {
 } from 'camoufox';
 
 import { env } from '../config/env.js';
-import { buildManualUserscriptSource } from './robloxFormFiller.js';
+import { buildManualUserscriptSource, type HomeRedirectMode } from './robloxFormFiller.js';
 import type { MasterCamoufoxProfileStatus } from './firefoxManualCapture.js';
 import { isFirefoxProfileLocked } from './firefoxMarionetteDriver.js';
 import type { WindowRect } from './windowTiling.js';
@@ -88,7 +88,8 @@ export function getCamoufoxAutofillAddonDir(workerId?: number): string {
 export function ensureCamoufoxRageAutofillAddon(
   apiBaseUrl = 'http://127.0.0.1:4000',
   workerId?: number,
-  stripDecorativeMedia = true
+  stripDecorativeMedia = true,
+  homeRedirectMode: HomeRedirectMode = 'WAIT_3S'
 ): string {
   const validWorkerId =
     workerId && Number.isInteger(workerId) && workerId > 0 ? workerId : null;
@@ -96,6 +97,7 @@ export function ensureCamoufoxRageAutofillAddon(
   const cleanBase = apiBaseUrl.replace(/\/+$/, '');
   const userscriptBody = buildManualUserscriptSource(cleanBase, {
     stripDecorativeBg: stripDecorativeMedia,
+    homeRedirectMode,
   });
 
   const manifestJson = JSON.stringify(
@@ -921,6 +923,7 @@ export class CamoufoxService {
     screenArea?: { width: number; height: number } | null;
     prefetchedExitIp?: string | null;
     stripDecorativeMedia?: boolean;
+    homeRedirectMode?: HomeRedirectMode;
   }): Promise<CamoufoxManualLaunchBundle> {
     const det = this.detectExecutable(params.executablePath);
     if (!det.executablePath) {
@@ -947,7 +950,8 @@ export class CamoufoxService {
     const autofillAddonDir = ensureCamoufoxRageAutofillAddon(
       `http://127.0.0.1:${env.PORT || 4000}`,
       params.workerId,
-      params.stripDecorativeMedia ?? true
+      params.stripDecorativeMedia ?? true,
+      params.homeRedirectMode ?? 'WAIT_3S'
     );
 
     await this.installCachedMmdbReader();

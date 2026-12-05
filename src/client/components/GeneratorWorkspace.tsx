@@ -36,6 +36,7 @@ import {
   PaginatedMeta,
   ProxyDistributionMode,
   ProxyStickyMode,
+  HomeRedirectMode,
   RemoteWorkerNode,
 } from '../api.js';
 import {
@@ -136,6 +137,8 @@ interface GeneratorWorkspaceProps {
   setProxyStickyMode: (v: ProxyStickyMode) => void;
   proxyDistributionMode: ProxyDistributionMode;
   setProxyDistributionMode: (v: ProxyDistributionMode) => void;
+  homeRedirectMode: HomeRedirectMode;
+  setHomeRedirectMode: (v: HomeRedirectMode) => void;
   onExpandStickyPorts: () => void;
   onSaveProxyConfig: () => void;
   genLoading: boolean;
@@ -261,6 +264,8 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setProxyStickyMode,
     proxyDistributionMode,
     setProxyDistributionMode,
+    homeRedirectMode,
+    setHomeRedirectMode,
     onExpandStickyPorts,
     onSaveProxyConfig,
     genLoading,
@@ -762,6 +767,44 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   )}
                 </div>
 
+                {/* Mode Redirect /home Pasca-Signup */}
+                <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3 space-y-1.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] font-semibold text-zinc-200">
+                      Mode Redirect <code>/home</code> Pasca-Signup
+                    </span>
+                    <div className="inline-flex rounded-lg border border-zinc-700 bg-zinc-950 p-0.5 font-mono text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setHomeRedirectMode('WAIT_3S')}
+                        className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+                          homeRedirectMode === 'WAIT_3S'
+                            ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-500/50 font-semibold'
+                            : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                        }`}
+                      >
+                        Direct ke /home (~3 dtk)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setHomeRedirectMode('BLOCK_INSTANT')}
+                        className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+                          homeRedirectMode === 'BLOCK_INSTANT'
+                            ? 'bg-amber-500/25 text-amber-200 border border-amber-500/50 font-semibold'
+                            : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                        }`}
+                      >
+                        Blokir /home Instan
+                      </button>
+                    </div>
+                  </div>
+                  <div className="font-mono text-[10px] text-zinc-400 leading-relaxed">
+                    {homeRedirectMode === 'BLOCK_INSTANT'
+                      ? 'Blokir Instan (seperti sebelumnya): langsung hentikan pemuatan /home (window.stop → about:blank) & tutup browser seketika saat .ROBLOSECURITY tertangkap (lebih hemat kuota & cepat).'
+                      : 'Direct ke /home (~3 detik): biarkan halaman /home termuat normal selama ~3 detik setelah signup sebelum menghentikan halaman & menutup browser.'}
+                  </div>
+                </div>
+
                 {/* Reset Profile Toggle & Cleanup */}
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3 text-xs">
                   {browserVariant === 'FIREFOX_MAIN' ? (
@@ -910,7 +953,10 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       </label>
                       <div className="pl-5 font-mono text-[10px] text-zinc-400">
                         1 Akun = 1 Seed C++ baru (--fingerprint) • 0 History &amp; 0 Cookie situs •
-                        Autofill 0-Klik &amp; stop otomatis di /home (~3 dtk).
+                        Autofill 0-Klik &amp;{' '}
+                        {homeRedirectMode === 'BLOCK_INSTANT'
+                          ? 'blokir /home instan.'
+                          : 'stop otomatis di /home (~3 dtk).'}
                       </div>
                     </div>
 
@@ -1653,7 +1699,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   <p className="pl-5 text-[11px] text-zinc-400 leading-relaxed">
                     {proxyDataSaver
                       ? 'Hilangkan background gambar kolase CreateAccount & badge store (0-byte), blokir Google SafeBrowsing, Telemetry Mozilla, domain /home (catalog/groups/assetdelivery), bypass API solver (OMOcaptcha/YesCaptcha), & cache JS/CSS/font (CAPTCHA tetap aman).'
-                      : 'Mode Full Proxy aktif: 100% trafik (termasuk media, background, & API solver) lewat proxy tanpa blokir sama sekali. Redirect /home pasca-signup dibiarkan terbuka ~3 detik lalu dihentikan otomatis.'}
+                      : homeRedirectMode === 'BLOCK_INSTANT'
+                        ? 'Mode Full Proxy aktif: 100% trafik (termasuk media, background, & API solver) lewat proxy tanpa blokir sama sekali. Hanya redirect /home pasca-signup yang tetap diblokir instan.'
+                        : 'Mode Full Proxy aktif: 100% trafik (termasuk media, background, & API solver) lewat proxy tanpa blokir sama sekali. Redirect /home pasca-signup dibiarkan terbuka ~3 detik lalu dihentikan otomatis.'}
                   </p>
 
                   <label

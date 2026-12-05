@@ -20,6 +20,8 @@ export interface RobloxAutofillResult {
   finalUsername?: string;
 }
 
+export type HomeRedirectMode = 'WAIT_3S' | 'BLOCK_INSTANT';
+
 /**
  * Durasi tunggu (~3 detik) saat halaman diarahkan ke `/home` pasca-signup
  * sebelum menghentikan pemuatan halaman / menutup browser, agar redirect `/home`
@@ -1487,10 +1489,12 @@ export function buildStripDecorativeBgInitScript(): string {
  */
 export function buildManualUserscriptSource(
   bridgeBaseUrl = 'http://127.0.0.1:4000',
-  options?: { stripDecorativeBg?: boolean }
+  options?: { stripDecorativeBg?: boolean; homeRedirectMode?: HomeRedirectMode }
 ): string {
   const cleanBase = bridgeBaseUrl.replace(/\/+$/, '');
   const stripDecorativeBg = options?.stripDecorativeBg ?? true;
+  const homeRedirectMode: HomeRedirectMode =
+    options?.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
@@ -1697,6 +1701,15 @@ export function buildManualUserscriptSource(
 
   var spaHomeWatch = null;
   var HOME_HALT_DELAY_MS = ${HOME_REDIRECT_HALT_DELAY_MS};
+  var RAGE_HOME_REDIRECT_MODE = '${homeRedirectMode}';
+
+  function resolveHomeRedirectMode() {
+    try {
+      var stored = window.sessionStorage.getItem('rage_home_mode');
+      if (stored === 'BLOCK_INSTANT' || stored === 'WAIT_3S') return stored;
+    } catch (_e) {}
+    return RAGE_HOME_REDIRECT_MODE;
+  }
 
   function haltHomeAndSignal() {
     if (homeHalted) return;
@@ -1714,11 +1727,20 @@ export function buildManualUserscriptSource(
         data: JSON.stringify({ workerId: homeWid ? Number(homeWid) : 0, url: location.href })
       });
     } catch (_e) {}
-    // Biarkan redirect /home termuat normal terlebih dahulu (~3 detik), baru hentikan & pindah ke about:blank
-    setTimeout(function() {
+    if (resolveHomeRedirectMode() === 'BLOCK_INSTANT') {
+      // Mode Blokir /home Instan: stop parsing /home & pindah ke about:blank dalam ~80ms
       try { window.stop(); } catch (_e) {}
-      try { window.location.replace('about:blank'); } catch (_e) {}
-    }, HOME_HALT_DELAY_MS);
+      setTimeout(function() {
+        try { window.stop(); } catch (_e) {}
+        try { window.location.replace('about:blank'); } catch (_e) {}
+      }, 80);
+    } else {
+      // Mode Direct ke /home (~3 detik): biarkan /home termuat normal dahulu, baru hentikan & pindah ke about:blank
+      setTimeout(function() {
+        try { window.stop(); } catch (_e) {}
+        try { window.location.replace('about:blank'); } catch (_e) {}
+      }, HOME_HALT_DELAY_MS);
+    }
   }
 
   if (/\\/home/i.test(location.pathname)) {
@@ -1906,6 +1928,9 @@ export function buildManualUserscriptSource(
           if (activeWid && t.workerId && String(t.workerId) !== String(activeWid)) {
             if (!started && fetchAttempt < 12) setTimeout(fetchAndFill, 900);
             return;
+          }
+          if (t.homeRedirectMode === 'BLOCK_INSTANT' || t.homeRedirectMode === 'WAIT_3S') {
+            try { window.sessionStorage.setItem('rage_home_mode', t.homeRedirectMode); } catch (_e) {}
           }
           if (t.proxyDataSaver === false) {
             try {

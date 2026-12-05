@@ -89,6 +89,7 @@ import {
 import {
   buildStripDecorativeBgInitScript,
   HOME_REDIRECT_HALT_DELAY_MS,
+  type HomeRedirectMode,
   RobloxSignupFormPayload,
   runRobloxAutofillInMarionette,
   runRobloxAutofillInPlaywright,
@@ -241,6 +242,7 @@ export interface BatchRegistrationConfig {
   proxyOneAccountOneSticky?: boolean;
   proxyStickyMode?: ProxyStickyMode;
   proxyDistributionMode?: ProxyDistributionMode;
+  homeRedirectMode?: HomeRedirectMode;
 }
 
 export interface WorkerSlotStatus {
@@ -332,7 +334,12 @@ export class BrowserAssistService {
   private static exportFileQueue: Promise<void> = Promise.resolve();
   private static activeAutofillTargets = new Map<
     number,
-    RobloxSignupFormPayload & { workerId: number; candidateId: string; proxyDataSaver?: boolean }
+    RobloxSignupFormPayload & {
+      workerId: number;
+      candidateId: string;
+      proxyDataSaver?: boolean;
+      homeRedirectMode?: HomeRedirectMode;
+    }
   >();
   private static workerMutatedUsernames = new Map<
     number,
@@ -2393,6 +2400,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     chromeFingerprintCompactApp?: boolean;
     fingerprintChromiumUseGeoIp?: boolean;
     fingerprintChromiumHeadless?: boolean;
+    homeRedirectMode?: HomeRedirectMode;
   }): Promise<{
     context: BrowserContext;
     effectiveVariant: string;
@@ -2490,7 +2498,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
         const fpExtInfo = this.syncChromeExtensionsToWorkerProfile(fpProfileDir);
         const bundledChromExt = ensureBundledChromiumExtensionsPrepared(
-          this.getSavedCamoufoxOmoKeyRaw()
+          this.getSavedCamoufoxOmoKeyRaw(),
+          params.homeRedirectMode ?? 'WAIT_3S'
         );
         syncWorkerOmoExtensionSettingsState(fpProfileDir, bundledChromExt.omoKeyHash);
         const fpCustomExtPaths = Array.from(
@@ -2601,7 +2610,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       );
       const appExtInfo = this.syncChromeExtensionsToWorkerProfile(appProfileDir);
       const appBundledExt = ensureBundledChromiumExtensionsPrepared(
-        this.getSavedCamoufoxOmoKeyRaw()
+        this.getSavedCamoufoxOmoKeyRaw(),
+        params.homeRedirectMode ?? 'WAIT_3S'
       );
       syncWorkerOmoExtensionSettingsState(appProfileDir, appBundledExt.omoKeyHash);
       const appCustomExtPaths = Array.from(
@@ -3016,13 +3026,19 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         );
       }
       // Siapkan ekstensi bawaan MV3 (OMOcaptcha + Violentmonkey) SEKALI sebelum N worker berjalan serentak (anti race-condition!)
-      ensureBundledChromiumExtensionsPrepared(this.getSavedCamoufoxOmoKeyRaw());
+      ensureBundledChromiumExtensionsPrepared(
+        this.getSavedCamoufoxOmoKeyRaw(),
+        config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S'
+      );
       if (fingerprintChromiumUseGeoIp) {
         await CamoufoxService.ensureGeoipDatabaseReady().catch(() => {});
       }
     }
     if (browserVariant === 'CHROME_FINGERPRINT') {
-      ensureBundledChromiumExtensionsPrepared(this.getSavedCamoufoxOmoKeyRaw());
+      ensureBundledChromiumExtensionsPrepared(
+        this.getSavedCamoufoxOmoKeyRaw(),
+        config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S'
+      );
     }
     const isFirefoxMainOrManual =
       browserVariant === 'FIREFOX_MANUAL' ||
@@ -3172,6 +3188,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           config.proxyStickyMode === 'STICKY_PORT' ? 'STICKY_PORT' : 'SESSION_ID',
         proxyDistributionMode:
           config.proxyDistributionMode === 'RANDOM' ? 'RANDOM' : 'WORKER_GROUP',
+        homeRedirectMode:
+          config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S',
       },
       workers,
       registeredLines: [],
@@ -3363,6 +3381,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           proxyDataSaver: config.proxyDataSaver ?? true,
           proxyBlockHeavyMedia:
             (config.proxyDataSaver ?? true) ? (config.proxyBlockHeavyMedia ?? false) : false,
+          homeRedirectMode:
+            config.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S',
           timeoutSeconds: workerTimeoutSeconds,
           onDeadline: (deadlineAt) => {
             workerSlot.deadlineAt = deadlineAt;
@@ -3692,6 +3712,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    homeRedirectMode?: HomeRedirectMode;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -3729,6 +3750,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     let reusableChromeApp: PersistentChromeAppWorker | null = null;
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const homeRedirectMode: HomeRedirectMode =
+      params.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
+    const blockHomeInstant = homeRedirectMode === 'BLOCK_INSTANT';
 
     const releaseOrParkSession = async (keepAliveForReuse: boolean): Promise<void> => {
       if (reusableChromeApp) {
@@ -3779,6 +3803,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         chromeFingerprintCompactApp: params.chromeFingerprintCompactApp,
         fingerprintChromiumUseGeoIp: params.fingerprintChromiumUseGeoIp,
         fingerprintChromiumHeadless: params.fingerprintChromiumHeadless,
+        homeRedirectMode,
       });
       context = launched.context;
       reusableChromeApp = launched.reusableChromeApp ?? null;
@@ -3826,6 +3851,16 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         waitUntil: 'domcontentloaded',
         timeout: 45000,
       });
+
+      await page
+        .evaluate((mode) => {
+          try {
+            window.sessionStorage.setItem('rage_home_mode', mode);
+          } catch {
+            // ignore
+          }
+        }, homeRedirectMode)
+        .catch(() => {});
 
       // Deteksi halaman error jaringan ("This site can't be reached") atau redirect China (roblox.cn) langsung setelah goto
       const landedUrl = page.url();
@@ -3939,7 +3974,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       const isRobloxHomeUrl = (rawUrl: string): boolean =>
         /roblox\.com\/(?:[a-z]{2}(?:-[a-z]{2,4})?\/)?home(?:\/|\?|$)/i.test(rawUrl);
 
-      // Catat waktu saat frame utama berpindah ke /home tanpa langsung memblokirnya
+      // Catat waktu saat frame utama berpindah ke /home (dan hentikan seketika jika mode BLOCK_INSTANT)
       let chromiumHomeReachedAt = 0;
       const onFrameNav = (frame: any) => {
         try {
@@ -3947,6 +3982,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             const u = String(frame.url() || '');
             if (isRobloxHomeUrl(u) && !chromiumHomeReachedAt) {
               chromiumHomeReachedAt = Date.now();
+              if (blockHomeInstant) {
+                void haltChromiumHomePage();
+              }
             }
           }
         } catch {
@@ -3956,6 +3994,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       page.on('framenavigated', onFrameNav);
 
       const waitChromiumHomeDwellAndHalt = async () => {
+        if (blockHomeInstant) {
+          await haltChromiumHomePage();
+          return;
+        }
         if (!chromiumHomeReachedAt && !page.isClosed() && !contextClosed && !this.stopRequested) {
           if (isRobloxHomeUrl(page.url())) {
             chromiumHomeReachedAt = Date.now();
@@ -4266,6 +4308,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    homeRedirectMode?: HomeRedirectMode;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -4276,6 +4319,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const { candidate, password, performedById, workerId, proxy } = params;
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const homeRedirectMode: HomeRedirectMode =
+      params.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
+    const blockHomeInstant = homeRedirectMode === 'BLOCK_INSTANT';
     const useGeoIp = params.fingerprintChromiumUseGeoIp ?? true;
     const useHeadless = Boolean(params.fingerprintChromiumHeadless);
     const fpDet = FingerprintChromiumService.detectExecutable();
@@ -4351,13 +4397,15 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     // 2) Bersihkan 100% history/cookie/storage situs + siapkan ekstensi MV3 (OMOcaptcha + Violentmonkey + RAGE Autofill w<N>)
     wipeChromiumHistoryKeepExtensions(fpProfileDir);
     const bundledChromExt = ensureBundledChromiumExtensionsPrepared(
-      this.getSavedCamoufoxOmoKeyRaw()
+      this.getSavedCamoufoxOmoKeyRaw(),
+      homeRedirectMode
     );
     syncWorkerOmoExtensionSettingsState(fpProfileDir, bundledChromExt.omoKeyHash);
     const rageAutofillDir = ensureChromiumRageAutofillAddon(
       `http://127.0.0.1:${env.PORT || 4000}`,
       workerId,
-      dataSaver
+      dataSaver,
+      homeRedirectMode
     );
     const fpExtInfo = this.syncChromeExtensionsToWorkerProfile(fpProfileDir);
     const loadExtensionPaths = Array.from(
@@ -4394,6 +4442,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         workerId,
         candidateId: candidate.id,
         proxyDataSaver: dataSaver,
+        homeRedirectMode,
       });
 
       const sessionStart = Date.now();
@@ -4460,8 +4509,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         );
         const nowMs = Date.now();
 
-        const waitChromiumHomeDwell = () =>
-          this.waitManualHomeRedirectAndDwell({
+        const waitChromiumHomeDwell = async () => {
+          if (blockHomeInstant) return;
+          await this.waitManualHomeRedirectAndDwell({
             workerId,
             sessionStartMs,
             allowGlobalFallback: totalWorkers <= 1,
@@ -4474,6 +4524,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               });
             },
           });
+        };
 
         // 1) Jalur instan 0ms: cookie dikirim langsung dari memori background service worker MV3 (chrome.cookies.onChanged / manual-home-signal)
         const directCookie = this.consumeManualCapturedCookie(
@@ -4673,6 +4724,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    homeRedirectMode?: HomeRedirectMode;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -4692,6 +4744,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       : 'FIREFOX UTAMA (Manual, tanpa otomasi)';
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const homeRedirectMode: HomeRedirectMode =
+      params.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
+    const blockHomeInstant = homeRedirectMode === 'BLOCK_INSTANT';
     const preferMaster = params.useMasterWarmProfile ?? true;
 
     const info = params.cachedFirefoxInfo ?? detectFirefoxProfiles(params.customFirefoxProfilePath);
@@ -4894,6 +4949,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             screenArea: params.screenArea ?? null,
             prefetchedExitIp,
             stripDecorativeMedia: dataSaver || blockHeavyMedia,
+            homeRedirectMode,
           }),
         ]);
         initBaselineCookie = baseline;
@@ -4929,6 +4985,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         workerId,
         candidateId: candidate.id,
         proxyDataSaver: dataSaver,
+        homeRedirectMode,
       });
 
       this.updateStatus(candidate.id, {
@@ -4987,7 +5044,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       this.updateStatus(candidate.id, {
         message: `Worker #${workerId}: ${isCamoufox ? 'Camoufox' : 'Firefox'} terbuka (${candidate.candidate_username}). Batas waktu ${timeoutSec > 0 ? `${timeoutSec} detik` : 'tanpa batas'
-          } — otomatis tutup ~${Math.round(this.HOME_REDIRECT_DWELL_MS / 1000)} detik setelah masuk roblox.com/home...`,
+          } — ${
+            blockHomeInstant
+              ? 'otomatis blokir & tutup instan saat masuk roblox.com/home...'
+              : `otomatis tutup ~${Math.round(this.HOME_REDIRECT_DWELL_MS / 1000)} detik setelah masuk roblox.com/home...`
+          }`,
       });
 
       let cookie: string | null = null;
@@ -5004,8 +5065,29 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         launchedHandle.usedIsolatedInstance ||
         !launchedHandle.wasMainProfileLockedBeforeLaunch;
 
-      const waitHomeRedirect = async () => {
-        // Biarkan browser benar-benar masuk ke /home & tetap terbuka ~3 detik sebelum ditutup
+      const waitHomeRedirect = async (alreadySawHomeSignal = false) => {
+        if (blockHomeInstant) {
+          if (alreadySawHomeSignal) return;
+          // Mode Blokir /home Instan: tunggu singkat sinyal /home (maks ~350ms) lalu langsung tutup
+          const homeWaitDeadline = Date.now() + 350;
+          while (Date.now() < homeWaitDeadline && !this.stopRequested) {
+            const sigWorker = this.manualHomeRedirectSignals.get(workerId) ?? 0;
+            const sigFallback =
+              totalWorkers <= 1 ? (this.manualHomeRedirectSignals.get(0) ?? 0) : 0;
+            if (
+              sigWorker >= sessionStartMs ||
+              sigFallback >= sessionStartMs ||
+              (await hasRecentRobloxHomeVisitAsync(profileDirToUse, sessionStartMs))
+            ) {
+              break;
+            }
+            const remaining = homeWaitDeadline - Date.now();
+            if (remaining <= 0) break;
+            await this.waitForHomeRedirectSignal(workerId, Math.min(200, remaining), sessionStartMs);
+          }
+          return;
+        }
+        // Mode Direct ke /home (~3 detik): biarkan browser benar-benar masuk ke /home & tetap terbuka ~3 detik sebelum ditutup
         await this.waitManualHomeRedirectAndDwell({
           workerId,
           sessionStartMs,
@@ -5112,7 +5194,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           cookie = current;
           // Langsung hapus target autofill worker ini agar tab/worker lain tidak pernah membaca target yang sudah selesai
           this.activeAutofillTargets.delete(workerId);
-          await waitHomeRedirect();
+          await waitHomeRedirect(sawHomeRedirectSignal);
           break;
         }
 
@@ -5345,6 +5427,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    homeRedirectMode?: HomeRedirectMode;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -5355,6 +5438,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const { candidate, password, performedById, workerId, variant, clearProfile, proxy } = params;
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const blockHomeInstant = params.homeRedirectMode === 'BLOCK_INSTANT';
     let session: FirefoxMarionetteSession | null = null;
 
     const executablePath = detectInstalledFirefoxExecutable();
@@ -5504,7 +5588,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             }
             await new Promise((r) => setTimeout(r, 350));
           }
-          if (reachedHome && !this.stopRequested) {
+          if (!blockHomeInstant && reachedHome && !this.stopRequested) {
             const dwellUntil = Date.now() + this.HOME_REDIRECT_DWELL_MS;
             while (Date.now() < dwellUntil && !this.stopRequested) {
               if (!(await session.isWindowOpen())) break;

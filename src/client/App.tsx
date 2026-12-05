@@ -17,6 +17,7 @@ import {
   FingerprintChromiumStatus,
   ProxyDistributionMode,
   ProxyStickyMode,
+  HomeRedirectMode,
   ChromeExtensionInfo,
   FirefoxProfileInfo,
   DiscordStockStatus,
@@ -160,6 +161,9 @@ export function App() {
   );
   const [proxyDistributionMode, setProxyDistributionMode] = useState<ProxyDistributionMode>(
     () => (savedCfg.proxyDistributionMode === 'RANDOM' ? 'RANDOM' : 'WORKER_GROUP')
+  );
+  const [homeRedirectMode, setHomeRedirectMode] = useState<HomeRedirectMode>(() =>
+    savedCfg.homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S'
   );
   const [autoSplitWindow, setAutoSplitWindow] = useState<boolean>(
     () => savedCfg.autoSplitWindow ?? true
@@ -1484,6 +1488,7 @@ export function App() {
           proxyOneAccountOneSticky,
           proxyStickyMode,
           proxyDistributionMode,
+          homeRedirectMode,
           autoSplitWindow,
           windowSplitMode,
           workerTimeoutSeconds,
@@ -1520,6 +1525,7 @@ export function App() {
     proxyOneAccountOneSticky,
     proxyStickyMode,
     proxyDistributionMode,
+    homeRedirectMode,
     autoSplitWindow,
     windowSplitMode,
     workerTimeoutSeconds,
@@ -2513,6 +2519,7 @@ export function App() {
             proxyOneAccountOneSticky,
             proxyStickyMode,
             proxyDistributionMode,
+            homeRedirectMode,
             autoSplitWindow,
             windowSplitMode,
             workerTimeoutSeconds,
@@ -2572,6 +2579,7 @@ export function App() {
           proxyOneAccountOneSticky,
           proxyStickyMode,
           proxyDistributionMode,
+          homeRedirectMode,
           autoSplitWindow,
           windowSplitMode,
           workerTimeoutSeconds,
@@ -3344,6 +3352,8 @@ export function App() {
           setProxyStickyMode={setProxyStickyMode}
           proxyDistributionMode={proxyDistributionMode}
           setProxyDistributionMode={setProxyDistributionMode}
+          homeRedirectMode={homeRedirectMode}
+          setHomeRedirectMode={setHomeRedirectMode}
           onExpandStickyPorts={() => void handleExpandStickyPorts()}
           onSaveProxyConfig={() => void handleSaveProxyConfig()}
           genLoading={genLoading}

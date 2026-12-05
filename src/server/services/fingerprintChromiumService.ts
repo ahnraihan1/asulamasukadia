@@ -13,6 +13,7 @@ import {
 import {
   buildManualUserscriptSource,
   HOME_REDIRECT_HALT_DELAY_MS,
+  type HomeRedirectMode,
 } from './robloxFormFiller.js';
 import { applyWin32WindowRect, type WindowRect } from './windowTiling.js';
 
@@ -420,7 +421,11 @@ export function getBundledChromeUnpackedRootDir(): string {
  *   serta menyuntikkan `api_key` OMOcaptcha langsung ke `configs.json` (0ms aktif tanpa buka omocaptcha.com!).
  * - Violentmonkey MV3: mengekstrak paket resmi Manifest V3 (`minimum_chrome_version: 135.0`).
  */
-export function buildChromiumWatcherContentScript(): string {
+export function buildChromiumWatcherContentScript(
+  homeRedirectMode: HomeRedirectMode = 'WAIT_3S'
+): string {
+  const resolvedMode: HomeRedirectMode =
+    homeRedirectMode === 'BLOCK_INSTANT' ? 'BLOCK_INSTANT' : 'WAIT_3S';
   return `(function () {
   'use strict';
   if (window.__RAGE_CHROMIUM_WATCHER_BOOTED__) return;
@@ -429,18 +434,34 @@ export function buildChromiumWatcherContentScript(): string {
   var isTop = false;
   try { isTop = window.top === window.self; } catch (_e) { isTop = false; }
 
-  // 1) Tunda penghentian halaman /home pada frame utama (~3 detik) agar redirect /home tidak langsung diblokir
+  // 1) Penghentian halaman /home pada frame utama sesuai mode (WAIT_3S vs BLOCK_INSTANT)
   if (isTop && /(?:^|\\.)roblox\\.com$/i.test(location.hostname)) {
     var haltedHome = false;
     var HOME_HALT_DELAY_MS = ${HOME_REDIRECT_HALT_DELAY_MS};
+    var RAGE_HOME_REDIRECT_MODE = '${resolvedMode}';
+    var resolveHomeMode = function () {
+      try {
+        var stored = window.sessionStorage.getItem('rage_home_mode');
+        if (stored === 'BLOCK_INSTANT' || stored === 'WAIT_3S') return stored;
+      } catch (_e) {}
+      return RAGE_HOME_REDIRECT_MODE;
+    };
     var checkHome = function () {
       try {
         if (!haltedHome && /(?:^|\\/)home(?:\\/|$)/i.test(location.pathname || '')) {
           haltedHome = true;
-          setTimeout(function () {
+          if (resolveHomeMode() === 'BLOCK_INSTANT') {
             try { window.stop(); } catch (_e) {}
-            try { window.location.replace('about:blank'); } catch (_e) {}
-          }, HOME_HALT_DELAY_MS);
+            setTimeout(function () {
+              try { window.stop(); } catch (_e) {}
+              try { window.location.replace('about:blank'); } catch (_e) {}
+            }, 120);
+          } else {
+            setTimeout(function () {
+              try { window.stop(); } catch (_e) {}
+              try { window.location.replace('about:blank'); } catch (_e) {}
+            }, HOME_HALT_DELAY_MS);
+          }
         }
       } catch (_e) {}
     };
@@ -607,7 +628,8 @@ export function buildChromiumWatcherContentScript(): string {
 }
 
 export function ensureBundledChromiumExtensionsPrepared(
-  omoApiKey?: string | null
+  omoApiKey?: string | null,
+  homeRedirectMode: HomeRedirectMode = 'WAIT_3S'
 ): BundledChromiumExtensionsResult {
   const { omoXpiPath, violentmonkeyZipPath } = getBundledChromeExtensionsAssetPaths();
   const unpackedRoot = getBundledChromeUnpackedRootDir();
@@ -762,7 +784,7 @@ export function ensureBundledChromiumExtensionsPrepared(
       null,
       2
     );
-    const watcherJs = buildChromiumWatcherContentScript();
+    const watcherJs = buildChromiumWatcherContentScript(homeRedirectMode);
     if (!fs.existsSync(watcherManifestPath) || fs.readFileSync(watcherManifestPath, 'utf8') !== watcherManifest) {
       fs.writeFileSync(watcherManifestPath, watcherManifest, 'utf8');
     }
@@ -824,7 +846,8 @@ export function syncWorkerOmoExtensionSettingsState(profileDir: string, omoKeyHa
 export function ensureChromiumRageAutofillAddon(
   apiBaseUrl = 'http://127.0.0.1:4000',
   workerId?: number,
-  stripDecorativeMedia = true
+  stripDecorativeMedia = true,
+  homeRedirectMode: HomeRedirectMode = 'WAIT_3S'
 ): string {
   const validWorkerId =
     workerId && Number.isInteger(workerId) && workerId > 0 ? workerId : null;
@@ -835,6 +858,7 @@ export function ensureChromiumRageAutofillAddon(
   const cleanBase = apiBaseUrl.replace(/\/+$/, '');
   const userscriptBody = buildManualUserscriptSource(cleanBase, {
     stripDecorativeBg: stripDecorativeMedia,
+    homeRedirectMode,
   });
 
   const manifestJson = JSON.stringify(

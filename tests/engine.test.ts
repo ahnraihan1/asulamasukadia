@@ -5533,36 +5533,62 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       // 3. Firefox Data Saver prefs return empty when OFF
       expect(buildFirefoxDataSaverPrefs(false)).toEqual([]);
 
-      // 4. Userscript & Camoufox built-in addon disable background/media stripping when OFF, while keeping delayed /home halt (~3s)
+      // 4. Userscript, watcher, & addons support both WAIT_3S (default) and BLOCK_INSTANT /home modes
       expect(HOME_REDIRECT_HALT_DELAY_MS).toBe(3000);
       expect(BrowserAssistService.HOME_REDIRECT_DWELL_MS).toBe(3000);
       const usOff = buildManualUserscriptSource('http://127.0.0.1:4000', { stripDecorativeBg: false });
       expect(usOff).toContain('var RAGE_STRIP_BG_ENABLED = false;');
       expect(usOff).toContain('var HOME_HALT_DELAY_MS = 3000;');
+      expect(usOff).toContain("var RAGE_HOME_REDIRECT_MODE = 'WAIT_3S';");
       expect(usOff).toContain('function haltHomeAndSignal()');
       expect(usOff).toContain('manual-home-signal');
-      // Pastikan haltHomeAndSignal TIDAK langsung memanggil window.stop() sebelum setTimeout 3000ms
-      const haltFnMatch = usOff.match(/function haltHomeAndSignal\(\) \{[\s\S]*?\n  \}/);
-      expect(haltFnMatch).toBeTruthy();
-      const haltFnBody = haltFnMatch![0];
-      const beforeTimeout = haltFnBody.split('setTimeout(')[0];
-      expect(beforeTimeout).not.toContain('window.stop()');
-      expect(haltFnBody).toContain('}, HOME_HALT_DELAY_MS);');
+      expect(usOff).toContain("resolveHomeRedirectMode() === 'BLOCK_INSTANT'");
+      expect(usOff).toContain('}, HOME_HALT_DELAY_MS);');
+      expect(() => new Function('GM_xmlhttpRequest', usOff)).not.toThrow();
 
-      const watcherScript = buildChromiumWatcherContentScript();
-      expect(watcherScript).toContain('var HOME_HALT_DELAY_MS = 3000;');
-      const watcherCheckMatch = watcherScript.match(/var checkHome = function \(\) \{[\s\S]*?\n    \};/);
-      expect(watcherCheckMatch).toBeTruthy();
-      expect(watcherCheckMatch![0].split('setTimeout(')[0]).not.toContain('window.stop()');
-      expect(watcherCheckMatch![0]).toContain('}, HOME_HALT_DELAY_MS);');
+      const usBlock = buildManualUserscriptSource('http://127.0.0.1:4000', {
+        stripDecorativeBg: false,
+        homeRedirectMode: 'BLOCK_INSTANT',
+      });
+      expect(usBlock).toContain("var RAGE_HOME_REDIRECT_MODE = 'BLOCK_INSTANT';");
+      expect(() => new Function('GM_xmlhttpRequest', usBlock)).not.toThrow();
 
-      const camAddonOff = ensureCamoufoxRageAutofillAddon('http://127.0.0.1:4000', 12, false);
+      const watcherWait = buildChromiumWatcherContentScript('WAIT_3S');
+      expect(watcherWait).toContain('var HOME_HALT_DELAY_MS = 3000;');
+      expect(watcherWait).toContain("var RAGE_HOME_REDIRECT_MODE = 'WAIT_3S';");
+      expect(watcherWait).toContain("resolveHomeMode() === 'BLOCK_INSTANT'");
+      expect(() => new Function(watcherWait)).not.toThrow();
+
+      const watcherBlock = buildChromiumWatcherContentScript('BLOCK_INSTANT');
+      expect(watcherBlock).toContain("var RAGE_HOME_REDIRECT_MODE = 'BLOCK_INSTANT';");
+      expect(() => new Function(watcherBlock)).not.toThrow();
+
+      const camAddonOff = ensureCamoufoxRageAutofillAddon(
+        'http://127.0.0.1:4000',
+        12,
+        false,
+        'BLOCK_INSTANT'
+      );
       const bgOff = fs.readFileSync(path.join(camAddonOff, 'background.js'), 'utf8');
       const contentOff = fs.readFileSync(path.join(camAddonOff, 'content.js'), 'utf8');
       expect(bgOff).toContain('const STRIP_DECORATIVE_MEDIA = false;');
       expect(contentOff).toContain('var RAGE_STRIP_BG_ENABLED = false;');
       expect(contentOff).toContain('function haltHomeAndSignal()');
       expect(contentOff).toContain('var HOME_HALT_DELAY_MS = 3000;');
+      expect(contentOff).toContain("var RAGE_HOME_REDIRECT_MODE = 'BLOCK_INSTANT';");
+
+      const chromAddonBlock = ensureChromiumRageAutofillAddon(
+        'http://127.0.0.1:4000',
+        12,
+        false,
+        'BLOCK_INSTANT'
+      );
+      try {
+        const chromContent = fs.readFileSync(path.join(chromAddonBlock, 'content.js'), 'utf8');
+        expect(chromContent).toContain("var RAGE_HOME_REDIRECT_MODE = 'BLOCK_INSTANT';");
+      } finally {
+        fs.rmSync(chromAddonBlock, { recursive: true, force: true });
+      }
     });
 
     it('waits for /home redirect and dwells before closing browser via waitManualHomeRedirectAndDwell', async () => {
