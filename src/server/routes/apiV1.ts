@@ -324,7 +324,7 @@ apiV1Router.get(
   requireAuth,
   asyncHandler((req, res) => {
     const page = Number(req.query.page) || 1;
-    const limit = Number(req.query.limit) || 25;
+    const limit = Number(req.query.limit) || 100;
     const jobId = typeof req.query.jobId === 'string' ? req.query.jobId : undefined;
     const state = typeof req.query.state === 'string' ? req.query.state : undefined;
     const validationStatus =
@@ -487,7 +487,7 @@ apiV1Router.get(
   requireAuth,
   asyncHandler((req, res) => {
     const page = Number(req.query.page) || 1;
-    const limit = Number(req.query.limit) || 25;
+    const limit = Number(req.query.limit) || 100;
     const jobId = typeof req.query.jobId === 'string' ? req.query.jobId : undefined;
     const candidateId = typeof req.query.candidateId === 'string' ? req.query.candidateId : undefined;
     const eventType = typeof req.query.eventType === 'string' ? req.query.eventType : undefined;
@@ -1442,7 +1442,7 @@ apiV1Router.get(
   requireAuth,
   asyncHandler((req, res) => {
     const page = Number(req.query.page) || 1;
-    const limit = Number(req.query.limit) || 25;
+    const limit = Number(req.query.limit) || 100;
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
     const category = typeof req.query.category === 'string' ? req.query.category : undefined;
     const registrationStatus =

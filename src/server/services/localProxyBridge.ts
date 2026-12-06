@@ -291,6 +291,37 @@ export function allocateFreshStickyToken(prefix: string): string {
   return fallback;
 }
 
+const ALNUM_LOWER_CHARS = '0123456789abcdefghijklmnopqrstuvwxyz';
+
+/**
+ * Menghasilkan token sesi sticky acak alfanumerik murni (huruf kecil + angka, tanpa prefix `rg...`)
+ * yang meniru panjang & format asli gateway seperti Legion Proxy (`-sid-054duo94bb`, `_session-zflnht74p0`).
+ */
+export function allocateAlnumStickyToken(length = 10): string {
+  const len = Math.max(6, Math.min(24, Math.floor(length) || 10));
+  const gen = (n: number): string => {
+    const bytes = crypto.randomBytes(n);
+    let out = '';
+    for (let i = 0; i < n; i++) {
+      out += ALNUM_LOWER_CHARS[bytes[i] % ALNUM_LOWER_CHARS.length];
+    }
+    return out;
+  };
+  for (let i = 0; i < 16; i++) {
+    const candidate = gen(len);
+    if (!usedStickyTokens.has(candidate)) {
+      if (usedStickyTokens.size > 50000) {
+        usedStickyTokens.clear();
+      }
+      usedStickyTokens.add(candidate);
+      return candidate;
+    }
+  }
+  const fallback = gen(len);
+  usedStickyTokens.add(fallback);
+  return fallback;
+}
+
 /**
  * Menghasilkan token sesi sticky 8 karakter alfanumerik unik khusus Evomi
  * (aturan resmi Evomi: 6–10 karakter alfanumerik untuk `_session-<ID>`).
@@ -506,11 +537,14 @@ export class LocalProxyBridge {
     }
 
     if (hasEmbeddedPass) {
-      const oldToken = extractEmbeddedStickyToken(pass) || 'st';
-      const basePrefix = oldToken.replace(/r\d+[0-9a-f]{4,}$/i, '').slice(0, 10) || 'st';
+      const oldToken = extractEmbeddedStickyToken(pass) || '';
+      const targetLen = Math.max(8, Math.min(16, oldToken.length || 10));
+      const basePrefix = (oldToken || 'st').replace(/r\d+[0-9a-f]{4,}$/i, '').slice(0, 10) || 'st';
       const freshToken = isEvomi
         ? allocateEvomiStickyToken()
-        : allocateFreshStickyToken(`${basePrefix}r${attempt + 1}`);
+        : isHProxy
+          ? allocateFreshStickyToken(`${basePrefix}r${attempt + 1}`)
+          : allocateAlnumStickyToken(targetLen);
       // Pertahankan tag _country-XX & _lifetime-XX pada password (Evomi) agar tidak bocor ke pool global
       const nextPass = replaceEmbeddedStickySession(pass, freshToken);
       this.setAuth(this.username, nextPass);
@@ -521,11 +555,14 @@ export class LocalProxyBridge {
       if (isHProxy && this.upstreamPort === 9000) {
         this.upstreamPort = 10000;
       }
-      const oldToken = extractEmbeddedStickyToken(user) || 'st';
-      const basePrefix = oldToken.replace(/r\d+[0-9a-f]{4,}$/i, '').slice(0, 10) || 'st';
+      const oldToken = extractEmbeddedStickyToken(user) || '';
+      const targetLen = Math.max(8, Math.min(16, oldToken.length || 10));
+      const basePrefix = (oldToken || 'st').replace(/r\d+[0-9a-f]{4,}$/i, '').slice(0, 10) || 'st';
       const freshToken = isEvomi
         ? allocateEvomiStickyToken()
-        : allocateFreshStickyToken(`${basePrefix}r${attempt + 1}`);
+        : isHProxy
+          ? allocateFreshStickyToken(`${basePrefix}r${attempt + 1}`)
+          : allocateAlnumStickyToken(targetLen);
       // JANGAN pernah menghapus tag -country-xx / _country-XX agar IP tidak bocor ke pool global/China (roblox.cn)
       const nextUser = replaceEmbeddedStickySession(user, freshToken);
       this.setAuth(nextUser, this.password);

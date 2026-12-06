@@ -180,7 +180,7 @@ export function App() {
   const [candidatesMeta, setCandidatesMeta] = useState<PaginatedMeta>({
     total: 0,
     page: 1,
-    limit: 20,
+    limit: 50,
     totalPages: 1,
   });
   const [candidateSearch, setCandidateSearch] = useState('');
@@ -191,7 +191,7 @@ export function App() {
   const [jobsMeta, setJobsMeta] = useState<PaginatedMeta>({
     total: 0,
     page: 1,
-    limit: 20,
+    limit: 50,
     totalPages: 1,
   });
   const [selectedJob, setSelectedJob] = useState<RegistrationJob | null>(null);
@@ -222,10 +222,19 @@ export function App() {
 
   // Accounts state
   const [accounts, setAccounts] = useState<AccountItem[]>([]);
+  const [accPageSize, setAccPageSize] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('rage_accounts_page_size'));
+      if ([50, 100, 200, 500, 1000].includes(saved)) return saved;
+    } catch {
+      // ignore storage error
+    }
+    return 100;
+  });
   const [accountsMeta, setAccountsMeta] = useState<PaginatedMeta>({
     total: 0,
     page: 1,
-    limit: 20,
+    limit: 100,
     totalPages: 1,
   });
   const [accSearch, setAccSearch] = useState('');
@@ -313,7 +322,7 @@ export function App() {
       try {
         const q = new URLSearchParams({
           page: String(page),
-          limit: '20',
+          limit: '50',
         });
         if (candidateSearch) q.set('search', candidateSearch);
         if (candidateStateFilter) q.set('state', candidateStateFilter);
@@ -330,7 +339,7 @@ export function App() {
   const loadJobs = useCallback(
     async (page = 1) => {
       try {
-        const res = await api.request<RegistrationJob[]>(`/generator/jobs?page=${page}&limit=20`);
+        const res = await api.request<RegistrationJob[]>(`/generator/jobs?page=${page}&limit=50`);
         setJobs(res.data);
         if (res.meta) setJobsMeta(res.meta);
       } catch (err) {
@@ -341,11 +350,12 @@ export function App() {
   );
 
   const loadAccounts = useCallback(
-    async (page = 1) => {
+    async (page = 1, overrideLimit?: number) => {
       try {
+        const effectiveLimit = overrideLimit ?? accPageSize;
         const q = new URLSearchParams({
           page: String(page),
-          limit: '20',
+          limit: String(effectiveLimit),
           sortBy: accSortBy,
           sortOrder: accSortOrder,
         });
@@ -362,6 +372,7 @@ export function App() {
       }
     },
     [
+      accPageSize,
       accSearch,
       accCategoryFilter,
       accRegStatusFilter,
@@ -3408,6 +3419,16 @@ export function App() {
           setAccSortBy={setAccSortBy}
           accSortOrder={accSortOrder}
           onToggleSortOrder={() => setAccSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+          accPageSize={accPageSize}
+          onChangeAccPageSize={(nextSize) => {
+            setAccPageSize(nextSize);
+            try {
+              localStorage.setItem('rage_accounts_page_size', String(nextSize));
+            } catch {
+              // ignore
+            }
+            void loadAccounts(1, nextSize);
+          }}
           onLoadAccounts={(p) => void loadAccounts(p)}
           onExportAllFormatted={() => void handleExportAllFormatted()}
           onOpenCreateModal={() => setShowCreateAccountModal(true)}

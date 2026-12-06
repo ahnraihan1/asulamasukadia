@@ -1257,7 +1257,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(tplAlloc.isDynamicSession).toBe(true);
       expect(tplAlloc.proxy.username).toMatch(/^user-rg2a4[0-9a-f]{4}$/);
 
-      // Legion Proxy embedded _session-<id> auto-rotation per account while keeping country & sesstime intact
+      // Legion Proxy embedded _session-<id> & -sid-<id> auto-rotation with pure random alnum token matching original length (no rg1a prefix)
       const legion = BrowserAssistService.parseProxyString(
         'uorder54042_country-TH_session-zflnht74p0_sesstime-10:GVV4QohtYUctGZGK@budget.legionproxy.io:1337'
       )!;
@@ -1268,12 +1268,31 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(leg1.proxy.server).toBe('http://budget.legionproxy.io:1337');
       expect(leg1.proxy.password).toBe('GVV4QohtYUctGZGK');
       expect(leg1.proxy.username).toMatch(
-        /^uorder54042_country-TH_session-rg1a1[0-9a-f]{4}_sesstime-10$/
+        /^uorder54042_country-TH_session-[0-9a-z]{10}_sesstime-10$/
       );
       expect(leg2.proxy.username).toMatch(
-        /^uorder54042_country-TH_session-rg1a2[0-9a-f]{4}_sesstime-10$/
+        /^uorder54042_country-TH_session-[0-9a-z]{10}_sesstime-10$/
       );
+      expect(leg1.proxy.username).not.toContain('_session-rg1a');
       expect(leg1.proxy.username).not.toBe(leg2.proxy.username);
+
+      const legionSid = BrowserAssistService.parseProxyString(
+        'r_ae29c3fa9d-country-br-sid-054duo94bb-ttl-1440m:50a1309c25@prem-eu.legionproxy.io:1111'
+      )!;
+      const sid1 = BrowserAssistService.allocateUniqueStickyProxy(legionSid, 1, 1);
+      const sid2 = BrowserAssistService.allocateUniqueStickyProxy(legionSid, 2, 1);
+      expect(sid1.isDynamicSession).toBe(true);
+      expect(sid1.proxy.server).toBe('http://prem-eu.legionproxy.io:1111');
+      expect(sid1.proxy.password).toBe('50a1309c25');
+      expect(sid1.proxy.username).toMatch(
+        /^r_ae29c3fa9d-country-br-sid-[0-9a-z]{10}-ttl-1440m$/
+      );
+      expect(sid2.proxy.username).toMatch(
+        /^r_ae29c3fa9d-country-br-sid-[0-9a-z]{10}-ttl-1440m$/
+      );
+      expect(sid1.proxy.username).not.toContain('-sid-rg1a');
+      expect(sid1.proxy.username).not.toBe('r_ae29c3fa9d-country-br-sid-054duo94bb-ttl-1440m');
+      expect(sid1.proxy.username).not.toBe(sid2.proxy.username);
 
       const staticProxy = BrowserAssistService.parseProxyString('198.51.100.10:8080')!;
       const staticAlloc = BrowserAssistService.allocateUniqueStickyProxy(staticProxy, 1, 1);
@@ -2456,10 +2475,10 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(flame1.proxy.server).toBe('http://proxy.flameproxies.com:8989');
       expect(flame1.proxy.password).toBe('demoSecret');
       expect(flame1.proxy.username).toMatch(
-        /^flmDemoUser-package-premium-country-th-session-rg1a1[0-9a-f]{4}-time-10$/
+        /^flmDemoUser-package-premium-country-th-session-[0-9a-z]{10}-time-10$/
       );
       expect(flame2.proxy.username).toMatch(
-        /^flmDemoUser-package-premium-country-th-session-rg1a2[0-9a-f]{4}-time-10$/
+        /^flmDemoUser-package-premium-country-th-session-[0-9a-z]{10}-time-10$/
       );
       expect(flame1.proxy.username).not.toBe(flame2.proxy.username);
 
@@ -6162,6 +6181,52 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       } finally {
         await new Promise<void>((resolve) => singleHitProxy.close(() => resolve()));
       }
+    });
+
+    it('searches accounts across username, userId, notes (including NULL notes), and tags without SQLite DQS double-quote errors', async () => {
+      AccountService.createAccount({
+        robloxUsername: 'SearchAlphaUser',
+        robloxUserId: '55512345',
+        notes: null,
+        tags: ['farm-bf'],
+      });
+      AccountService.createAccount({
+        robloxUsername: 'SearchBetaUser',
+        robloxUserId: null,
+        notes: 'Akun spesial hasil batch malam',
+        tags: ['vip-stock'],
+      });
+
+      const byName = AccountService.listAccounts({ search: 'alphauser' });
+      expect(byName.total).toBe(1);
+      expect(byName.items[0].robloxUsername).toBe('SearchAlphaUser');
+
+      const byUserId = AccountService.listAccounts({ search: '555123' });
+      expect(byUserId.total).toBe(1);
+      expect(byUserId.items[0].robloxUsername).toBe('SearchAlphaUser');
+
+      const byNotes = AccountService.listAccounts({ search: 'batch malam' });
+      expect(byNotes.total).toBe(1);
+      expect(byNotes.items[0].robloxUsername).toBe('SearchBetaUser');
+
+      const byTag = AccountService.listAccounts({ search: 'farm-bf' });
+      expect(byTag.total).toBe(1);
+      expect(byTag.items[0].robloxUsername).toBe('SearchAlphaUser');
+
+      const loginRes = await request(app).post('/api/v1/auth/login').send({
+        username: 'admin',
+        password: 'Admin@RobloxEngine2026!',
+      });
+      expect(loginRes.status).toBe(200);
+      const token = loginRes.body.data.token as string;
+
+      const apiSearchRes = await request(app)
+        .get('/api/v1/accounts?search=SearchBeta&limit=500')
+        .set('Authorization', `Bearer ${token}`);
+      expect(apiSearchRes.status).toBe(200);
+      expect(apiSearchRes.body.meta.total).toBe(1);
+      expect(apiSearchRes.body.meta.limit).toBe(500);
+      expect(apiSearchRes.body.data[0].robloxUsername).toBe('SearchBetaUser');
     });
   });
 });

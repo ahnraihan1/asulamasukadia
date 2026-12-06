@@ -88,6 +88,8 @@ interface AccountsViewProps {
   setAccSortBy: (v: 'created_at' | 'updated_at' | 'roblox_username' | 'category') => void;
   accSortOrder: 'asc' | 'desc';
   onToggleSortOrder: () => void;
+  accPageSize?: number;
+  onChangeAccPageSize?: (limit: number) => void;
   onLoadAccounts: (page: number) => void;
   onExportAllFormatted: () => void;
   onOpenCreateModal: () => void;
@@ -161,6 +163,8 @@ export function AccountsView({
   setAccSortBy,
   accSortOrder,
   onToggleSortOrder,
+  accPageSize = 100,
+  onChangeAccPageSize,
   onLoadAccounts,
   onExportAllFormatted,
   onOpenCreateModal,
@@ -201,6 +205,7 @@ export function AccountsView({
   const [takeQuantity, setTakeQuantity] = useState<number>(100);
   const [takeOrder, setTakeOrder] = useState<'oldest' | 'newest'>('oldest');
   const [confirmingTake, setConfirmingTake] = useState(false);
+  const [jumpPageInput, setJumpPageInput] = useState('');
   const [hubPanelOpen, setHubPanelOpen] = useState(false);
   const [hubEnabledDraft, setHubEnabledDraft] = useState(false);
   const [hubAllowRemoteDraft, setHubAllowRemoteDraft] = useState(true);
@@ -1423,11 +1428,67 @@ export function AccountsView({
       </div>
 
       {/* Pagination */}
-      <div className="flex items-center justify-between border-t border-zinc-800/80 px-4 py-3 font-mono text-xs text-zinc-400">
-        <span className="tabular-nums">
-          Page {accountsMeta.page} of {accountsMeta.totalPages} ({accountsMeta.total} total accounts)
-        </span>
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800/80 px-4 py-3 font-mono text-xs text-zinc-400">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="tabular-nums">
+            Page {accountsMeta.page} of {accountsMeta.totalPages} ({accountsMeta.total} total accounts)
+          </span>
+          {onChangeAccPageSize && (
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-300">
+              <span>Per page:</span>
+              <select
+                value={accPageSize}
+                onChange={(e) => onChangeAccPageSize(Number(e.target.value) || 100)}
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 font-mono text-xs text-zinc-100 cursor-pointer"
+              >
+                {[50, 100, 200, 500, 1000].map((size) => (
+                  <option key={size} value={size}>
+                    {size}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {accountsMeta.totalPages > 1 && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const target = Math.max(
+                  1,
+                  Math.min(accountsMeta.totalPages, Math.floor(Number(jumpPageInput) || 1))
+                );
+                onLoadAccounts(target);
+                setJumpPageInput('');
+              }}
+              className="inline-flex items-center gap-1"
+            >
+              <input
+                type="number"
+                min={1}
+                max={accountsMeta.totalPages}
+                value={jumpPageInput}
+                onChange={(e) => setJumpPageInput(e.target.value)}
+                placeholder="Page..."
+                className="w-20 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-200 placeholder:text-zinc-500"
+              />
+              <button
+                type="submit"
+                className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+              >
+                GO
+              </button>
+            </form>
+          )}
+          <button
+            type="button"
+            disabled={accountsMeta.page <= 1}
+            onClick={() => onLoadAccounts(1)}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 disabled:opacity-40 hover:bg-zinc-800 cursor-pointer"
+          >
+            FIRST
+          </button>
           <button
             type="button"
             disabled={accountsMeta.page <= 1}
@@ -1443,6 +1504,14 @@ export function AccountsView({
             className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1 disabled:opacity-40 hover:bg-zinc-800 cursor-pointer"
           >
             NEXT
+          </button>
+          <button
+            type="button"
+            disabled={accountsMeta.page >= accountsMeta.totalPages}
+            onClick={() => onLoadAccounts(accountsMeta.totalPages)}
+            className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1 disabled:opacity-40 hover:bg-zinc-800 cursor-pointer"
+          >
+            LAST
           </button>
         </div>
       </div>

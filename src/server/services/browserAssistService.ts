@@ -67,8 +67,10 @@ import {
   wipeAllBrowserHistoryAndSiteDataKeepExtensions,
 } from './firefoxManualCapture.js';
 import {
+  allocateAlnumStickyToken,
   allocateEvomiStickyToken,
   allocateFreshStickyToken,
+  extractEmbeddedStickyToken,
   hasEmbeddedStickySession,
   isBlockedByDataSaver,
   isDataImpulseProxy,
@@ -1996,7 +1998,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     }
 
     if (hasEmbeddedStickySession(baseProxy.password)) {
-      const stickyTok = isEvomi ? allocateEvomiStickyToken() : token;
+      const isHProxy = isHProxyGatewayHost(hostLower);
+      const origLen = extractEmbeddedStickyToken(baseProxy.password)?.length || 10;
+      const targetLen = Math.max(8, Math.min(16, origLen));
+      const stickyTok = isEvomi
+        ? allocateEvomiStickyToken()
+        : isHProxy
+          ? token
+          : allocateAlnumStickyToken(targetLen);
       const nextPassword = replaceEmbeddedStickySession(baseProxy.password!, stickyTok);
       return {
         proxy: {
@@ -2011,7 +2020,13 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
     if (hasEmbeddedStickySession(baseProxy.username)) {
       const isHProxy = isHProxyGatewayHost(hostLower);
-      const stickyTok = isEvomi ? allocateEvomiStickyToken() : token;
+      const origLen = extractEmbeddedStickyToken(baseProxy.username)?.length || 10;
+      const targetLen = Math.max(8, Math.min(16, origLen));
+      const stickyTok = isEvomi
+        ? allocateEvomiStickyToken()
+        : isHProxy
+          ? token
+          : allocateAlnumStickyToken(targetLen);
       const nextUsername = replaceEmbeddedStickySession(baseProxy.username!, stickyTok);
       return {
         proxy: {

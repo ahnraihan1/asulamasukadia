@@ -51,7 +51,7 @@ export class AccountService {
     totalPages: number;
   } {
     const page = Math.max(1, params?.page ?? 1);
-    const limit = Math.max(1, Math.min(200, params?.limit ?? 25));
+    const limit = Math.max(1, Math.min(1000, params?.limit ?? 100));
     const offset = (page - 1) * limit;
 
     const { whereClause, values } = this.buildListWhereClause(params);
@@ -809,7 +809,7 @@ export class AccountService {
     if (params?.search && params.search.trim() !== '') {
       const q = `%${params.search.trim()}%`;
       conditions.push(
-        '(LOWER(a.roblox_username) LIKE LOWER(?) OR a.roblox_user_id LIKE ? OR LOWER(COALESCE(a.notes, "")) LIKE LOWER(?) OR LOWER(a.tags_json) LIKE LOWER(?))'
+        `(LOWER(a.roblox_username) LIKE LOWER(?) OR COALESCE(a.roblox_user_id, '') LIKE ? OR LOWER(COALESCE(a.notes, '')) LIKE LOWER(?) OR LOWER(COALESCE(a.tags_json, '')) LIKE LOWER(?))`
       );
       values.push(q, q, q, q);
     }
