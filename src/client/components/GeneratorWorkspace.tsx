@@ -1205,10 +1205,37 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                         <span>
                           <strong>Chrome Murni Tanpa Remote Debugging Port</strong>{' '}
                           <span className="block text-[10px] text-zinc-400">
-                            Membuka Google Chrome 100% normal tanpa flag <code>--remote-debugging-port</code> &amp; <code>--enable-unsafe-extension-debugging</code> (ekstensi Chrome Web Store seperti OMOcaptcha tetap aktif dari profil clone; ekstensi unpacked tidak auto-load dan bisa dipasang manual di jendela worker jika diperlukan).
+                            Membuka Google Chrome 100% normal tanpa flag <code>--remote-debugging-port</code> &amp; <code>--enable-unsafe-extension-debugging</code>. Gunakan <strong>Template Chrome Murni (v10)</strong> di bawah agar Developer Mode &amp; ekstensi unpacked tetap ON otomatis di semua worker!
                           </span>
                         </span>
                       </label>
+
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/25 bg-sky-950/30 px-2.5 py-2 font-mono text-[10px]">
+                        <div className="space-y-0.5">
+                          <div className="text-sky-200 font-semibold">
+                            Template Chrome Murni (kunci v10 — anti reset Developer Mode):
+                          </div>
+                          {chromeExtInfo?.templateProfile?.exists &&
+                          chromeExtInfo.templateProfile.developerMode ? (
+                            <div className="text-emerald-300">
+                              ✓ SIAP — Developer Mode ON • {chromeExtInfo.templateProfile.extensionCount} ekstensi ({chromeExtInfo.templateProfile.unpackedCount} unpacked) • Otomatis di-clone ke semua worker!
+                            </div>
+                          ) : (
+                            <div className="text-amber-300">
+                              ⚠ Belum di-setup — Klik tombol kanan, nyalakan <strong>Developer mode ON</strong> &amp; muat ekstensi 1×, tutup jendela, lalu klik <strong>SYNC EKSTENSI</strong>.
+                            </div>
+                          )}
+                        </div>
+                        {onOpenChromeMainSetup && (
+                          <button
+                            type="button"
+                            onClick={onOpenChromeMainSetup}
+                            className="rounded-lg border border-sky-400/50 bg-sky-500/20 px-2.5 py-1 text-[10px] font-bold text-sky-100 hover:bg-sky-500/30 cursor-pointer"
+                          >
+                            SETUP TEMPLATE CHROME MURNI
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="rounded-lg border border-sky-500/20 bg-zinc-950/55 px-2.5 py-2 font-mono text-[10px] text-zinc-300 leading-relaxed space-y-1">

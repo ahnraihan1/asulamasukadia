@@ -21,7 +21,7 @@ export const CHROME_APP_IDLE_DARK_URL =
   'data:text/html,<html><body style=background:%230b0b12></body></html>';
 
 export const CHROME_PROXY_BYPASS_LIST =
-  'localhost;127.0.0.1;js.rbxcdn.com;css.rbxcdn.com;cdn.foundation.roblox.com;omocaptcha.com;*.omocaptcha.com;omocaptcha.net;*.omocaptcha.net;yescaptcha.com;*.yescaptcha.com;*.cloudemulator.net;2captcha.com;*.2captcha.com;capsolver.com;*.capsolver.com;capmonster.cloud;*.capmonster.cloud;anti-captcha.com;*.anti-captcha.com;ez-captcha.com;*.ez-captcha.com';
+  'localhost;127.0.0.1;omocaptcha.com;*.omocaptcha.com;omocaptcha.net;*.omocaptcha.net;yescaptcha.com;*.yescaptcha.com;*.cloudemulator.net;2captcha.com;*.2captcha.com;capsolver.com;*.capsolver.com;capmonster.cloud;*.capmonster.cloud;anti-captcha.com;*.anti-captcha.com;ez-captcha.com;*.ez-captcha.com';
 
 export const CHROME_PROXY_LOCAL_ONLY_BYPASS = 'localhost;127.0.0.1';
 
@@ -936,7 +936,10 @@ async function waitForDevToolsActivePort(
   throw new Error('Timeout menunggu DevToolsActivePort Chrome (--app CDP)');
 }
 
-export function sanitizeChromeWorkerProfileBeforeLaunch(profileDir: string): void {
+export function sanitizeChromeWorkerProfileBeforeLaunch(
+  profileDir: string,
+  options?: { preservePreferences?: boolean }
+): void {
   for (const lockName of [
     'DevToolsActivePort',
     'SingletonLock',
@@ -952,6 +955,9 @@ export function sanitizeChromeWorkerProfileBeforeLaunch(profileDir: string): voi
         // ignore
       }
     }
+  }
+  if (options?.preservePreferences) {
+    return;
   }
   const prefPath = path.join(profileDir, 'Default', 'Preferences');
   if (fs.existsSync(prefPath)) {

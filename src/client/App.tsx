@@ -1656,18 +1656,22 @@ export function App() {
 
   const handleOpenChromeMainSetup = async () => {
     try {
-      const res = await api.request<{ extensionDir: string; executableLabel: string }>(
-        '/registration/chrome-main-setup',
-        { method: 'POST', body: JSON.stringify({}) }
-      );
+      const res = await api.request<{
+        extensionDir: string;
+        executableLabel: string;
+        templateDir?: string;
+      }>('/registration/chrome-main-setup', {
+        method: 'POST',
+        body: JSON.stringify({ mode: 'template' }),
+      });
       showToast(
         'success',
-        `${res.data.executableLabel} dibuka ke chrome://extensions! Aktifkan Developer Mode lalu Load unpacked folder: ${res.data.extensionDir}`
+        `${res.data.executableLabel} Template Chrome Murni dibuka! Nyalakan Developer Mode ON lalu Load unpacked: ${res.data.extensionDir} — tutup jendela itu lalu klik SYNC EKSTENSI.`
       );
     } catch (err) {
       showToast(
         'error',
-        err instanceof Error ? err.message : 'Gagal membuka Google Chrome Setup Ekstensi'
+        err instanceof Error ? err.message : 'Gagal membuka Template Chrome Murni'
       );
     }
   };

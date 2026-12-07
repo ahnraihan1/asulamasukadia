@@ -124,7 +124,6 @@ export const DATA_SAVER_BLOCKED_EXACT = new Set<string>([
   'premiumfeatures.roblox.com',
   'client-telemetry.roblox.com',
   'telemetry.roblox.com',
-  'ncs.roblox.com',
   'chats.roblox.com',
   // Google Chrome background services (Sync, Account, Web Store, SafeBrowsing, Autofill, Crashpad)
   'www.google.com',

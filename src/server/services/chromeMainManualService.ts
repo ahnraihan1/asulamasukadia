@@ -156,104 +156,98 @@ const CHROME_WORKER_RESET_ENTRIES = [
   'Last Tabs',
 ];
 
-function getDirTotalSizeBytes(dirPath: string, maxFiles = 2000): number {
-  if (!fs.existsSync(dirPath)) return 0;
-  let total = 0;
-  let count = 0;
-  try {
-    for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
-      if (++count > maxFiles) break;
-      const full = path.join(dirPath, entry.name);
-      try {
-        if (entry.isFile()) {
-          total += fs.statSync(full).size;
-        }
-      } catch {
-        // ignore
-      }
-    }
-  } catch {
-    return 0;
-  }
-  return total;
+export interface ChromeMainTemplateProfileInfo {
+  exists: boolean;
+  templateDir: string;
+  developerMode: boolean;
+  isV10: boolean;
+  extensionCount: number;
+  unpackedCount: number;
 }
 
-/**
- * Mengisi HTTP disk cache (`Default/Cache/Cache_Data`) untuk worker yang masih dingin (< 2 MB)
- * secara atomik dari worker saudara yang sudah hangat atau Chrome Utama (maks 150 MB),
- * HANYA file cache statis (0 cookie, 0 history) agar 15 worker tidak mengunduh ulang aset statis 15x.
- */
-function seedWorkerHttpCacheIfEmpty(workerProfileDir: string, sourceProfileDir: string): boolean {
-  const targetCacheData = path.join(workerProfileDir, 'Default', 'Cache', 'Cache_Data');
-  if (getDirTotalSizeBytes(targetCacheData) >= 2 * 1024 * 1024) {
-    return false;
-  }
+export function getChromeMainTemplateDir(profilesRootDir: string): string {
+  return path.join(profilesRootDir, 'chrome_main_template');
+}
 
-  const candidateCacheDirs: string[] = [];
-  const parentDir = path.dirname(workerProfileDir);
-  const selfName = path.basename(workerProfileDir);
+export function inspectChromeProfileDeveloperMode(profileUserDataDir: string): {
+  exists: boolean;
+  developerMode: boolean;
+  isV10: boolean;
+  isV20: boolean;
+  extensionCount: number;
+  unpackedCount: number;
+} {
+  const spPath = path.join(profileUserDataDir, 'Default', 'Secure Preferences');
+  if (!fs.existsSync(spPath)) {
+    return {
+      exists: false,
+      developerMode: false,
+      isV10: false,
+      isV20: false,
+      extensionCount: 0,
+      unpackedCount: 0,
+    };
+  }
   try {
-    if (fs.existsSync(parentDir)) {
-      for (const entry of fs.readdirSync(parentDir, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.name === selfName) continue;
-        if (!entry.name.startsWith('chrome_main_sync_worker_')) continue;
-        candidateCacheDirs.push(path.join(parentDir, entry.name, 'Default', 'Cache', 'Cache_Data'));
-      }
+    const sp = JSON.parse(fs.readFileSync(spPath, 'utf8')) as {
+      extensions?: {
+        ui?: { developer_mode?: boolean };
+        settings?: Record<string, { location?: number; state?: number; path?: string }>;
+      };
+      protection?: {
+        macs?: {
+          extensions?: {
+            ui?: { developer_mode_encrypted_hash?: string };
+          };
+        };
+      };
+    };
+    const devMode = sp?.extensions?.ui?.developer_mode === true;
+    const encHash = sp?.protection?.macs?.extensions?.ui?.developer_mode_encrypted_hash || '';
+    const isV20 = typeof encHash === 'string' && encHash.startsWith('djIw');
+    const isV10 = !isV20 && (encHash === '' || encHash.startsWith('djEw'));
+    const settings = sp?.extensions?.settings || {};
+    let extensionCount = 0;
+    let unpackedCount = 0;
+    for (const ext of Object.values(settings)) {
+      if (!ext || typeof ext !== 'object') continue;
+      if (ext.location === 5 || ext.location === 10) continue; // internal/component extensions
+      extensionCount++;
+      if (ext.location === 4) unpackedCount++;
     }
+    return {
+      exists: true,
+      developerMode: devMode,
+      isV10,
+      isV20,
+      extensionCount,
+      unpackedCount,
+    };
   } catch {
-    // ignore
+    return {
+      exists: true,
+      developerMode: false,
+      isV10: false,
+      isV20: false,
+      extensionCount: 0,
+      unpackedCount: 0,
+    };
   }
-  candidateCacheDirs.push(path.join(sourceProfileDir, 'Cache', 'Cache_Data'));
+}
 
-  const minBytes = 2 * 1024 * 1024;
-  const maxBytes = 150 * 1024 * 1024;
-
-  for (const srcCacheData of candidateCacheDirs) {
-    const sz = getDirTotalSizeBytes(srcCacheData);
-    if (sz < minBytes || sz > maxBytes) continue;
-    if (!fs.existsSync(path.join(srcCacheData, 'index'))) continue;
-
-    const tmpDir = path.join(
-      workerProfileDir,
-      'Default',
-      'Cache',
-      `.seed_tmp_${process.pid}_${Date.now()}`
-    );
-    try {
-      fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
-      const entries = fs.readdirSync(srcCacheData, { withFileTypes: true });
-      let copiedOk = true;
-      for (const entry of entries) {
-        if (!entry.isFile()) continue;
-        if (entry.name === 'LOCK' || entry.name === 'LOG' || entry.name === 'LOG.old') continue;
-        try {
-          fs.copyFileSync(path.join(srcCacheData, entry.name), path.join(tmpDir, entry.name));
-        } catch {
-          // Jika file inti Blockfile cache sedang terkunci Chrome yang berjalan, batalkan seed dari sumber ini
-          if (entry.name === 'index' || /^data_\d+$/.test(entry.name)) {
-            copiedOk = false;
-            break;
-          }
-        }
-      }
-      if (!copiedOk) {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-        continue;
-      }
-      if (fs.existsSync(targetCacheData)) {
-        fs.rmSync(targetCacheData, { recursive: true, force: true });
-      }
-      fs.renameSync(tmpDir, targetCacheData);
-      return true;
-    } catch {
-      try {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-      } catch {
-        // ignore
-      }
-    }
-  }
-  return false;
+export function getChromeMainTemplateProfileInfo(
+  profilesRootDir: string
+): ChromeMainTemplateProfileInfo {
+  const templateDir = getChromeMainTemplateDir(profilesRootDir);
+  const insp = inspectChromeProfileDeveloperMode(templateDir);
+  return {
+    exists: insp.exists,
+    templateDir,
+    developerMode: insp.developerMode,
+    isV10: insp.isV10,
+    extensionCount: insp.extensionCount,
+    unpackedCount: insp.unpackedCount,
+  };
 }
 
 function wipeChromeWorkerBrowsingHistoryKeepCache(workerProfileDir: string): void {
@@ -381,9 +375,15 @@ export function cloneChromeMainProfileToWorker(params: {
     };
   }
 
-  // Salin Local State (kunci DPAPI/enkripsi Chrome Utama agar Cookies/Extension Settings tetap terbaca)
+  // Lindungi worker yang sudah punya Secure Preferences v10 (developer_mode: true) agar TIDAK pernah
+  // ditimpa oleh Secure Preferences v20 (App-Bound Encryption) dari Chrome Utama yang memicu reset DevMode!
+  const srcInsp = inspectChromeProfileDeveloperMode(sourceUserDataDir);
+  const dstInsp = inspectChromeProfileDeveloperMode(workerProfileDir);
+  const preserveWorkerV10Prefs = srcInsp.isV20 && dstInsp.developerMode && dstInsp.isV10;
+
+  // Salin Local State (kunci DPAPI/enkripsi agar Cookies/Extension Settings tetap terbaca)
   const localStateSrc = path.join(sourceUserDataDir, 'Local State');
-  if (fs.existsSync(localStateSrc)) {
+  if (!preserveWorkerV10Prefs && fs.existsSync(localStateSrc)) {
     try {
       fs.copyFileSync(localStateSrc, path.join(workerProfileDir, 'Local State'));
       stats.copiedFiles++;
@@ -392,7 +392,7 @@ export function cloneChromeMainProfileToWorker(params: {
     }
   }
 
-  // Full clone seluruh isi Default/ Chrome Utama (kecuali file lock/crash/GPUCache/Cache)
+  // Full clone seluruh isi Default/ sumber (kecuali file lock/crash/GPUCache/Cache)
   let rootEntries: fs.Dirent[] = [];
   try {
     rootEntries = fs.readdirSync(sourceProfileDir, { withFileTypes: true });
@@ -408,6 +408,9 @@ export function cloneChromeMainProfileToWorker(params: {
   for (const entry of rootEntries) {
     if (CHROME_CLONE_SKIP_ROOT_ENTRIES.has(entry.name)) continue;
     if (hasExistingWorkerHistory && CHROME_HISTORY_PROTECTED_FILES.has(entry.name)) continue;
+    if (preserveWorkerV10Prefs && (entry.name === 'Preferences' || entry.name === 'Secure Preferences')) {
+      continue;
+    }
     const srcPath = path.join(sourceProfileDir, entry.name);
     const dstPath = path.join(targetDefault, entry.name);
     try {
@@ -421,9 +424,6 @@ export function cloneChromeMainProfileToWorker(params: {
       stats.skippedLockedFiles.push(entry.name);
     }
   }
-
-  // Jika worker ini masih dingin (belum punya HTTP disk cache), seed sekali dari worker hangat / Chrome Utama
-  seedWorkerHttpCacheIfEmpty(workerProfileDir, sourceProfileDir);
 
   try {
     fs.writeFileSync(
@@ -739,7 +739,6 @@ function buildChromeMainDataSaverRulesJson(): string {
             'ephemeralcounters.api.roblox.com',
             'metrics.roblox.com',
             'lms.roblox.com',
-            'ncs.roblox.com',
             'badges.roblox.com',
             'groups.roblox.com',
             'inventory.roblox.com',
@@ -854,9 +853,9 @@ export function ensureChromeMainAutofillExtension(
     name: validWorkerId
       ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
       : 'Roblox Form Autofill — RAGE Chrome Utama',
-    version: '2.0.6',
+    version: '2.0.7',
     description:
-      'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Super Irit (DNR + blokir ncs/telemetri + /home 0-byte).',
+      'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Aman (DNR + /home 0-byte, tanpa blokir ncs).',
     permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
     minimum_chrome_version: '102',
     host_permissions: ['<all_urls>'],
@@ -2916,7 +2915,8 @@ export async function openChromeMainNormally(params: {
     : fallbackDet?.label || 'Chrome Utama';
 
   fs.mkdirSync(params.profileDir, { recursive: true, mode: 0o700 });
-  sanitizeChromeWorkerProfileBeforeLaunch(params.profileDir);
+  // JANGAN memodifikasi Default/Preferences agar HMAC Secure Preferences (developer_mode & ekstensi) tetap utuh!
+  sanitizeChromeWorkerProfileBeforeLaunch(params.profileDir, { preservePreferences: true });
 
   // Hapus HANYA file daftar tab lama (`Sessions` / `Sessions_Encrypted` / `Current Tabs` / `Last Tabs`)
   // agar Chrome selalu buka tepat 1 tab bersih (tidak menumpuk tab dari akun/Chrome Utama sebelumnya).
@@ -3135,13 +3135,19 @@ export async function closeChromeMainProcess(
 }
 
 /**
- * Membuka jendela Google Chrome Utama langsung ke `chrome://extensions` (mode Setup Ekstensi)
- * agar pengguna Chrome 137+ dapat klik "Load unpacked" sekali saja ke folder ekstensi RAGE
- * (`data/chrome_main_autofill_ext/rage-chrome-autofill`), lalu seluruh worker otomatis mewarisinya.
+ * Membuka jendela Google Chrome ke `chrome://extensions` (mode Setup Ekstensi).
+ * - Jika `templateUserDataDir` diberikan (`data/worker_profiles/chrome_main_template`), Chrome dibuka
+ *   dengan `--user-data-dir` non-default tersebut agar Chrome menandatangani `Secure Preferences`
+ *   dengan kunci `v10` (kompatibel penuh saat di-clone ke seluruh worker mode Chrome Murni tanpa debug port!).
+ * - Jika tidak diberikan, membuka Chrome Utama bawaan.
  */
-export function openChromeMainExtensionSetupWindow(apiBaseUrl = 'http://127.0.0.1:4000'): {
+export function openChromeMainExtensionSetupWindow(
+  apiBaseUrl = 'http://127.0.0.1:4000',
+  options?: { templateUserDataDir?: string }
+): {
   extensionDir: string;
   executableLabel: string;
+  templateDir?: string;
 } {
   const extensionDir = ensureChromeMainAutofillExtension(apiBaseUrl, undefined, {
     stripDecorativeMedia: true,
@@ -3153,7 +3159,21 @@ export function openChromeMainExtensionSetupWindow(apiBaseUrl = 'http://127.0.0.
     throw new Error('Google Chrome belum ditemukan di mesin ini.');
   }
 
-  const child = spawn(executablePath, ['chrome://extensions/'], {
+  const args: string[] = [];
+  if (options?.templateUserDataDir) {
+    fs.mkdirSync(options.templateUserDataDir, { recursive: true, mode: 0o700 });
+    sanitizeChromeWorkerProfileBeforeLaunch(options.templateUserDataDir, {
+      preservePreferences: true,
+    });
+    args.push(
+      `--user-data-dir=${options.templateUserDataDir}`,
+      '--no-first-run',
+      '--no-default-browser-check'
+    );
+  }
+  args.push('chrome://extensions/');
+
+  const child = spawn(executablePath, args, {
     detached: true,
     stdio: 'ignore',
     windowsHide: false,
@@ -3163,7 +3183,8 @@ export function openChromeMainExtensionSetupWindow(apiBaseUrl = 'http://127.0.0.
   return {
     extensionDir,
     executableLabel: chromeDet.executablePath
-      ? `Google Chrome Utama${chromeDet.version ? ` v${chromeDet.version}` : ''}`
+      ? `Google Chrome${chromeDet.version ? ` v${chromeDet.version}` : ''}`
       : fallbackDet?.label || 'Chrome Utama',
+    ...(options?.templateUserDataDir ? { templateDir: options.templateUserDataDir } : {}),
   };
 }

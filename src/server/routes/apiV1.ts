@@ -1280,8 +1280,9 @@ apiV1Router.post(
   '/registration/chrome-main-setup',
   requireAuth,
   requireRole('ADMIN', 'OPERATOR'),
-  asyncHandler((_req, res) => {
-    const data = BrowserAssistService.openChromeMainSetupWindow();
+  asyncHandler((req, res) => {
+    const mode = req.body?.mode === 'main' ? 'main' : 'template';
+    const data = BrowserAssistService.openChromeMainSetupWindow(mode);
     res.json({
       success: true,
       data,

@@ -105,6 +105,9 @@ import {
   getChromeMainAutofillExtensionDir,
   openChromeMainExtensionSetupWindow,
   openChromeMainNormally,
+  ChromeMainTemplateProfileInfo,
+  getChromeMainTemplateDir,
+  getChromeMainTemplateProfileInfo,
   OpenedChromeManualHandle,
   registerChromeMainBootToken,
 } from './chromeMainManualService.js';
@@ -140,6 +143,7 @@ export interface ChromeExtensionInfo {
   runtime?: ChromeRuntimeStatus;
   chromeMainExtensionDir?: string;
   chromeMainWebhookUrl?: string;
+  templateProfile?: ChromeMainTemplateProfileInfo;
 }
 
 const CHROME_BUILTIN_EXTENSION_IDS = new Set([
@@ -545,9 +549,38 @@ export class BrowserAssistService {
     return { accepted, workerId: targetWid, username };
   }
 
-  public static openChromeMainSetupWindow(): { extensionDir: string; executableLabel: string } {
+  public static openChromeMainSetupWindow(mode: 'template' | 'main' = 'template'): {
+    extensionDir: string;
+    executableLabel: string;
+    templateDir?: string;
+  } {
     const apiBase = `http://127.0.0.1:${env.PORT || 4000}`;
+    if (mode === 'template') {
+      const templateDir = getChromeMainTemplateDir(this.getProfilesRootDir());
+      return openChromeMainExtensionSetupWindow(apiBase, { templateUserDataDir: templateDir });
+    }
     return openChromeMainExtensionSetupWindow(apiBase);
+  }
+
+  private static resolveChromeMainCloneSource(info: ChromeExtensionInfo): {
+    sourceUserDataDir: string | null;
+    sourceProfileDir: string | null;
+    fromTemplate: boolean;
+  } {
+    const tpl = getChromeMainTemplateProfileInfo(this.getProfilesRootDir());
+    const tplDefault = path.join(tpl.templateDir, 'Default');
+    if (tpl.exists && tpl.developerMode && fs.existsSync(tplDefault)) {
+      return {
+        sourceUserDataDir: tpl.templateDir,
+        sourceProfileDir: tplDefault,
+        fromTemplate: true,
+      };
+    }
+    return {
+      sourceUserDataDir: info.userDataDir,
+      sourceProfileDir: info.sourceProfileDir,
+      fromTemplate: false,
+    };
   }
 
   public static async closeAllPersistentChromeManualWorkers(): Promise<void> {
@@ -1706,6 +1739,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const chromeMainExtensionDir = ensureChromeMainAutofillExtension(apiBase, undefined, {
       stripDecorativeMedia: true,
     });
+    const templateProfile = getChromeMainTemplateProfileInfo(this.getProfilesRootDir());
 
     return {
       userDataDir,
@@ -1715,6 +1749,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       runtime: detectChromeRuntimeStatus(),
       chromeMainExtensionDir,
       chromeMainWebhookUrl: `${apiBase}/api/v1/registration/chrome-extension-webhook`,
+      templateProfile,
     };
   }
 
@@ -1837,15 +1872,16 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     info: ChromeExtensionInfo;
   } {
     const info = this.detectChromeExtensions();
+    const cloneSrc = this.resolveChromeMainCloneSource(info);
     const root = this.getProfilesRootDir();
     const maxW = Math.max(1, workerCount);
     let syncedWorkers = 0;
     for (let w = 1; w <= maxW; w++) {
       this.syncChromeExtensionsToWorkerProfile(path.join(root, `chrome_worker_profile_${w}`), true);
-      if (info.userDataDir && info.sourceProfileDir) {
+      if (cloneSrc.sourceUserDataDir && cloneSrc.sourceProfileDir) {
         cloneChromeMainProfileToWorker({
-          sourceUserDataDir: info.userDataDir,
-          sourceProfileDir: info.sourceProfileDir,
+          sourceUserDataDir: cloneSrc.sourceUserDataDir,
+          sourceProfileDir: cloneSrc.sourceProfileDir,
           workerProfileDir: path.join(root, `chrome_main_sync_worker_${w}`),
           resetWorkerHistory: true,
         });
@@ -4511,13 +4547,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     } else {
       const prepared = await this.withBrowserLaunchGate(async () => {
         const chromeExtInfo = this.detectChromeExtensions();
+        const cloneSrc = this.resolveChromeMainCloneSource(chromeExtInfo);
         // Bersihkan history & jejak browsing sisa akun sebelumnya di worker, lalu clone ulang segar
-        // dari Chrome Utama (History, Bookmarks, Cookies, Extensions, Local State) sambil mempertahankan
-        // Default/Cache (128 MB) agar kuota proxy tetap hemat!
-        if (chromeExtInfo.userDataDir && chromeExtInfo.sourceProfileDir) {
+        // dari Profil Template Chrome Murni v10 (jika sudah di-setup) atau Chrome Utama sambil
+        // mempertahankan Default/Cache (128 MB) agar kuota proxy tetap hemat!
+        if (cloneSrc.sourceUserDataDir && cloneSrc.sourceProfileDir) {
           cloneChromeMainProfileToWorker({
-            sourceUserDataDir: chromeExtInfo.userDataDir,
-            sourceProfileDir: chromeExtInfo.sourceProfileDir,
+            sourceUserDataDir: cloneSrc.sourceUserDataDir,
+            sourceProfileDir: cloneSrc.sourceProfileDir,
             workerProfileDir: chromeProfileDir,
             resetWorkerHistory: true,
           });

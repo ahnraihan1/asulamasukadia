@@ -244,6 +244,14 @@ export interface ChromeExtensionInfo {
   runtime?: ChromeRuntimeStatus;
   chromeMainExtensionDir?: string;
   chromeMainWebhookUrl?: string;
+  templateProfile?: {
+    exists: boolean;
+    templateDir: string;
+    developerMode: boolean;
+    isV10: boolean;
+    extensionCount: number;
+    unpackedCount: number;
+  };
 }
 
 export interface CustomFirefoxExtensionsInfo {
