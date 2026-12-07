@@ -36,6 +36,7 @@ import {
   PaginatedMeta,
   ProxyDistributionMode,
   ProxyStickyMode,
+  PurBrowserStatusInfo,
   RemoteWorkerNode,
 } from '../api.js';
 import {
@@ -108,6 +109,13 @@ interface GeneratorWorkspaceProps {
   setChromeManualAutofillMode: (v: 'RAGE_ADAPTED' | 'MAIN_CHROME_RAW' | 'RAGE_ADAPTED_CLOSE') => void;
   chromeManualNoDebugPort: boolean;
   setChromeManualNoDebugPort: (v: boolean) => void;
+  purBrowserApiUrl: string;
+  setPurBrowserApiUrl: (v: string) => void;
+  purBrowserApiToken: string;
+  setPurBrowserApiToken: (v: string) => void;
+  purBrowserStatus: PurBrowserStatusInfo | null;
+  checkingPurBrowser: boolean;
+  onCheckPurBrowserStatus: () => void;
   installingCamoufox: boolean;
   onInstallCamoufox: (replace?: boolean) => void;
   openingCamoufoxSetup: boolean;
@@ -238,6 +246,13 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setChromeManualAutofillMode,
     chromeManualNoDebugPort,
     setChromeManualNoDebugPort,
+    purBrowserApiUrl,
+    setPurBrowserApiUrl,
+    purBrowserApiToken,
+    setPurBrowserApiToken,
+    purBrowserStatus,
+    checkingPurBrowser,
+    onCheckPurBrowserStatus,
     installingCamoufox,
     onInstallCamoufox,
     openingCamoufoxSetup,
@@ -655,7 +670,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                             ? 'GOOGLE CHROME UTAMA (Persistent Loop • Mode A/B/C)'
                             : browserVariant === 'EDGE_MANUAL'
                               ? 'MICROSOFT EDGE UTAMA (Persistent Loop • Mode A/B/C)'
-                              : browserVariant}{' '}
+                              : browserVariant === 'PUR_BROWSER'
+                                ? `PUR BROWSER LOCAL API (${purBrowserApiUrl})`
+                                : browserVariant}{' '}
                     &bull;{' '}
                     {(browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless) ||
                     (browserVariant === 'FINGERPRINT_CHROMIUM' && fingerprintChromiumHeadless) ||
@@ -704,6 +721,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     </option>
                     <option value="EDGE_MANUAL">
                       Microsoft Edge Utama — MANUAL Mode A/B/C (Fitur 100% Sama Chrome Manual)
+                    </option>
+                    <option value="PUR_BROWSER">
+                      PUR Browser — Local API (http://127.0.0.1:50325 • 1 Akun 1 Profil Terisolasi)
                     </option>
                     <option value="CAMOUFOX_MANUAL">
                       Camoufox — Anti-Detect C++ + GeoIP (Fitur sama Firefox Utama, Headed/Headless)
@@ -1110,6 +1130,71 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     <div className="rounded-lg border border-cyan-500/20 bg-zinc-950/55 px-2.5 py-2 font-mono text-[10px] text-zinc-300 leading-relaxed">
                       • <strong>1 Akun = 1 Fingerprint Unik</strong>: UA + Client Hints (<code>sec-ch-ua</code>), WebGL GPU per-OS, Canvas &amp; AudioContext noise deterministik, CPU/RAM, layar, &amp; <code>navigator.webdriver</code> bersih.
                       <br />• <strong>Autofill 100% Node.js (Tanpa Ekstensi)</strong>: Form diisi langsung via Node.js/CDP dengan gerakan pointer &amp; ketikan human (tidak butuh Violentmonkey), + tangkap <code>.ROBLOSECURITY</code> otomatis.
+                    </div>
+                  </div>
+                )}
+
+                {/* PUR Browser Local API (PUR_BROWSER) Panel */}
+                {browserVariant === 'PUR_BROWSER' && (
+                  <div className="rounded-xl border border-fuchsia-500/35 bg-fuchsia-950/20 p-3.5 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-fuchsia-200 flex items-center gap-1.5">
+                          <Sparkles className="h-3.5 w-3.5 text-fuchsia-400" />
+                          <span>PUR Browser — Integrasi Local API v1</span>
+                        </div>
+                        <div className="font-mono text-[10px] text-zinc-400 truncate mt-0.5">
+                          {purBrowserStatus
+                            ? purBrowserStatus.reachable
+                              ? `✓ Terhubung • PUR API ${purBrowserStatus.version || 'v1'}${purBrowserStatus.installedCores.length > 0 ? ` • Core ${purBrowserStatus.installedCores.join(', ')}` : ''}${purBrowserStatus.profileCount !== null ? ` • ${purBrowserStatus.profileCount} profil` : ''}`
+                              : `⚠ Tidak terhubung: ${purBrowserStatus.error || 'pastikan aplikasi PUR Browser terbuka'}`
+                            : 'Pastikan aplikasi PUR Browser terbuka & Local API aktif (default http://127.0.0.1:50325).'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={checkingPurBrowser}
+                        onClick={onCheckPurBrowserStatus}
+                        className="rounded-lg border border-fuchsia-400/50 bg-fuchsia-500/20 px-2.5 py-1 font-mono text-[11px] font-bold text-fuchsia-100 hover:bg-fuchsia-500/30 disabled:opacity-50 cursor-pointer"
+                      >
+                        {checkingPurBrowser ? 'MENGECEK...' : 'CEK KONEKSI PUR'}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="mb-1 block font-mono text-[10px] text-fuchsia-200">
+                          PUR Local API URL
+                        </label>
+                        <input
+                          type="text"
+                          value={purBrowserApiUrl}
+                          onChange={(e) => setPurBrowserApiUrl(e.target.value)}
+                          placeholder="http://127.0.0.1:50325"
+                          className={`${INPUT_CLS} font-mono text-xs`}
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block font-mono text-[10px] text-fuchsia-200">
+                          API Token (Opsional — jika diaktifkan di PUR Browser)
+                        </label>
+                        <input
+                          type="password"
+                          value={purBrowserApiToken}
+                          onChange={(e) => setPurBrowserApiToken(e.target.value)}
+                          placeholder="Kosongkan jika tanpa token"
+                          className={`${INPUT_CLS} font-mono text-xs`}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-fuchsia-500/20 bg-zinc-950/55 px-2.5 py-2 font-mono text-[10px] text-zinc-300 leading-relaxed space-y-1">
+                      <div>
+                        • <strong>Alur Otomatis (1 Akun = 1 Profil PUR):</strong> RAGE memanggil <code>POST /api/v1/profiles/create</code> dengan proxy worker (<code>LocalProxyBridge</code>), membuka via <code>GET /api/v1/profiles/start/{'{id}'}</code>, menyambung Playwright CDP untuk mengisi form &amp; menyimpan akun, lalu menutup &amp; menghapus profil sementara (<code>stop</code> + <code>delete?mode=hard</code>).
+                      </div>
+                      <div>
+                        • <strong>Syarat:</strong> Aplikasi <strong>PUR Browser</strong> harus terbuka dan minimal 1 core Chromium terpasang di <em>Updates → Browsers</em>.
+                      </div>
                     </div>
                   </div>
                 )}

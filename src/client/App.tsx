@@ -17,6 +17,7 @@ import {
   FingerprintChromiumStatus,
   ProxyDistributionMode,
   ProxyStickyMode,
+  PurBrowserStatusInfo,
   ChromeExtensionInfo,
   FirefoxProfileInfo,
   DiscordStockStatus,
@@ -146,6 +147,12 @@ export function App() {
   const [chromeManualNoDebugPort, setChromeManualNoDebugPort] = useState<boolean>(
     () => Boolean(savedCfg.chromeManualNoDebugPort)
   );
+  const [purBrowserApiUrl, setPurBrowserApiUrl] = useState<string>(
+    () => savedCfg.purBrowserApiUrl || 'http://127.0.0.1:50325'
+  );
+  const [purBrowserApiToken, setPurBrowserApiToken] = useState<string>('');
+  const [purBrowserStatus, setPurBrowserStatus] = useState<PurBrowserStatusInfo | null>(null);
+  const [checkingPurBrowser, setCheckingPurBrowser] = useState(false);
   const [installingCamoufox, setInstallingCamoufox] = useState(false);
   const [openingCamoufoxSetup, setOpeningCamoufoxSetup] = useState(false);
   const [camoufoxOmoApiKey, setCamoufoxOmoApiKey] = useState('');
@@ -1501,6 +1508,7 @@ export function App() {
           chromeFingerprintCompactApp,
           chromeManualAutofillMode,
           chromeManualNoDebugPort,
+          purBrowserApiUrl,
           useProxy,
           proxyText,
           proxyDataSaver,
@@ -1540,6 +1548,7 @@ export function App() {
     chromeFingerprintCompactApp,
     chromeManualAutofillMode,
     chromeManualNoDebugPort,
+    purBrowserApiUrl,
     useProxy,
     proxyText,
     proxyDataSaver,
@@ -1651,6 +1660,37 @@ export function App() {
       showToast('error', err instanceof Error ? err.message : 'Generation failed');
     } finally {
       setGenLoading(false);
+    }
+  };
+
+  const handleCheckPurBrowserStatus = async () => {
+    setCheckingPurBrowser(true);
+    try {
+      const qs = new URLSearchParams();
+      if (purBrowserApiUrl.trim()) qs.set('apiUrl', purBrowserApiUrl.trim());
+      if (purBrowserApiToken.trim()) qs.set('apiToken', purBrowserApiToken.trim());
+      const res = await api.request<PurBrowserStatusInfo>(
+        `/registration/pur-browser-status?${qs.toString()}`
+      );
+      setPurBrowserStatus(res.data);
+      if (res.data.reachable) {
+        showToast(
+          'success',
+          `PUR Browser terhubung (${res.data.apiBaseUrl}${res.data.version ? ` • v${res.data.version}` : ''}${res.data.installedCores.length > 0 ? ` • Core ${res.data.installedCores[0]}` : ''})`
+        );
+      } else {
+        showToast(
+          'error',
+          `PUR Browser tidak merespons di ${res.data.apiBaseUrl}: ${res.data.error || 'pastikan aplikasi PUR Browser terbuka'}`
+        );
+      }
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Gagal mengecek koneksi PUR Browser'
+      );
+    } finally {
+      setCheckingPurBrowser(false);
     }
   };
 
@@ -2558,6 +2598,8 @@ export function App() {
             chromeFingerprintCompactApp,
             chromeManualAutofillMode,
             chromeManualNoDebugPort,
+            purBrowserApiUrl,
+            purBrowserApiToken: purBrowserApiToken.trim() || undefined,
             useProxy: effectiveUseProxy,
             proxyList,
             proxyDataSaver,
@@ -2619,6 +2661,8 @@ export function App() {
           chromeFingerprintCompactApp,
           chromeManualAutofillMode,
           chromeManualNoDebugPort,
+          purBrowserApiUrl,
+          purBrowserApiToken: purBrowserApiToken.trim() || undefined,
           useProxy,
           proxyList,
           proxyDataSaver,
@@ -3368,6 +3412,13 @@ export function App() {
           setChromeManualAutofillMode={setChromeManualAutofillMode}
           chromeManualNoDebugPort={chromeManualNoDebugPort}
           setChromeManualNoDebugPort={setChromeManualNoDebugPort}
+          purBrowserApiUrl={purBrowserApiUrl}
+          setPurBrowserApiUrl={setPurBrowserApiUrl}
+          purBrowserApiToken={purBrowserApiToken}
+          setPurBrowserApiToken={setPurBrowserApiToken}
+          purBrowserStatus={purBrowserStatus}
+          checkingPurBrowser={checkingPurBrowser}
+          onCheckPurBrowserStatus={() => void handleCheckPurBrowserStatus()}
           installingCamoufox={
             installingCamoufox || Boolean(effectiveFirefoxProfileInfo?.camoufox?.installing)
           }

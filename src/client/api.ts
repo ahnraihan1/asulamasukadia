@@ -150,6 +150,7 @@ export type BrowserVariant =
   | 'CHROME'
   | 'CHROME_MANUAL'
   | 'EDGE_MANUAL'
+  | 'PUR_BROWSER'
   | 'CHROME_FINGERPRINT'
   | 'FINGERPRINT_CHROMIUM'
   | 'EDGE'
@@ -159,6 +160,16 @@ export type BrowserVariant =
   | 'CAMOUFOX_MANUAL'
   | 'CHROMIUM'
   | 'ROTATE';
+
+export interface PurBrowserStatusInfo {
+  reachable: boolean;
+  running: boolean;
+  apiBaseUrl: string;
+  version: string | null;
+  installedCores: string[];
+  profileCount: number | null;
+  error: string | null;
+}
 
 export interface MasterCamoufoxProfileStatus {
   exists: boolean;

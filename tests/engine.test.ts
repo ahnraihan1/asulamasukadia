@@ -6402,5 +6402,124 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
       }
     });
+
+    it('supports PUR_BROWSER Local API lifecycle (status, create, start CDP, stop, hard-delete & loopback validation)', async () => {
+      const httpMod = await import('node:http');
+      const {
+        checkPurBrowserStatus,
+        createPurBrowserProfile,
+        startPurBrowserProfile,
+        stopPurBrowserProfile,
+        deletePurBrowserProfile,
+        normalizePurBrowserApiUrl,
+      } = await import('../src/server/services/purBrowserService.js');
+
+      expect(BrowserAssistService.resolveWorkerBrowserVariant('PUR_BROWSER', 1)).toBe('PUR_BROWSER');
+      expect(() => normalizePurBrowserApiUrl('https://evil.example.com:50325')).toThrow();
+      expect(normalizePurBrowserApiUrl('http://127.0.0.1:50325/')).toBe('http://127.0.0.1:50325');
+
+      const seenCalls: Array<{ method: string; url: string; apiKey?: string; body?: string }> = [];
+      const mockServer = httpMod.createServer((req, res) => {
+        let body = '';
+        req.on('data', (c) => {
+          body += c.toString();
+        });
+        req.on('end', () => {
+          const url = req.url || '';
+          seenCalls.push({
+            method: req.method || 'GET',
+            url,
+            apiKey: String(req.headers['x-api-key'] || ''),
+            body,
+          });
+          res.setHeader('Content-Type', 'application/json');
+          if (url === '/api/v1/status') {
+            res.end(JSON.stringify({ success: true, data: { version: '1.0.0', running: true } }));
+            return;
+          }
+          if (url === '/api/v1/browsers/versions') {
+            res.end(JSON.stringify({ success: true, data: { chromium: ['153.0.8010.52'] } }));
+            return;
+          }
+          if (url.startsWith('/api/v1/profiles?')) {
+            res.end(JSON.stringify({ success: true, data: { total: 4, items: [] } }));
+            return;
+          }
+          if (url === '/api/v1/profiles/create' && req.method === 'POST') {
+            const parsed = JSON.parse(body || '{}');
+            res.end(
+              JSON.stringify({
+                success: true,
+                data: { id: 'pur_prof_99', name: parsed.name },
+              })
+            );
+            return;
+          }
+          if (url === '/api/v1/profiles/start/pur_prof_99') {
+            res.end(
+              JSON.stringify({
+                success: true,
+                data: {
+                  profile_id: 'pur_prof_99',
+                  remote_debugging_port: 40444,
+                  websocket_debugging_url: 'ws://127.0.0.1:40444/devtools/browser/test',
+                },
+              })
+            );
+            return;
+          }
+          if (url === '/api/v1/profiles/stop/pur_prof_99') {
+            res.end(JSON.stringify({ success: true, data: null }));
+            return;
+          }
+          if (url === '/api/v1/profiles/delete/pur_prof_99?mode=hard') {
+            res.end(JSON.stringify({ success: true, data: null }));
+            return;
+          }
+          res.statusCode = 404;
+          res.end(JSON.stringify({ success: false, message: 'Not found' }));
+        });
+      });
+
+      await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', () => resolve()));
+      try {
+        const addr = mockServer.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        const apiBaseUrl = `http://127.0.0.1:${port}`;
+        const apiToken = 'secret-pur-token';
+
+        const st = await checkPurBrowserStatus({ apiBaseUrl, apiToken });
+        expect(st.reachable).toBe(true);
+        expect(st.running).toBe(true);
+        expect(st.version).toBe('1.0.0');
+        expect(st.installedCores).toEqual(['153.0.8010.52']);
+        expect(st.profileCount).toBe(4);
+
+        const created = await createPurBrowserProfile({
+          apiBaseUrl,
+          apiToken,
+          name: 'RAGE-W1-TestUser',
+          rawProxy: '127.0.0.1:51234',
+        });
+        expect(created.id).toBe('pur_prof_99');
+
+        const started = await startPurBrowserProfile({
+          apiBaseUrl,
+          apiToken,
+          profileId: created.id,
+        });
+        expect(started.remoteDebuggingPort).toBe(40444);
+        expect(started.cdpEndpoint).toBe('ws://127.0.0.1:40444/devtools/browser/test');
+
+        await stopPurBrowserProfile({ apiBaseUrl, apiToken, profileId: created.id });
+        await deletePurBrowserProfile({ apiBaseUrl, apiToken, profileId: created.id, mode: 'hard' });
+
+        expect(seenCalls.some((c) => c.url === '/api/v1/profiles/create' && c.apiKey === apiToken)).toBe(true);
+        expect(seenCalls.some((c) => c.url === '/api/v1/profiles/stop/pur_prof_99')).toBe(true);
+        expect(seenCalls.some((c) => c.url === '/api/v1/profiles/delete/pur_prof_99?mode=hard')).toBe(true);
+      } finally {
+        await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+      }
+    });
   });
 });

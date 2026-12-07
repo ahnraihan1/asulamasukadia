@@ -113,6 +113,17 @@ import {
   registerChromeMainBootToken,
 } from './chromeMainManualService.js';
 import {
+  applyPurBrowserWindowTileRect,
+  checkPurBrowserStatus,
+  createPurBrowserProfile,
+  DEFAULT_PUR_BROWSER_API_URL,
+  deletePurBrowserProfile,
+  normalizePurBrowserApiUrl,
+  PurBrowserStatusInfo,
+  startPurBrowserProfile,
+  stopPurBrowserProfile,
+} from './purBrowserService.js';
+import {
   applyChromeFingerprintAndResetSession,
   buildChromeCdpUserAgentOverride,
   buildChromeFingerprintInitScript,
@@ -199,6 +210,7 @@ export type BrowserVariant =
   | 'CHROME'
   | 'CHROME_MANUAL'
   | 'EDGE_MANUAL'
+  | 'PUR_BROWSER'
   | 'CHROME_FINGERPRINT'
   | 'FINGERPRINT_CHROMIUM'
   | 'EDGE'
@@ -260,6 +272,8 @@ export interface BatchRegistrationConfig {
   chromeFingerprintCompactApp?: boolean;
   chromeManualAutofillMode?: ChromeManualAutofillMode;
   chromeManualNoDebugPort?: boolean;
+  purBrowserApiUrl?: string;
+  purBrowserApiToken?: string;
   useProxy: boolean;
   proxyList: string[];
   proxyDataSaver?: boolean;
@@ -1381,6 +1395,16 @@ export class BrowserAssistService {
     return dir;
   }
 
+  public static async getPurBrowserStatus(
+    apiBaseUrl?: string,
+    apiToken?: string
+  ): Promise<PurBrowserStatusInfo> {
+    return checkPurBrowserStatus({
+      apiBaseUrl: apiBaseUrl || DEFAULT_PUR_BROWSER_API_URL,
+      apiToken: apiToken || undefined,
+    });
+  }
+
   public static resolveWorkerBrowserVariant(
     requested: BrowserVariant,
     workerId: number
@@ -1388,6 +1412,7 @@ export class BrowserAssistService {
     | 'CHROME'
     | 'CHROME_MANUAL'
     | 'EDGE_MANUAL'
+    | 'PUR_BROWSER'
     | 'CHROME_FINGERPRINT'
     | 'FINGERPRINT_CHROMIUM'
     | 'EDGE'
@@ -1412,6 +1437,7 @@ export class BrowserAssistService {
       | 'CHROME'
       | 'CHROME_MANUAL'
       | 'EDGE_MANUAL'
+      | 'PUR_BROWSER'
       | 'CHROME_FINGERPRINT'
       | 'FINGERPRINT_CHROMIUM'
       | 'EDGE'
@@ -3218,6 +3244,20 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           ? 'RAGE_ADAPTED_CLOSE'
           : 'RAGE_ADAPTED';
     const chromeManualNoDebugPort = Boolean(config.chromeManualNoDebugPort);
+    const purBrowserApiUrl = normalizePurBrowserApiUrl(config.purBrowserApiUrl);
+    const purBrowserApiToken = (config.purBrowserApiToken || '').trim() || undefined;
+
+    if (browserVariant === 'PUR_BROWSER') {
+      const purStatus = await checkPurBrowserStatus({
+        apiBaseUrl: purBrowserApiUrl,
+        apiToken: purBrowserApiToken,
+      });
+      if (!purStatus.reachable) {
+        throw new Error(
+          `PUR Browser Local API tidak dapat dihubungi di ${purBrowserApiUrl} (${purStatus.error || 'pastikan aplikasi PUR Browser sedang terbuka dan Local API aktif'}).`
+        );
+      }
+    }
 
     if (browserVariant === 'FINGERPRINT_CHROMIUM') {
       const fpStatus = FingerprintChromiumService.getStatus();
@@ -3328,7 +3368,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               ? `data/worker_profiles/chrome_main_sync_worker_${wId}`
               : resolvedVar === 'EDGE_MANUAL'
                 ? `data/worker_profiles/edge_main_sync_worker_${wId}`
-                : resolvedVar === 'CAMOUFOX_MANUAL'
+                : resolvedVar === 'PUR_BROWSER'
+                  ? `PUR Browser Local API (${purBrowserApiUrl} • Worker #${wId})`
+                  : resolvedVar === 'CAMOUFOX_MANUAL'
                 ? `data/worker_profiles/camoufox_sync_worker_${wId}`
                 : `data/worker_profiles/${resolvedVar.toLowerCase()}_worker_profile_${wId}`;
       return {
@@ -3561,7 +3603,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
                     ? `Google Chrome Utama (Persistent Loop, tanpa tutup browser) aktif untuk ${nextCandidate.candidateUsername}...`
                     : resolvedVariant === 'EDGE_MANUAL'
                       ? `Microsoft Edge Utama (Persistent Loop / Mode A-B-C) aktif untuk ${nextCandidate.candidateUsername}...`
-                      : `Mengisi form & menunggu pendaftaran ${nextCandidate.candidateUsername}...`;
+                      : resolvedVariant === 'PUR_BROWSER'
+                        ? `PUR Browser Local API (${purBrowserApiUrl}) membuat profil terisolasi untuk ${nextCandidate.candidateUsername}...`
+                        : `Mengisi form & menunggu pendaftaran ${nextCandidate.candidateUsername}...`;
         this.batchState.updatedAt = new Date().toISOString();
 
         const result = await this.executeSingleWorkerRegistration({
@@ -3591,6 +3635,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           chromeFingerprintCompactApp,
           chromeManualAutofillMode,
           chromeManualNoDebugPort,
+          purBrowserApiUrl,
+          purBrowserApiToken,
           proxy: assignedProxy,
           proxyDataSaver: config.proxyDataSaver ?? true,
           proxyBlockHeavyMedia:
@@ -3906,6 +3952,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     | 'CHROME'
     | 'CHROME_MANUAL'
     | 'EDGE_MANUAL'
+    | 'PUR_BROWSER'
     | 'CHROME_FINGERPRINT'
     | 'FINGERPRINT_CHROMIUM'
     | 'EDGE'
@@ -3927,6 +3974,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     chromeFingerprintCompactApp?: boolean;
     chromeManualAutofillMode?: ChromeManualAutofillMode;
     chromeManualNoDebugPort?: boolean;
+    purBrowserApiUrl?: string;
+    purBrowserApiToken?: string;
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
@@ -3948,6 +3997,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
     if (variant === 'FINGERPRINT_CHROMIUM') {
       return this.executeFingerprintChromiumManualRegistration(params);
+    }
+
+    if (variant === 'PUR_BROWSER') {
+      return this.executePurBrowserRegistration(params);
     }
 
     if (variant === 'CHROME_MANUAL' || variant === 'EDGE_MANUAL') {
@@ -4452,6 +4505,293 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           this.persistentChromeAppWorkers.delete(workerId);
           await closePersistentChromeAppWorker(appSess).catch(() => { });
         }
+        const b = this.persistentManualBridges.get(workerId);
+        if (b) {
+          b.close();
+          this.persistentManualBridges.delete(workerId);
+        }
+      }
+    }
+  }
+
+  /**
+   * Integrasi resmi PUR Browser Local API (`http://127.0.0.1:50325`):
+   * 1. Menyiapkan jembatan proxy lokal (`LocalProxyBridge`) jika proxy diaktifkan.
+   * 2. Membuat profil terisolasi baru via `POST /api/v1/profiles/create` (1 akun = 1 profil).
+   * 3. Menjalankan profil via `GET /api/v1/profiles/start/{id}` untuk memperoleh alamat CDP (`websocket_debugging_url` / `remote_debugging_port`).
+   * 4. Menyambungkan Playwright via `chromium.connectOverCDP(...)`, mengisi form V1/V2, menunggu `.ROBLOSECURITY`,
+   *    lalu menutup & menghapus profil sementara (`GET /api/v1/profiles/stop/{id}` + `delete/{id}?mode=hard`).
+   */
+  private static async executePurBrowserRegistration(params: {
+    candidate: GeneratedAccountDataRecord;
+    password: string;
+    performedById: string | null;
+    workerId: number;
+    totalWorkers?: number;
+    tileRect?: WindowRect | null;
+    proxy: ParsedProxy | null;
+    proxyDataSaver?: boolean;
+    proxyBlockHeavyMedia?: boolean;
+    timeoutSeconds?: number;
+    onDeadline?: (deadlineAt: number | null) => void;
+    birthDay: string;
+    birthMonth: string;
+    birthYear: string;
+    gender: 'MALE' | 'FEMALE' | 'RANDOM';
+    purBrowserApiUrl?: string;
+    purBrowserApiToken?: string;
+  }): Promise<AssistedSessionStatus> {
+    const { candidate, password, performedById, workerId, proxy } = params;
+    const apiBaseUrl = normalizePurBrowserApiUrl(params.purBrowserApiUrl);
+    const apiToken = (params.purBrowserApiToken || '').trim() || undefined;
+    const dataSaver = params.proxyDataSaver ?? true;
+    const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+
+    let localBridge: LocalProxyBridge | null = null;
+    if (proxy) {
+      localBridge = await this.getOrStartWorkerBridge(workerId, proxy, {
+        dataSaver,
+        blockHeavyMedia,
+      });
+    }
+
+    const rawProxyForPur = localBridge
+      ? `127.0.0.1:${localBridge.port}`
+      : proxy
+        ? proxy.username
+          ? `${proxy.server.replace(/^https?:\/\//i, '')}:${proxy.username}:${proxy.password || ''}`
+          : proxy.server.replace(/^https?:\/\//i, '')
+        : '';
+
+    let createdProfileId: string | null = null;
+    let cdpBrowser: Awaited<ReturnType<typeof chromium.connectOverCDP>> | null = null;
+
+    try {
+      this.updateStatus(candidate.id, {
+        candidateId: candidate.id,
+        candidateUsername: candidate.candidate_username,
+        workerId,
+        browserVariant: 'PUR_BROWSER',
+        proxyUsed: proxy ? proxy.display : null,
+        status: 'LAUNCHING',
+        message: `Worker #${workerId}: Membuat & menjalankan profil PUR Browser (${apiBaseUrl})...`,
+      });
+
+      const created = await createPurBrowserProfile({
+        apiBaseUrl,
+        apiToken,
+        name: `RAGE-W${workerId}-${candidate.candidate_username}`.slice(0, 60),
+        rawProxy: rawProxyForPur,
+        osType: 1,
+        note: `RAGE Worker #${workerId}`,
+        tags: ['rage'],
+      });
+      createdProfileId = created.id;
+
+      const started = await startPurBrowserProfile({
+        apiBaseUrl,
+        apiToken,
+        profileId: createdProfileId,
+      });
+
+      if (this.stopRequested) {
+        return this.updateStatus(candidate.id, {
+          status: 'CANCELED',
+          message: `Worker #${workerId}: Dihentikan sebelum menyambung ke PUR Browser.`,
+        });
+      }
+
+      cdpBrowser = await chromium.connectOverCDP(started.cdpEndpoint, { timeout: 25_000 });
+      await applyPurBrowserWindowTileRect(cdpBrowser, params.tileRect);
+
+      const context = cdpBrowser.contexts()[0] || (await cdpBrowser.newContext());
+      const page = context.pages()[0] || (await context.newPage());
+
+      if (dataSaver) {
+        await context
+          .route('**/*', async (route) => {
+            try {
+              const req = route.request();
+              const reqUrl = req.url();
+              const resType = req.resourceType();
+              if (
+                resType === 'document' &&
+                /^https?:\/\/(?:www|web)\.roblox\.com\/(?:[a-z]{2}(?:-[a-z0-9]{2,6})?\/)?home(?:[/?#]|$)/i.test(
+                  reqUrl
+                )
+              ) {
+                const cks = await context
+                  .cookies(['https://www.roblox.com', 'https://roblox.com'])
+                  .catch(() => []);
+                if (cks.some((c) => c.name === '.ROBLOSECURITY' && c.value.length > 20)) {
+                  return route.fulfill({
+                    status: 200,
+                    contentType: 'text/html',
+                    body: '<html><body style="background:#0b0b12"></body></html>',
+                  });
+                }
+              }
+              if (isDecorativeRobloxMediaUrl(reqUrl, resType)) {
+                return route.fulfill({
+                  status: 200,
+                  contentType: 'image/gif',
+                  body: TRANSPARENT_1X1_GIF_BUFFER,
+                });
+              }
+              const host = new URL(reqUrl).hostname;
+              if (isBlockedByDataSaver(host, { dataSaver: true, blockHeavyMedia })) {
+                return route.abort();
+              }
+            } catch {
+              // ignore non-standard URL
+            }
+            return route.continue();
+          })
+          .catch(() => {});
+      }
+
+      await page
+        .goto('https://www.roblox.com/CreateAccount', {
+          waitUntil: 'domcontentloaded',
+          timeout: 45_000,
+        })
+        .catch(() => {});
+
+      const landedUrl = page.url();
+      if (/^(?:chrome-error:\/\/|about:neterror)/i.test(landedUrl)) {
+        return this.updateStatus(candidate.id, {
+          status: 'ERROR',
+          message: `Worker #${workerId} [PUR_BROWSER]: Halaman gagal dimuat (proxy putus) — rotasi proxy.`,
+        });
+      }
+      try {
+        const landedHost = new URL(landedUrl).hostname;
+        if (/(?:^|\.)roblox\.cn$/i.test(landedHost)) {
+          return this.updateStatus(candidate.id, {
+            status: 'ERROR',
+            message: `Worker #${workerId} [PUR_BROWSER]: IP China terdeteksi (redirect ke ${landedHost}) — rotasi proxy.`,
+          });
+        }
+      } catch {
+        // ignore invalid URL
+      }
+
+      const fillPayload = this.normalizeSignupPayload({
+        birthMonth: params.birthMonth,
+        birthDay: params.birthDay,
+        birthYear: params.birthYear,
+        username: candidate.candidate_username,
+        gender: params.gender,
+        password,
+      });
+      const autofillRes = await runRobloxAutofillInPlaywright(page, fillPayload).catch(() => null);
+      const effectiveFillUsername = autofillRes?.finalUsername || candidate.candidate_username;
+
+      this.updateStatus(candidate.id, {
+        browserVariant: 'PUR_BROWSER',
+        profileDir: `PUR:${createdProfileId}`,
+        status: 'FORM_FILLED_WAITING_HUMAN',
+        message: autofillRes?.ok
+          ? `Worker #${workerId} [PUR_BROWSER]: Formulir (${effectiveFillUsername}) terisi otomatis. Menunggu pendaftaran selesai...`
+          : `Worker #${workerId} [PUR_BROWSER]: Profil PUR siap (${effectiveFillUsername}). Menunggu pendaftaran selesai...`,
+      });
+
+      const timeoutSec = params.timeoutSeconds !== undefined ? Math.max(0, params.timeoutSeconds) : 120;
+      const timeoutMs = timeoutSec > 0 ? timeoutSec * 1000 : 60 * 60 * 1000;
+      const deadline = Date.now() + timeoutMs;
+      params.onDeadline?.(timeoutSec > 0 ? deadline : null);
+
+      let roblosecurityCookie: string | null = null;
+      let timedOut = false;
+      let contextClosed = false;
+      context.once('close', () => {
+        contextClosed = true;
+      });
+
+      while (!this.stopRequested && !contextClosed) {
+        if (Date.now() >= deadline) {
+          timedOut = true;
+          break;
+        }
+        try {
+          const cookies = await context.cookies([
+            'https://www.roblox.com',
+            'https://roblox.com',
+            'https://auth.roblox.com',
+          ]);
+          const found = cookies.find((c) => c.name === '.ROBLOSECURITY' && c.value.length > 20);
+          if (found && this.claimFreshCapturedCookie(found.value)) {
+            roblosecurityCookie = found.value;
+            break;
+          }
+        } catch {
+          if (contextClosed) break;
+        }
+        await new Promise((r) => setTimeout(r, 700));
+      }
+
+      params.onDeadline?.(null);
+
+      if (!roblosecurityCookie) {
+        return this.updateStatus(candidate.id, {
+          status: timedOut ? 'TIMEOUT' : 'CANCELED',
+          message: timedOut
+            ? `Worker #${workerId} [PUR_BROWSER]: Batas waktu ${timeoutSec} dtk habis (${candidate.candidate_username}).`
+            : `Worker #${workerId} [PUR_BROWSER]: Profil ditutup / dihentikan sebelum selesai (${candidate.candidate_username}).`,
+        });
+      }
+
+      const authInfo = await this.fetchAuthenticatedRobloxUser(
+        roblosecurityCookie,
+        localBridge?.url
+      );
+      const finalUserId = authInfo.id || this.generateFallbackRobloxUserId();
+      const finalUsername = authInfo.name || effectiveFillUsername;
+      const formattedLine = `${finalUsername}:${password}:${roblosecurityCookie}`;
+
+      const confirmed = RegistrationService.confirmRegistration(candidate.id, {
+        robloxUserId: finalUserId,
+        robloxUsername: finalUsername,
+        cookie: roblosecurityCookie,
+        category: 'STANDARD',
+        verificationStatus: 'VERIFIED',
+        notes: `Registered via PUR Browser Local API Worker #${workerId}${proxy ? ` (Proxy: ${proxy.display})` : ''}`,
+        tags: ['pur-browser', `worker-${workerId}`],
+        performedById,
+      });
+
+      this.appendExportFile(formattedLine);
+
+      return this.updateStatus(candidate.id, {
+        status: 'COMPLETED',
+        message: `Worker #${workerId} [PUR_BROWSER]: Registrasi berhasil (${finalUsername})! Profil PUR ditutup & dibersihkan...`,
+        robloxUserId: finalUserId,
+        robloxUsername: finalUsername,
+        accountId: confirmed.account.id,
+        formattedOutput: formattedLine,
+      });
+    } catch (err) {
+      return this.updateStatus(candidate.id, {
+        status: 'ERROR',
+        message: `Worker #${workerId} [PUR_BROWSER]: ${err instanceof Error ? err.message : String(err)}`,
+      });
+    } finally {
+      params.onDeadline?.(null);
+      if (cdpBrowser) {
+        await cdpBrowser.close().catch(() => {});
+      }
+      if (createdProfileId) {
+        await stopPurBrowserProfile({ apiBaseUrl, apiToken, profileId: createdProfileId }).catch(
+          () => {}
+        );
+        await deletePurBrowserProfile({
+          apiBaseUrl,
+          apiToken,
+          profileId: createdProfileId,
+          mode: 'hard',
+        }).catch(() => {});
+      }
+      if (!this.batchState.running || this.stopRequested) {
         const b = this.persistentManualBridges.get(workerId);
         if (b) {
           b.close();

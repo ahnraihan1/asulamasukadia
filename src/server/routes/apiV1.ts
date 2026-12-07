@@ -620,6 +620,7 @@ const batchStartSchema = z.object({
       'CHROME',
       'CHROME_MANUAL',
       'EDGE_MANUAL',
+      'PUR_BROWSER',
       'CHROME_FINGERPRINT',
       'FINGERPRINT_CHROMIUM',
       'EDGE',
@@ -647,6 +648,8 @@ const batchStartSchema = z.object({
     .optional()
     .default('RAGE_ADAPTED'),
   chromeManualNoDebugPort: z.boolean().optional().default(false),
+  purBrowserApiUrl: z.string().max(256).optional(),
+  purBrowserApiToken: z.string().max(256).optional(),
   useProxy: z.boolean().optional().default(false),
   proxyList: z.array(z.string()).optional().default([]),
   proxyDataSaver: z.boolean().optional().default(true),
@@ -836,6 +839,20 @@ apiV1Router.get(
   requireAuth,
   asyncHandler((_req, res) => {
     const info = BrowserAssistService.detectChromeExtensions();
+    res.json({
+      success: true,
+      data: info,
+    });
+  })
+);
+
+apiV1Router.get(
+  '/registration/pur-browser-status',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const apiUrl = typeof req.query.apiUrl === 'string' ? req.query.apiUrl : undefined;
+    const apiToken = typeof req.query.apiToken === 'string' ? req.query.apiToken : undefined;
+    const info = await BrowserAssistService.getPurBrowserStatus(apiUrl, apiToken);
     res.json({
       success: true,
       data: info,
