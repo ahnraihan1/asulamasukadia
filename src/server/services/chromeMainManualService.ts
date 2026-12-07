@@ -3026,6 +3026,16 @@ export async function openChromeMainNormally(params: {
           'AutofillServerCommunication',
           'CertificateTransparencyComponentUpdater',
           'InterestFeedContentSuggestions',
+          ...(browserEngine === 'EDGE'
+            ? [
+                'msEdgeSidebarV2',
+                'msHubApps',
+                'msEdgeShopping',
+                'msEdgeCollections',
+                'msEdgeRewards',
+                'msEdgeAccountConsistency',
+              ]
+            : []),
         ]
       : []),
   ];
