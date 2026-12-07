@@ -10,7 +10,6 @@ import {
   getChromeProxyBypassList,
   sanitizeChromeWorkerProfileBeforeLaunch,
 } from './chromeFingerprintService.js';
-import { ROBLOX_STRIP_DECORATIVE_BG_CSS } from './robloxFormFiller.js';
 import { applyWin32WindowRect, win32HelperDaemon, type WindowRect } from './windowTiling.js';
 
 export type ChromeManualAutofillMode = 'RAGE_ADAPTED' | 'MAIN_CHROME_RAW' | 'RAGE_ADAPTED_CLOSE';
@@ -722,7 +721,10 @@ function buildChromeMainDataSaverRulesJson(): string {
         id: 1,
         priority: 10,
         action: {
-          type: 'block',
+          type: 'redirect',
+          redirect: {
+            url: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+          },
         },
         condition: {
           requestDomains: [
@@ -739,18 +741,8 @@ function buildChromeMainDataSaverRulesJson(): string {
             't7.rbxcdn.com',
             't8.rbxcdn.com',
             't9.rbxcdn.com',
-            'c0.rbxcdn.com',
-            'c1.rbxcdn.com',
-            'c2.rbxcdn.com',
-            'c3.rbxcdn.com',
-            'c4.rbxcdn.com',
-            'c5.rbxcdn.com',
-            'c6.rbxcdn.com',
-            'c7.rbxcdn.com',
-            'c8.rbxcdn.com',
-            'c9.rbxcdn.com',
           ],
-          resourceTypes: ['image', 'media', 'other'],
+          resourceTypes: ['image', 'media'],
         },
       },
       {
@@ -914,9 +906,9 @@ export function ensureChromeMainAutofillExtension(
     name: validWorkerId
       ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
       : 'Roblox Form Autofill — RAGE Chrome Utama',
-    version: '2.0.9',
+    version: '2.0.8',
     description:
-      'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy (0ms strip-bg.css + DNR block background/media + /home 0-byte).',
+      'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Aman + Multi-Worker ID anti-tabrakan.',
     permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
     minimum_chrome_version: '102',
     host_permissions: ['<all_urls>'],
@@ -942,7 +934,6 @@ export function ensureChromeMainAutofillExtension(
                 'https://roblox.com/*',
                 'https://web.roblox.com/*',
               ],
-              css: ['strip-bg.css'],
               js: ['strip-bg.js'],
               run_at: 'document_start',
             },
@@ -1102,22 +1093,15 @@ export function ensureChromeMainAutofillExtension(
 })();
 `;
 
-  const stripBgCss = ROBLOX_STRIP_DECORATIVE_BG_CSS + '\n';
-
   const stripBgJs = `(() => {
   'use strict';
-  const CSS_TEXT = ${JSON.stringify(ROBLOX_STRIP_DECORATIVE_BG_CSS)};
-  function inject() {
-    try {
-      if (document.getElementById('rage-chrome-strip-bg')) return;
-      const s = document.createElement('style');
-      s.id = 'rage-chrome-strip-bg';
-      s.textContent = CSS_TEXT;
-      (document.head || document.documentElement).appendChild(s);
-    } catch {}
-  }
-  if (document.head || document.documentElement) inject();
-  document.addEventListener('DOMContentLoaded', inject, { once: true });
+  try {
+    const s = document.createElement('style');
+    s.id = 'rage-chrome-strip-bg';
+    s.textContent =
+      '.rollercoaster-background,.signup-bg-container,[class*="rollercoaster" i],[class*="background-collage" i],[class*="app-store" i],[class*="download-banner" i]{background-image:none!important;background-color:#111216!important;}';
+    (document.head || document.documentElement).appendChild(s);
+  } catch {}
 })();
 `;
 
@@ -2885,7 +2869,6 @@ document.getElementById('reload-signup').addEventListener('click', async () => {
     .update(manifestJson)
     .update(bootCaptureJs)
     .update(errorWatcherJs)
-    .update(stripBgCss)
     .update(stripBgJs)
     .update(signupHomeJs)
     .update(backgroundJs)
@@ -2898,7 +2881,6 @@ document.getElementById('reload-signup').addEventListener('click', async () => {
 
   const stampPath = path.join(addonDir, '.rage-chrome-main-sig');
   const rulesPath = path.join(addonDir, 'rules.json');
-  const stripBgCssPath = path.join(addonDir, 'strip-bg.css');
   const stripBgPath = path.join(addonDir, 'strip-bg.js');
   const requiredFiles = [
     'manifest.json',
@@ -2914,8 +2896,7 @@ document.getElementById('reload-signup').addEventListener('click', async () => {
   if (
     fs.existsSync(stampPath) &&
     requiredFiles.every((f) => fs.existsSync(path.join(addonDir, f))) &&
-    (!stripDecorativeMedia ||
-      (fs.existsSync(rulesPath) && fs.existsSync(stripBgCssPath) && fs.existsSync(stripBgPath)))
+    (!stripDecorativeMedia || (fs.existsSync(rulesPath) && fs.existsSync(stripBgPath)))
   ) {
     try {
       if (fs.readFileSync(stampPath, 'utf8').trim() === sig) {
@@ -2938,10 +2919,9 @@ document.getElementById('reload-signup').addEventListener('click', async () => {
   fs.writeFileSync(path.join(addonDir, 'popup.js'), popupJs, 'utf8');
   if (stripDecorativeMedia) {
     fs.writeFileSync(rulesPath, rulesJson, 'utf8');
-    fs.writeFileSync(stripBgCssPath, stripBgCss, 'utf8');
     fs.writeFileSync(stripBgPath, stripBgJs, 'utf8');
   } else {
-    for (const optPath of [rulesPath, stripBgCssPath, stripBgPath]) {
+    for (const optPath of [rulesPath, stripBgPath]) {
       if (fs.existsSync(optPath)) {
         try {
           fs.rmSync(optPath, { force: true });
