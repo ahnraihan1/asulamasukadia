@@ -122,7 +122,7 @@ interface GeneratorWorkspaceProps {
   chromeExtInfo: ChromeExtensionInfo | null;
   syncingChromeExt: boolean;
   onSyncChromeExtensions: () => void;
-  onOpenChromeMainSetup?: () => void;
+  onOpenChromeMainSetup?: (engine?: 'CHROME' | 'EDGE') => void;
   resettingWorkerProfiles?: boolean;
   onResetWorkerProfiles: () => void;
   manualBookmarkletHref: string;
@@ -652,8 +652,10 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                         : browserVariant === 'CHROME_FINGERPRINT'
                           ? `CHROME FP (${chromeFingerprintHeadless ? 'Headless' : 'Headed'} • GeoIP ${chromeFingerprintUseGeoIp ? 'ON' : 'OFF'})`
                           : browserVariant === 'CHROME_MANUAL'
-                            ? 'GOOGLE CHROME UTAMA (Persistent Loop • Tanpa Tutup Browser)'
-                            : browserVariant}{' '}
+                            ? 'GOOGLE CHROME UTAMA (Persistent Loop • Mode A/B/C)'
+                            : browserVariant === 'EDGE_MANUAL'
+                              ? 'MICROSOFT EDGE UTAMA (Persistent Loop • Mode A/B/C)'
+                              : browserVariant}{' '}
                     &bull;{' '}
                     {(browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless) ||
                     (browserVariant === 'FINGERPRINT_CHROMIUM' && fingerprintChromiumHeadless) ||
@@ -698,7 +700,10 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       Mozilla Firefox Utama — MANUAL tanpa otomasi (CAPTCHA lolos, disarankan)
                     </option>
                     <option value="CHROME_MANUAL">
-                      Google Chrome Utama — MANUAL Persistent Loop (Ekstensi Autofill, tanpa tutup browser)
+                      Google Chrome Utama — MANUAL Mode A/B/C (Ekstensi Autofill + Full Clone)
+                    </option>
+                    <option value="EDGE_MANUAL">
+                      Microsoft Edge Utama — MANUAL Mode A/B/C (Fitur 100% Sama Chrome Manual)
                     </option>
                     <option value="CAMOUFOX_MANUAL">
                       Camoufox — Anti-Detect C++ + GeoIP (Fitur sama Firefox Utama, Headed/Headless)
@@ -1109,37 +1114,49 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   </div>
                 )}
 
-                {/* Google Chrome Utama (CHROME_MANUAL) Persistent Loop Panel */}
-                {browserVariant === 'CHROME_MANUAL' && (
+                {/* Google Chrome Utama (CHROME_MANUAL) & Microsoft Edge Utama (EDGE_MANUAL) Panel */}
+                {(browserVariant === 'CHROME_MANUAL' || browserVariant === 'EDGE_MANUAL') && (() => {
+                  const isEdgeManual = browserVariant === 'EDGE_MANUAL';
+                  const manualEngine: 'CHROME' | 'EDGE' = isEdgeManual ? 'EDGE' : 'CHROME';
+                  const manualTitle = isEdgeManual ? 'Microsoft Edge Utama' : 'Google Chrome Utama';
+                  const manualShort = isEdgeManual ? 'Edge' : 'Chrome';
+                  const activeTemplate = isEdgeManual
+                    ? chromeExtInfo?.edgeTemplateProfile
+                    : chromeExtInfo?.templateProfile;
+                  return (
                   <div className="rounded-xl border border-sky-500/35 bg-sky-950/20 p-3.5 space-y-2.5 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="font-semibold text-sky-200 flex items-center gap-1.5">
                           <Chrome className="h-3.5 w-3.5 text-sky-400" />
-                          <span>Google Chrome Utama — Persistent Loop (Tanpa Tutup Browser)</span>
+                          <span>{manualTitle} — Persistent Loop / Tutup per Akun (Mode A/B/C)</span>
                         </div>
                         <div className="font-mono text-[10px] text-zinc-400 truncate mt-0.5">
-                          {chromeExtInfo?.runtime?.chromeInstalled
-                            ? `Terdeteksi Google Chrome ${chromeExtInfo.runtime.chromeVersion || ''} • ${chromeExtInfo.runtime.chromeExecutablePath}`
-                            : chromeExtInfo?.runtime?.edgeInstalled
-                              ? 'Google Chrome tidak ditemukan — fallback Microsoft Edge'
-                              : 'Google Chrome belum terdeteksi di mesin ini.'}
+                          {isEdgeManual
+                            ? chromeExtInfo?.runtime?.edgeInstalled
+                              ? `Terdeteksi Microsoft Edge ${chromeExtInfo.runtime.edgeVersion || ''} • ${chromeExtInfo.runtime.edgeExecutablePath || 'msedge.exe'}`
+                              : 'Microsoft Edge belum terdeteksi di mesin ini.'
+                            : chromeExtInfo?.runtime?.chromeInstalled
+                              ? `Terdeteksi Google Chrome ${chromeExtInfo.runtime.chromeVersion || ''} • ${chromeExtInfo.runtime.chromeExecutablePath}`
+                              : chromeExtInfo?.runtime?.edgeInstalled
+                                ? 'Google Chrome tidak ditemukan — fallback Microsoft Edge'
+                                : 'Google Chrome belum terdeteksi di mesin ini.'}
                         </div>
                       </div>
                       {onOpenChromeMainSetup && (
                         <button
                           type="button"
-                          onClick={onOpenChromeMainSetup}
+                          onClick={() => onOpenChromeMainSetup(manualEngine)}
                           className="rounded-lg border border-sky-400/50 bg-sky-500/20 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-100 hover:bg-sky-500/30 cursor-pointer"
                         >
-                          SETUP EKSTENSI CHROME
+                          SETUP EKSTENSI {manualShort.toUpperCase()}
                         </button>
                       )}
                     </div>
 
                     <div className="space-y-2 rounded-lg border border-sky-500/25 bg-zinc-950/65 p-2.5">
                       <div className="font-mono text-[11px] font-semibold text-sky-200">
-                        Pilih Mode Ekstensi Autofill (Clone Penuh Chrome Utama):
+                        Pilih Mode Ekstensi Autofill (Clone Penuh {manualTitle}):
                       </div>
                       <label className="flex items-start gap-2 font-mono text-[11px] text-zinc-200 cursor-pointer">
                         <input
@@ -1152,10 +1169,10 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                         />
                         <span>
                           <strong className="text-emerald-300">
-                            Mode A — Autofill Adaptasi RAGE (V1 + V2, Disarankan)
+                            Mode A — Autofill Adaptasi RAGE (V1 + V2, Persistent)
                           </strong>
                           <span className="block text-[10px] text-zinc-400">
-                            Clone penuh History, Bookmarks, Cookies &amp; seluruh ekstensi Chrome Utama Anda + memakai ekstensi <code>Roblox Form Autofill — RAGE</code> (support form V1 &amp; V2, ambil username/password/proxy RAGE &amp; simpan otomatis ke Vault).
+                            Clone penuh History, Bookmarks, Cookies &amp; seluruh ekstensi {manualTitle} Anda + memakai ekstensi <code>Roblox Form Autofill — RAGE</code> (support form V1 &amp; V2, ambil username/password/proxy RAGE &amp; simpan otomatis ke Vault).
                           </span>
                         </span>
                       </label>
@@ -1170,10 +1187,10 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                         />
                         <span>
                           <strong className="text-amber-300">
-                            Mode B — Ekstensi Mentah Chrome Utama / Teman Apa Adanya (Persistent)
+                            Mode B — Ekstensi Mentah {manualShort} Utama / Teman Apa Adanya (Persistent)
                           </strong>
                           <span className="block text-[10px] text-zinc-400">
-                            Clone penuh History, Bookmarks, Cookies &amp; memuat 100% ekstensi Chrome Utama Anda apa adanya (termasuk ekstensi Unpacked Developer Mode seperti <code>roblox-autofill</code> teman) tanpa ekstensi adaptasi RAGE, browser tetap terbuka antar-akun.
+                            Clone penuh History, Bookmarks, Cookies &amp; memuat 100% ekstensi {manualTitle} Anda apa adanya (termasuk ekstensi Unpacked Developer Mode seperti <code>roblox-autofill</code> teman) tanpa ekstensi adaptasi RAGE, browser tetap terbuka antar-akun.
                           </span>
                         </span>
                       </label>
@@ -1191,7 +1208,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                             Mode C — Autofill RAGE (V1 + V2) &amp; Tutup Browser Setelah Selesai 1 Akun
                           </strong>
                           <span className="block text-[10px] text-zinc-400">
-                            Clone segar profil Chrome Utama + history sisa worker otomatis dihapus setiap buka ulang (Cache statis 128 MB tetap disimpan agar hemat kuota), dan jendela Chrome ditutup &amp; dibuka ulang setiap selesai 1 akun.
+                            Clone segar profil {manualTitle} + history &amp; seluruh storage situs worker otomatis dihapus bersih setiap buka ulang (Cache statis 128 MB tetap disimpan agar hemat kuota), dan jendela {manualShort} ditutup &amp; dibuka ulang setiap selesai 1 akun.
                           </span>
                         </span>
                       </label>
@@ -1203,9 +1220,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                           className="mt-0.5 accent-sky-400"
                         />
                         <span>
-                          <strong>Chrome Murni Tanpa Remote Debugging Port</strong>{' '}
+                          <strong>{manualShort} Murni Tanpa Remote Debugging Port</strong>{' '}
                           <span className="block text-[10px] text-zinc-400">
-                            Membuka Google Chrome 100% normal tanpa flag <code>--remote-debugging-port</code> &amp; <code>--enable-unsafe-extension-debugging</code>. Gunakan <strong>Template Chrome Murni (v10)</strong> di bawah agar Developer Mode &amp; ekstensi unpacked tetap ON otomatis di semua worker!
+                            Membuka {manualTitle} 100% normal tanpa flag <code>--remote-debugging-port</code> &amp; <code>--enable-unsafe-extension-debugging</code>. Gunakan <strong>Template {manualShort} Murni (v10)</strong> di bawah agar Developer Mode &amp; ekstensi unpacked tetap ON otomatis di semua worker!
                           </span>
                         </span>
                       </label>
@@ -1213,12 +1230,11 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/25 bg-sky-950/30 px-2.5 py-2 font-mono text-[10px]">
                         <div className="space-y-0.5">
                           <div className="text-sky-200 font-semibold">
-                            Template Chrome Murni (kunci v10 — anti reset Developer Mode):
+                            Template {manualShort} Murni (kunci v10 — anti reset Developer Mode):
                           </div>
-                          {chromeExtInfo?.templateProfile?.exists &&
-                          chromeExtInfo.templateProfile.developerMode ? (
+                          {activeTemplate?.exists && activeTemplate.developerMode ? (
                             <div className="text-emerald-300">
-                              ✓ SIAP — Developer Mode ON • {chromeExtInfo.templateProfile.extensionCount} ekstensi ({chromeExtInfo.templateProfile.unpackedCount} unpacked) • Otomatis di-clone ke semua worker!
+                              ✓ SIAP — Developer Mode ON • {activeTemplate.extensionCount} ekstensi ({activeTemplate.unpackedCount} unpacked) • Otomatis di-clone ke semua worker {manualShort}!
                             </div>
                           ) : (
                             <div className="text-amber-300">
@@ -1229,10 +1245,10 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                         {onOpenChromeMainSetup && (
                           <button
                             type="button"
-                            onClick={onOpenChromeMainSetup}
+                            onClick={() => onOpenChromeMainSetup(manualEngine)}
                             className="rounded-lg border border-sky-400/50 bg-sky-500/20 px-2.5 py-1 text-[10px] font-bold text-sky-100 hover:bg-sky-500/30 cursor-pointer"
                           >
-                            SETUP TEMPLATE CHROME MURNI
+                            SETUP TEMPLATE {manualShort.toUpperCase()} MURNI
                           </button>
                         )}
                       </div>
@@ -1240,10 +1256,10 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
 
                     <div className="rounded-lg border border-sky-500/20 bg-zinc-950/55 px-2.5 py-2 font-mono text-[10px] text-zinc-300 leading-relaxed space-y-1">
                       <div>
-                        • <strong>Full Clone / Split Chrome Utama (Fresh Reset per Sesi):</strong> profil Chrome Utama Anda (<code>History</code>, <code>Bookmarks</code>, <code>Favicons</code>, <code>Cookies</code>, <code>Local Storage</code>, &amp; seluruh ekstensi Store + Unpacked) di-clone ke tiap worker. Saat worker dibuka ulang / sync, <strong>history sisa worker otomatis dihapus &amp; di-clone ulang segar dari Chrome Utama</strong> (sambil mempertahankan Cache statis 128 MB agar hemat kuota proxy).
+                        • <strong>Full Clone / Split {manualTitle} (Fresh Reset per Sesi):</strong> profil {manualTitle} Anda (<code>History</code>, <code>Bookmarks</code>, <code>Favicons</code>, <code>Cookies</code>, <code>Local Storage</code>, &amp; seluruh ekstensi Store + Unpacked) di-clone ke tiap worker. Saat worker dibuka ulang / sync, <strong>history &amp; storage situs worker otomatis dihapus bersih &amp; di-clone ulang segar</strong> (sambil mempertahankan Cache statis 128 MB agar hemat kuota proxy).
                       </div>
                       <div>
-                        • <strong>Tips Clone Awal:</strong> tutup Google Chrome Utama sebentar saat pertama kali clone/sync agar file <code>History</code> &amp; <code>Cookies</code> Windows tidak terkunci.
+                        • <strong>Tips Clone Awal:</strong> tutup {manualTitle} sebentar saat pertama kali clone/sync agar file <code>History</code> &amp; <code>Cookies</code> Windows tidak terkunci.
                       </div>
                       <div>
                         • <strong>Webhook RAGE (untuk Mode B / ekstensi asli teman):</strong>{' '}
@@ -1267,21 +1283,29 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       </div>
                     </div>
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* Chrome Extension Auto-Sync & Drop-in Custom Folder Panel */}
                 {(browserVariant === 'CHROME' ||
                   browserVariant === 'CHROME_MANUAL' ||
+                  browserVariant === 'EDGE_MANUAL' ||
                   browserVariant === 'CHROME_FINGERPRINT' ||
                   browserVariant === 'FINGERPRINT_CHROMIUM' ||
                   browserVariant === 'EDGE' ||
                   browserVariant === 'CHROMIUM' ||
-                  browserVariant === 'ROTATE') && (
+                  browserVariant === 'ROTATE') && (() => {
+                  const activeExts =
+                    browserVariant === 'EDGE_MANUAL'
+                      ? chromeExtInfo?.edgeExtensions || []
+                      : chromeExtInfo?.extensions || [];
+                  const extHostLabel = browserVariant === 'EDGE_MANUAL' ? 'Edge' : 'Chrome';
+                  return (
                   <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5 space-y-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-emerald-300 flex items-center gap-1.5">
                         <Zap className="h-3.5 w-3.5" />
-                        Ekstensi Chrome Worker &amp; Folder Drop-in Custom
+                        Ekstensi {extHostLabel} Worker &amp; Folder Drop-in Custom
                       </span>
                       <button
                         type="button"
@@ -1293,17 +1317,17 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       </button>
                     </div>
                     <div className="text-[11px] text-zinc-300 font-mono space-y-1">
-                      {chromeExtInfo && chromeExtInfo.extensions.length > 0 ? (
+                      {activeExts.length > 0 ? (
                         <div>
-                          Terdeteksi <strong>{chromeExtInfo.extensions.length} ekstensi</strong>:{' '}
-                          {chromeExtInfo.extensions
+                          Terdeteksi <strong>{activeExts.length} ekstensi</strong>:{' '}
+                          {activeExts
                             .map(
                               (e) =>
                                 `${e.name} (${e.version}${
                                   e.source === 'CUSTOM_DIR'
                                     ? ' • Drop-in'
                                     : e.source === 'CHROME_UNPACKED'
-                                      ? ' • Unpacked Chrome'
+                                      ? ` • Unpacked ${extHostLabel}`
                                       : ''
                                 })`
                             )
@@ -1311,7 +1335,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                         </div>
                       ) : (
                         <div className="text-amber-300">
-                          Belum ada ekstensi di Chrome utama atau folder drop-in custom.
+                          Belum ada ekstensi di {extHostLabel} utama atau folder drop-in custom.
                         </div>
                       )}
                       <div className="text-[10px] text-zinc-400">
@@ -1322,7 +1346,8 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       </div>
                     </div>
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* Camoufox Engine, GeoIP & Headed/Headless Panel */}
                 {browserVariant === 'CAMOUFOX_MANUAL' && (

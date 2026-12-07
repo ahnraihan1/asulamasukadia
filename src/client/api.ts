@@ -149,6 +149,7 @@ export interface AssistedSessionStatus {
 export type BrowserVariant =
   | 'CHROME'
   | 'CHROME_MANUAL'
+  | 'EDGE_MANUAL'
   | 'CHROME_FINGERPRINT'
   | 'FINGERPRINT_CHROMIUM'
   | 'EDGE'
@@ -224,6 +225,8 @@ export interface ChromeRuntimeStatus {
   chromeExecutablePath: string | null;
   chromeVersion: string | null;
   edgeInstalled: boolean;
+  edgeExecutablePath?: string | null;
+  edgeVersion?: string | null;
   playwrightChromiumInstalled: boolean;
   ready: boolean;
 }
@@ -245,6 +248,23 @@ export interface ChromeExtensionInfo {
   chromeMainExtensionDir?: string;
   chromeMainWebhookUrl?: string;
   templateProfile?: {
+    exists: boolean;
+    templateDir: string;
+    developerMode: boolean;
+    isV10: boolean;
+    extensionCount: number;
+    unpackedCount: number;
+  };
+  edgeUserDataDir?: string | null;
+  edgeSourceProfileDir?: string | null;
+  edgeExtensions?: Array<{
+    id: string;
+    name: string;
+    version: string;
+    path: string;
+    source: 'CHROME_PROFILE' | 'CHROME_UNPACKED' | 'CUSTOM_DIR';
+  }>;
+  edgeTemplateProfile?: {
     exists: boolean;
     templateDir: string;
     developerMode: boolean;

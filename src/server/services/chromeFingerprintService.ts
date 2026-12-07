@@ -69,6 +69,8 @@ export interface ChromeRuntimeStatus {
   chromeExecutablePath: string | null;
   chromeVersion: string | null;
   edgeInstalled: boolean;
+  edgeExecutablePath?: string | null;
+  edgeVersion?: string | null;
   playwrightChromiumInstalled: boolean;
   ready: boolean;
 }
@@ -311,16 +313,69 @@ export function detectInstalledChromeExecutable(): {
   return { executablePath: null, version: null };
 }
 
-function detectInstalledEdgeExecutablePath(): string | null {
-  if (process.platform !== 'win32') return null;
-  const candidates = [
-    path.join(process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    path.join(process.env.PROGRAMFILES || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-  ];
-  for (const p of candidates) {
-    if (fs.existsSync(p)) return p;
+export function detectInstalledEdgeExecutableInfo(): {
+  executablePath: string | null;
+  version: string | null;
+} {
+  const candidates: string[] =
+    process.platform === 'win32'
+      ? [
+          path.join(
+            process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)',
+            'Microsoft',
+            'Edge',
+            'Application',
+            'msedge.exe'
+          ),
+          path.join(
+            process.env.PROGRAMFILES || 'C:\\Program Files',
+            'Microsoft',
+            'Edge',
+            'Application',
+            'msedge.exe'
+          ),
+          path.join(
+            process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+            'Microsoft',
+            'Edge',
+            'Application',
+            'msedge.exe'
+          ),
+        ]
+      : process.platform === 'darwin'
+        ? ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge']
+        : ['/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable'];
+
+  for (const candidate of candidates) {
+    if (!candidate || !fs.existsSync(candidate)) continue;
+    let version: string | null = null;
+    if (process.platform === 'win32') {
+      try {
+        const verDirs = fs
+          .readdirSync(path.dirname(candidate))
+          .filter((d) => /^\d+\.\d+\.\d+\.\d+$/.test(d))
+          .sort((a, b) => {
+            const pa = a.split('.').map(Number);
+            const pb = b.split('.').map(Number);
+            for (let i = 0; i < 4; i++) {
+              if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0);
+            }
+            return 0;
+          });
+        if (verDirs.length > 0) {
+          version = verDirs[verDirs.length - 1];
+        }
+      } catch {
+        // ignore version folder read error
+      }
+    }
+    return { executablePath: candidate, version };
   }
-  return null;
+  return { executablePath: null, version: null };
+}
+
+function detectInstalledEdgeExecutablePath(): string | null {
+  return detectInstalledEdgeExecutableInfo().executablePath;
 }
 
 function detectInstalledEdgeExecutable(): boolean {
@@ -365,7 +420,8 @@ export function detectChromiumFamilyExecutable(): {
 
 export function detectChromeRuntimeStatus(): ChromeRuntimeStatus {
   const chromeDet = detectInstalledChromeExecutable();
-  const edgeInstalled = detectInstalledEdgeExecutable();
+  const edgeDet = detectInstalledEdgeExecutableInfo();
+  const edgeInstalled = Boolean(edgeDet.executablePath);
   let playwrightChromiumInstalled = false;
   try {
     const pwPath = chromium.executablePath();
@@ -378,6 +434,8 @@ export function detectChromeRuntimeStatus(): ChromeRuntimeStatus {
     chromeExecutablePath: chromeDet.executablePath,
     chromeVersion: chromeDet.version,
     edgeInstalled,
+    edgeExecutablePath: edgeDet.executablePath,
+    edgeVersion: edgeDet.version,
     playwrightChromiumInstalled,
     ready: Boolean(chromeDet.executablePath || edgeInstalled || playwrightChromiumInstalled),
   };

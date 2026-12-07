@@ -6,12 +6,14 @@ import path from 'node:path';
 import {
   detectChromiumFamilyExecutable,
   detectInstalledChromeExecutable,
+  detectInstalledEdgeExecutableInfo,
   getChromeProxyBypassList,
   sanitizeChromeWorkerProfileBeforeLaunch,
 } from './chromeFingerprintService.js';
 import { applyWin32WindowRect, win32HelperDaemon, type WindowRect } from './windowTiling.js';
 
 export type ChromeManualAutofillMode = 'RAGE_ADAPTED' | 'MAIN_CHROME_RAW' | 'RAGE_ADAPTED_CLOSE';
+export type ChromiumManualEngine = 'CHROME' | 'EDGE';
 
 export interface OpenedChromeManualHandle {
   pid: number | null;
@@ -194,8 +196,14 @@ export interface ChromeMainTemplateProfileInfo {
   unpackedCount: number;
 }
 
-export function getChromeMainTemplateDir(profilesRootDir: string): string {
-  return path.join(profilesRootDir, 'chrome_main_template');
+export function getChromeMainTemplateDir(
+  profilesRootDir: string,
+  browserEngine: ChromiumManualEngine = 'CHROME'
+): string {
+  return path.join(
+    profilesRootDir,
+    browserEngine === 'EDGE' ? 'edge_main_template' : 'chrome_main_template'
+  );
 }
 
 export function inspectChromeProfileDeveloperMode(profileUserDataDir: string): {
@@ -265,9 +273,10 @@ export function inspectChromeProfileDeveloperMode(profileUserDataDir: string): {
 }
 
 export function getChromeMainTemplateProfileInfo(
-  profilesRootDir: string
+  profilesRootDir: string,
+  browserEngine: ChromiumManualEngine = 'CHROME'
 ): ChromeMainTemplateProfileInfo {
-  const templateDir = getChromeMainTemplateDir(profilesRootDir);
+  const templateDir = getChromeMainTemplateDir(profilesRootDir, browserEngine);
   const insp = inspectChromeProfileDeveloperMode(templateDir);
   return {
     exists: insp.exists,
@@ -2937,6 +2946,7 @@ export async function openChromeMainNormally(params: {
   profileDir: string;
   url: string;
   workerId: number;
+  browserEngine?: ChromiumManualEngine;
   proxyServer?: string | null;
   dataSaver?: boolean;
   tileRect?: WindowRect | null;
@@ -2945,20 +2955,37 @@ export async function openChromeMainNormally(params: {
   noDebugPort?: boolean;
   onBeforeNavigateToRoblox?: () => void;
 }): Promise<OpenedChromeManualHandle> {
-  const chromeDet = detectInstalledChromeExecutable();
-  const fallbackDet = chromeDet.executablePath ? null : detectChromiumFamilyExecutable();
-  const executablePath = chromeDet.executablePath || fallbackDet?.executablePath || null;
-  if (!executablePath) {
-    throw new Error(
-      'Google Chrome (atau Edge/Chromium) tidak ditemukan di mesin ini. Pasang Google Chrome terlebih dahulu.'
-    );
+  const browserEngine: ChromiumManualEngine = params.browserEngine === 'EDGE' ? 'EDGE' : 'CHROME';
+  let executablePath: string | null = null;
+  let processName: 'chrome.exe' | 'msedge.exe' | 'chromium.exe' = 'chrome.exe';
+  let executableLabel = 'Chrome Utama';
+
+  if (browserEngine === 'EDGE') {
+    const edgeDet = detectInstalledEdgeExecutableInfo();
+    executablePath = edgeDet.executablePath;
+    if (!executablePath) {
+      throw new Error(
+        'Microsoft Edge tidak ditemukan di mesin ini. Pasang Microsoft Edge terlebih dahulu.'
+      );
+    }
+    processName = 'msedge.exe';
+    executableLabel = `Microsoft Edge Utama${edgeDet.version ? ` v${edgeDet.version}` : ''}`;
+  } else {
+    const chromeDet = detectInstalledChromeExecutable();
+    const fallbackDet = chromeDet.executablePath ? null : detectChromiumFamilyExecutable();
+    executablePath = chromeDet.executablePath || fallbackDet?.executablePath || null;
+    if (!executablePath) {
+      throw new Error(
+        'Google Chrome (atau Edge/Chromium) tidak ditemukan di mesin ini. Pasang Google Chrome terlebih dahulu.'
+      );
+    }
+    processName = chromeDet.executablePath
+      ? 'chrome.exe'
+      : fallbackDet?.processName || 'chrome.exe';
+    executableLabel = chromeDet.executablePath
+      ? `Google Chrome Utama${chromeDet.version ? ` v${chromeDet.version}` : ''}`
+      : fallbackDet?.label || 'Chrome Utama';
   }
-  const processName: 'chrome.exe' | 'msedge.exe' | 'chromium.exe' = chromeDet.executablePath
-    ? 'chrome.exe'
-    : fallbackDet?.processName || 'chrome.exe';
-  const executableLabel = chromeDet.executablePath
-    ? `Google Chrome Utama${chromeDet.version ? ` v${chromeDet.version}` : ''}`
-    : fallbackDet?.label || 'Chrome Utama';
 
   fs.mkdirSync(params.profileDir, { recursive: true, mode: 0o700 });
   // JANGAN memodifikasi Default/Preferences agar HMAC Secure Preferences (developer_mode & ekstensi) tetap utuh!
@@ -3026,6 +3053,9 @@ export async function openChromeMainNormally(params: {
     '--disable-quic',
   ];
 
+  if (browserEngine === 'EDGE') {
+    args.push('--no-service-autorun');
+  }
   if (params.proxyServer) {
     args.push(
       `--proxy-server=${params.proxyServer}`,
@@ -3189,20 +3219,36 @@ export async function closeChromeMainProcess(
  */
 export function openChromeMainExtensionSetupWindow(
   apiBaseUrl = 'http://127.0.0.1:4000',
-  options?: { templateUserDataDir?: string }
+  options?: { templateUserDataDir?: string; browserEngine?: ChromiumManualEngine }
 ): {
   extensionDir: string;
   executableLabel: string;
   templateDir?: string;
 } {
+  const browserEngine: ChromiumManualEngine = options?.browserEngine === 'EDGE' ? 'EDGE' : 'CHROME';
   const extensionDir = ensureChromeMainAutofillExtension(apiBaseUrl, undefined, {
     stripDecorativeMedia: true,
   });
-  const chromeDet = detectInstalledChromeExecutable();
-  const fallbackDet = chromeDet.executablePath ? null : detectChromiumFamilyExecutable();
-  const executablePath = chromeDet.executablePath || fallbackDet?.executablePath || null;
-  if (!executablePath) {
-    throw new Error('Google Chrome belum ditemukan di mesin ini.');
+
+  let executablePath: string | null = null;
+  let executableLabel = browserEngine === 'EDGE' ? 'Microsoft Edge' : 'Google Chrome';
+  if (browserEngine === 'EDGE') {
+    const edgeDet = detectInstalledEdgeExecutableInfo();
+    executablePath = edgeDet.executablePath;
+    if (!executablePath) {
+      throw new Error('Microsoft Edge belum ditemukan di mesin ini.');
+    }
+    executableLabel = `Microsoft Edge${edgeDet.version ? ` v${edgeDet.version}` : ''}`;
+  } else {
+    const chromeDet = detectInstalledChromeExecutable();
+    const fallbackDet = chromeDet.executablePath ? null : detectChromiumFamilyExecutable();
+    executablePath = chromeDet.executablePath || fallbackDet?.executablePath || null;
+    if (!executablePath) {
+      throw new Error('Google Chrome belum ditemukan di mesin ini.');
+    }
+    executableLabel = chromeDet.executablePath
+      ? `Google Chrome${chromeDet.version ? ` v${chromeDet.version}` : ''}`
+      : fallbackDet?.label || 'Chrome Utama';
   }
 
   const args: string[] = [];
@@ -3216,8 +3262,11 @@ export function openChromeMainExtensionSetupWindow(
       '--no-first-run',
       '--no-default-browser-check'
     );
+    if (browserEngine === 'EDGE') {
+      args.push('--no-service-autorun');
+    }
   }
-  args.push('chrome://extensions/');
+  args.push(browserEngine === 'EDGE' ? 'edge://extensions/' : 'chrome://extensions/');
 
   const child = spawn(executablePath, args, {
     detached: true,
@@ -3228,9 +3277,7 @@ export function openChromeMainExtensionSetupWindow(
 
   return {
     extensionDir,
-    executableLabel: chromeDet.executablePath
-      ? `Google Chrome${chromeDet.version ? ` v${chromeDet.version}` : ''}`
-      : fallbackDet?.label || 'Chrome Utama',
+    executableLabel,
     ...(options?.templateUserDataDir ? { templateDir: options.templateUserDataDir } : {}),
   };
 }

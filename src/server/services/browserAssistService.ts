@@ -106,6 +106,7 @@ import {
   openChromeMainExtensionSetupWindow,
   openChromeMainNormally,
   ChromeMainTemplateProfileInfo,
+  ChromiumManualEngine,
   getChromeMainTemplateDir,
   getChromeMainTemplateProfileInfo,
   OpenedChromeManualHandle,
@@ -144,6 +145,10 @@ export interface ChromeExtensionInfo {
   chromeMainExtensionDir?: string;
   chromeMainWebhookUrl?: string;
   templateProfile?: ChromeMainTemplateProfileInfo;
+  edgeUserDataDir?: string | null;
+  edgeSourceProfileDir?: string | null;
+  edgeExtensions?: DetectedChromeExtension[];
+  edgeTemplateProfile?: ChromeMainTemplateProfileInfo;
 }
 
 const CHROME_BUILTIN_EXTENSION_IDS = new Set([
@@ -193,6 +198,7 @@ function resolveChromeExtensionName(
 export type BrowserVariant =
   | 'CHROME'
   | 'CHROME_MANUAL'
+  | 'EDGE_MANUAL'
   | 'CHROME_FINGERPRINT'
   | 'FINGERPRINT_CHROMIUM'
   | 'EDGE'
@@ -352,6 +358,7 @@ export class BrowserAssistService {
       proxyUrl: string | null;
       autofillMode: ChromeManualAutofillMode;
       noDebugPort: boolean;
+      browserEngine: ChromiumManualEngine;
     }
   >();
   private static manualHomeRedirectSignals = new Map<number, number>();
@@ -549,31 +556,47 @@ export class BrowserAssistService {
     return { accepted, workerId: targetWid, username };
   }
 
-  public static openChromeMainSetupWindow(mode: 'template' | 'main' = 'template'): {
+  public static openChromeMainSetupWindow(
+    mode: 'template' | 'main' = 'template',
+    browserEngine: ChromiumManualEngine = 'CHROME'
+  ): {
     extensionDir: string;
     executableLabel: string;
     templateDir?: string;
   } {
     const apiBase = `http://127.0.0.1:${env.PORT || 4000}`;
     if (mode === 'template') {
-      const templateDir = getChromeMainTemplateDir(this.getProfilesRootDir());
-      return openChromeMainExtensionSetupWindow(apiBase, { templateUserDataDir: templateDir });
+      const templateDir = getChromeMainTemplateDir(this.getProfilesRootDir(), browserEngine);
+      return openChromeMainExtensionSetupWindow(apiBase, {
+        templateUserDataDir: templateDir,
+        browserEngine,
+      });
     }
-    return openChromeMainExtensionSetupWindow(apiBase);
+    return openChromeMainExtensionSetupWindow(apiBase, { browserEngine });
   }
 
-  private static resolveChromeMainCloneSource(info: ChromeExtensionInfo): {
+  private static resolveChromeMainCloneSource(
+    info: ChromeExtensionInfo,
+    browserEngine: ChromiumManualEngine = 'CHROME'
+  ): {
     sourceUserDataDir: string | null;
     sourceProfileDir: string | null;
     fromTemplate: boolean;
   } {
-    const tpl = getChromeMainTemplateProfileInfo(this.getProfilesRootDir());
+    const tpl = getChromeMainTemplateProfileInfo(this.getProfilesRootDir(), browserEngine);
     const tplDefault = path.join(tpl.templateDir, 'Default');
     if (tpl.exists && tpl.developerMode && fs.existsSync(tplDefault)) {
       return {
         sourceUserDataDir: tpl.templateDir,
         sourceProfileDir: tplDefault,
         fromTemplate: true,
+      };
+    }
+    if (browserEngine === 'EDGE') {
+      return {
+        sourceUserDataDir: info.edgeUserDataDir ?? null,
+        sourceProfileDir: info.edgeSourceProfileDir ?? null,
+        fromTemplate: false,
       };
     }
     return {
@@ -1364,6 +1387,7 @@ export class BrowserAssistService {
   ):
     | 'CHROME'
     | 'CHROME_MANUAL'
+    | 'EDGE_MANUAL'
     | 'CHROME_FINGERPRINT'
     | 'FINGERPRINT_CHROMIUM'
     | 'EDGE'
@@ -1387,6 +1411,7 @@ export class BrowserAssistService {
     variant:
       | 'CHROME'
       | 'CHROME_MANUAL'
+      | 'EDGE_MANUAL'
       | 'CHROME_FINGERPRINT'
       | 'FINGERPRINT_CHROMIUM'
       | 'EDGE'
@@ -1571,6 +1596,105 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     return dir;
   }
 
+  private static scanChromiumProfileDirExtensions(defProf: string | null): DetectedChromeExtension[] {
+    const out: DetectedChromeExtension[] = [];
+    if (!defProf) return out;
+    const extRoot = path.join(defProf, 'Extensions');
+    if (fs.existsSync(extRoot)) {
+      try {
+        for (const id of fs.readdirSync(extRoot)) {
+          if (id === 'Temp' || CHROME_BUILTIN_EXTENSION_IDS.has(id)) continue;
+          const idDir = path.join(extRoot, id);
+          if (!fs.statSync(idDir).isDirectory()) continue;
+          const versions = fs
+            .readdirSync(idDir)
+            .filter((v) => fs.existsSync(path.join(idDir, v, 'manifest.json')))
+            .sort();
+          if (versions.length === 0) continue;
+          const ver = versions[versions.length - 1];
+          const verPath = path.join(idDir, ver);
+          try {
+            const mf = JSON.parse(
+              fs.readFileSync(path.join(verPath, 'manifest.json'), 'utf8')
+            ) as { name?: string; version?: string; default_locale?: string };
+            const resolvedName = resolveChromeExtensionName(
+              verPath,
+              mf.name || id,
+              mf.default_locale
+            );
+            out.push({
+              id,
+              name: resolvedName,
+              version: mf.version || ver,
+              path: verPath,
+              source: 'CHROME_PROFILE',
+            });
+          } catch {
+            // ignore malformed manifest
+          }
+        }
+      } catch {
+        // ignore scan error
+      }
+    }
+
+    const seenUnpackedPaths = new Set<string>();
+    for (const prefFile of ['Secure Preferences', 'Preferences']) {
+      const prefPath = path.join(defProf, prefFile);
+      if (!fs.existsSync(prefPath)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(prefPath, 'utf8')) as {
+          extensions?: {
+            settings?: Record<
+              string,
+              {
+                location?: number;
+                path?: string;
+                state?: number;
+                disable_reasons?: unknown;
+              }
+            >;
+          };
+        };
+        const settings = parsed?.extensions?.settings;
+        if (!settings || typeof settings !== 'object') continue;
+        for (const [id, entry] of Object.entries(settings)) {
+          if (!entry || typeof entry !== 'object' || CHROME_BUILTIN_EXTENSION_IDS.has(id)) continue;
+          if (entry.state === 0) continue;
+          if (Array.isArray(entry.disable_reasons) && entry.disable_reasons.length > 0) continue;
+          if (typeof entry.disable_reasons === 'number' && entry.disable_reasons > 0) continue;
+          const rawPath = typeof entry.path === 'string' ? entry.path.trim() : '';
+          if (!rawPath || !path.isAbsolute(rawPath)) continue;
+          const resolvedPath = path.resolve(rawPath);
+          const normKey = resolvedPath.toLowerCase();
+          if (seenUnpackedPaths.has(normKey)) continue;
+          const mfPath = path.join(resolvedPath, 'manifest.json');
+          if (!fs.existsSync(mfPath)) continue;
+          seenUnpackedPaths.add(normKey);
+          try {
+            const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as {
+              name?: string;
+              version?: string;
+              default_locale?: string;
+            };
+            out.push({
+              id,
+              name: resolveChromeExtensionName(resolvedPath, mf.name || id, mf.default_locale),
+              version: mf.version || 'unpacked',
+              path: resolvedPath,
+              source: 'CHROME_UNPACKED',
+            });
+          } catch {
+            // ignore malformed manifest
+          }
+        }
+      } catch {
+        // ignore malformed preferences JSON
+      }
+    }
+    return out;
+  }
+
   public static detectChromeExtensions(): ChromeExtensionInfo {
     const localAppData =
       process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
@@ -1580,107 +1704,18 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       userDataDir && fs.existsSync(path.join(userDataDir, 'Default'))
         ? path.join(userDataDir, 'Default')
         : null;
+    const candidateEdgeUserData = path.join(localAppData, 'Microsoft', 'Edge', 'User Data');
+    const edgeUserDataDir = fs.existsSync(candidateEdgeUserData) ? candidateEdgeUserData : null;
+    const edgeDefProf =
+      edgeUserDataDir && fs.existsSync(path.join(edgeUserDataDir, 'Default'))
+        ? path.join(edgeUserDataDir, 'Default')
+        : null;
     const customExtensionsDir = this.getChromeExtensionsCustomDir();
-    const extensions: DetectedChromeExtension[] = [];
+    const extensions: DetectedChromeExtension[] = this.scanChromiumProfileDirExtensions(defProf);
+    const edgeExtensions: DetectedChromeExtension[] =
+      this.scanChromiumProfileDirExtensions(edgeDefProf);
 
-    if (defProf) {
-      const extRoot = path.join(defProf, 'Extensions');
-      if (fs.existsSync(extRoot)) {
-        try {
-          for (const id of fs.readdirSync(extRoot)) {
-            if (id === 'Temp' || CHROME_BUILTIN_EXTENSION_IDS.has(id)) continue;
-            const idDir = path.join(extRoot, id);
-            if (!fs.statSync(idDir).isDirectory()) continue;
-            const versions = fs
-              .readdirSync(idDir)
-              .filter((v) => fs.existsSync(path.join(idDir, v, 'manifest.json')))
-              .sort();
-            if (versions.length === 0) continue;
-            const ver = versions[versions.length - 1];
-            const verPath = path.join(idDir, ver);
-            try {
-              const mf = JSON.parse(
-                fs.readFileSync(path.join(verPath, 'manifest.json'), 'utf8')
-              ) as { name?: string; version?: string; default_locale?: string };
-              const resolvedName = resolveChromeExtensionName(
-                verPath,
-                mf.name || id,
-                mf.default_locale
-              );
-              extensions.push({
-                id,
-                name: resolvedName,
-                version: mf.version || ver,
-                path: verPath,
-                source: 'CHROME_PROFILE',
-              });
-            } catch {
-              // ignore malformed manifest
-            }
-          }
-        } catch {
-          // ignore scan error
-        }
-      }
-
-      // Deteksi juga semua ekstensi Unpacked (Developer Mode, location === 4) yang terpasang di Chrome Utama
-      // dari Secure Preferences / Preferences agar ikut ter-clone & otomatis dimuat ke tiap worker CHROME_MANUAL!
-      const seenUnpackedPaths = new Set<string>();
-      for (const prefFile of ['Secure Preferences', 'Preferences']) {
-        const prefPath = path.join(defProf, prefFile);
-        if (!fs.existsSync(prefPath)) continue;
-        try {
-          const parsed = JSON.parse(fs.readFileSync(prefPath, 'utf8')) as {
-            extensions?: {
-              settings?: Record<
-                string,
-                {
-                  location?: number;
-                  path?: string;
-                  state?: number;
-                  disable_reasons?: unknown;
-                }
-              >;
-            };
-          };
-          const settings = parsed?.extensions?.settings;
-          if (!settings || typeof settings !== 'object') continue;
-          for (const [id, entry] of Object.entries(settings)) {
-            if (!entry || typeof entry !== 'object' || CHROME_BUILTIN_EXTENSION_IDS.has(id)) continue;
-            if (entry.state === 0) continue;
-            if (Array.isArray(entry.disable_reasons) && entry.disable_reasons.length > 0) continue;
-            if (typeof entry.disable_reasons === 'number' && entry.disable_reasons > 0) continue;
-            const rawPath = typeof entry.path === 'string' ? entry.path.trim() : '';
-            if (!rawPath || !path.isAbsolute(rawPath)) continue;
-            const resolvedPath = path.resolve(rawPath);
-            const normKey = resolvedPath.toLowerCase();
-            if (seenUnpackedPaths.has(normKey)) continue;
-            const mfPath = path.join(resolvedPath, 'manifest.json');
-            if (!fs.existsSync(mfPath)) continue;
-            seenUnpackedPaths.add(normKey);
-            try {
-              const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as {
-                name?: string;
-                version?: string;
-                default_locale?: string;
-              };
-              extensions.push({
-                id,
-                name: resolveChromeExtensionName(resolvedPath, mf.name || id, mf.default_locale),
-                version: mf.version || 'unpacked',
-                path: resolvedPath,
-                source: 'CHROME_UNPACKED',
-              });
-            } catch {
-              // ignore malformed manifest
-            }
-          }
-        } catch {
-          // ignore malformed preferences JSON
-        }
-      }
-    }
-
+    const customExts: DetectedChromeExtension[] = [];
     if (fs.existsSync(customExtensionsDir)) {
       const tryPushCustomExtDir = (extId: string, extDir: string): boolean => {
         const mfPath = path.join(extDir, 'manifest.json');
@@ -1691,7 +1726,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             version?: string;
             default_locale?: string;
           };
-          extensions.push({
+          customExts.push({
             id: extId,
             name: resolveChromeExtensionName(extDir, mf.name || extId, mf.default_locale),
             version: mf.version || 'custom',
@@ -1734,12 +1769,15 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         // ignore
       }
     }
+    extensions.push(...customExts);
+    edgeExtensions.push(...customExts);
 
     const apiBase = `http://127.0.0.1:${env.PORT || 4000}`;
     const chromeMainExtensionDir = ensureChromeMainAutofillExtension(apiBase, undefined, {
       stripDecorativeMedia: true,
     });
-    const templateProfile = getChromeMainTemplateProfileInfo(this.getProfilesRootDir());
+    const templateProfile = getChromeMainTemplateProfileInfo(this.getProfilesRootDir(), 'CHROME');
+    const edgeTemplateProfile = getChromeMainTemplateProfileInfo(this.getProfilesRootDir(), 'EDGE');
 
     return {
       userDataDir,
@@ -1750,6 +1788,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       chromeMainExtensionDir,
       chromeMainWebhookUrl: `${apiBase}/api/v1/registration/chrome-extension-webhook`,
       templateProfile,
+      edgeUserDataDir,
+      edgeSourceProfileDir: edgeDefProf,
+      edgeExtensions,
+      edgeTemplateProfile,
     };
   }
 
@@ -1872,7 +1914,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     info: ChromeExtensionInfo;
   } {
     const info = this.detectChromeExtensions();
-    const cloneSrc = this.resolveChromeMainCloneSource(info);
+    const cloneSrc = this.resolveChromeMainCloneSource(info, 'CHROME');
+    const edgeCloneSrc = this.resolveChromeMainCloneSource(info, 'EDGE');
     const root = this.getProfilesRootDir();
     const maxW = Math.max(1, workerCount);
     let syncedWorkers = 0;
@@ -1890,6 +1933,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           path.join(root, `chrome_main_sync_worker_${w}`),
           true
         );
+      }
+      if (edgeCloneSrc.sourceUserDataDir && edgeCloneSrc.sourceProfileDir) {
+        cloneChromeMainProfileToWorker({
+          sourceUserDataDir: edgeCloneSrc.sourceUserDataDir,
+          sourceProfileDir: edgeCloneSrc.sourceProfileDir,
+          workerProfileDir: path.join(root, `edge_main_sync_worker_${w}`),
+          resetWorkerHistory: true,
+        });
       }
       this.syncChromeExtensionsToWorkerProfile(
         path.join(root, `chrome_fingerprint_worker_profile_${w}`),
@@ -3186,7 +3237,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     if (browserVariant === 'CHROME_FINGERPRINT') {
       ensureBundledChromiumExtensionsPrepared(this.getSavedCamoufoxOmoKeyRaw());
     }
-    if (browserVariant === 'CHROME_MANUAL') {
+    if (browserVariant === 'CHROME_MANUAL' || browserVariant === 'EDGE_MANUAL') {
       const apiBase = `http://127.0.0.1:${env.PORT || 4000}`;
       ensureChromeMainAutofillExtension(apiBase, undefined, {
         stripDecorativeMedia: config.proxyDataSaver ?? true,
@@ -3275,7 +3326,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             ? `data/worker_profiles/firefox_main_sync_worker_${wId}`
             : resolvedVar === 'CHROME_MANUAL'
               ? `data/worker_profiles/chrome_main_sync_worker_${wId}`
-              : resolvedVar === 'CAMOUFOX_MANUAL'
+              : resolvedVar === 'EDGE_MANUAL'
+                ? `data/worker_profiles/edge_main_sync_worker_${wId}`
+                : resolvedVar === 'CAMOUFOX_MANUAL'
                 ? `data/worker_profiles/camoufox_sync_worker_${wId}`
                 : `data/worker_profiles/${resolvedVar.toLowerCase()}_worker_profile_${wId}`;
       return {
@@ -3506,7 +3559,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
                   ? `Firefox dibuka biasa. Klik bookmark RAGE AUTOFILL di halaman Roblox (atau salin manual), selesaikan CAPTCHA (${nextCandidate.candidateUsername})...`
                   : resolvedVariant === 'CHROME_MANUAL'
                     ? `Google Chrome Utama (Persistent Loop, tanpa tutup browser) aktif untuk ${nextCandidate.candidateUsername}...`
-                    : `Mengisi form & menunggu pendaftaran ${nextCandidate.candidateUsername}...`;
+                    : resolvedVariant === 'EDGE_MANUAL'
+                      ? `Microsoft Edge Utama (Persistent Loop / Mode A-B-C) aktif untuk ${nextCandidate.candidateUsername}...`
+                      : `Mengisi form & menunggu pendaftaran ${nextCandidate.candidateUsername}...`;
         this.batchState.updatedAt = new Date().toISOString();
 
         const result = await this.executeSingleWorkerRegistration({
@@ -3850,6 +3905,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     variant:
     | 'CHROME'
     | 'CHROME_MANUAL'
+    | 'EDGE_MANUAL'
     | 'CHROME_FINGERPRINT'
     | 'FINGERPRINT_CHROMIUM'
     | 'EDGE'
@@ -3894,8 +3950,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       return this.executeFingerprintChromiumManualRegistration(params);
     }
 
-    if (variant === 'CHROME_MANUAL') {
-      return this.executeChromeMainManualRegistration(params);
+    if (variant === 'CHROME_MANUAL' || variant === 'EDGE_MANUAL') {
+      return this.executeChromeMainManualRegistration({
+        ...params,
+        browserEngine: variant === 'EDGE_MANUAL' ? 'EDGE' : 'CHROME',
+      });
     }
 
     const installedFirefoxExe = detectInstalledFirefoxExecutable();
@@ -4431,8 +4490,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     gender: 'MALE' | 'FEMALE' | 'RANDOM';
     chromeManualAutofillMode?: ChromeManualAutofillMode;
     chromeManualNoDebugPort?: boolean;
+    browserEngine?: ChromiumManualEngine;
   }): Promise<AssistedSessionStatus> {
     const { candidate, password, performedById, workerId, proxy } = params;
+    const browserEngine: ChromiumManualEngine = params.browserEngine === 'EDGE' ? 'EDGE' : 'CHROME';
+    const browserDisplayName =
+      browserEngine === 'EDGE' ? 'Microsoft Edge Utama' : 'Google Chrome Utama';
     const autofillMode: ChromeManualAutofillMode =
       params.chromeManualAutofillMode === 'MAIN_CHROME_RAW'
         ? 'MAIN_CHROME_RAW'
@@ -4446,7 +4509,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const apiBase = `http://127.0.0.1:${env.PORT || 4000}`;
     const chromeProfileDir = path.join(
       this.getProfilesRootDir(),
-      `chrome_main_sync_worker_${workerId}`
+      browserEngine === 'EDGE'
+        ? `edge_main_sync_worker_${workerId}`
+        : `chrome_main_sync_worker_${workerId}`
     );
 
     // 1) Siapkan / putar proxy sticky di LocalProxyBridge (port 127.0.0.1 tetap sama agar Chrome tidak perlu ditutup!)
@@ -4461,7 +4526,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           candidateId: candidate.id,
           candidateUsername: candidate.candidate_username,
           workerId,
-          browserVariant: 'CHROME_MANUAL',
+          browserVariant: browserEngine === 'EDGE' ? 'EDGE_MANUAL' : 'CHROME_MANUAL',
           proxyUsed: proxy.display,
           status: 'LAUNCHING',
           message: `Worker #${workerId}: Pre-check IP proxy (anti-roblox.cn)...`,
@@ -4499,7 +4564,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         isProcessAlive(existing.handle.pid) &&
         existing.proxyUrl === effectiveProxyUrl &&
         existing.autofillMode === autofillMode &&
-        existing.noDebugPort === noDebugPort
+        existing.noDebugPort === noDebugPort &&
+        existing.browserEngine === browserEngine
     );
 
     if (existing && !canReuseOpenChrome) {
@@ -4542,14 +4608,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         profileDir: chromeProfileDir,
         proxyUsed: proxy ? proxy.display : null,
         status: 'FORM_FILLED_WAITING_HUMAN',
-        message: `Worker #${workerId}: Melanjutkan di jendela Google Chrome yang sama (tanpa tutup browser) untuk ${candidate.candidate_username}...`,
+        message: `Worker #${workerId}: Melanjutkan di jendela ${browserDisplayName} yang sama (tanpa tutup browser) untuk ${candidate.candidate_username}...`,
       });
     } else {
       const prepared = await this.withBrowserLaunchGate(async () => {
         const chromeExtInfo = this.detectChromeExtensions();
-        const cloneSrc = this.resolveChromeMainCloneSource(chromeExtInfo);
+        const cloneSrc = this.resolveChromeMainCloneSource(chromeExtInfo, browserEngine);
         // Bersihkan history & jejak browsing sisa akun sebelumnya di worker, lalu clone ulang segar
-        // dari Profil Template Chrome Murni v10 (jika sudah di-setup) atau Chrome Utama sambil
+        // dari Profil Template Murni v10 (jika sudah di-setup) atau Browser Utama sambil
         // mempertahankan Default/Cache (128 MB) agar kuota proxy tetap hemat!
         if (cloneSrc.sourceUserDataDir && cloneSrc.sourceProfileDir) {
           cloneChromeMainProfileToWorker({
@@ -4560,7 +4626,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           });
         }
 
-        const unpackedAndCustomExts = chromeExtInfo.extensions.filter(
+        const activeExtList =
+          browserEngine === 'EDGE'
+            ? chromeExtInfo.edgeExtensions || chromeExtInfo.extensions
+            : chromeExtInfo.extensions;
+        const unpackedAndCustomExts = activeExtList.filter(
           (e) => e.source === 'CHROME_UNPACKED' || e.source === 'CUSTOM_DIR'
         );
         const isRawRobloxAutofill = (name: string): boolean => {
@@ -4608,6 +4678,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             profileDir: chromeProfileDir,
             url: bootUrl,
             workerId,
+            browserEngine,
             proxyServer: effectiveProxyUrl,
             dataSaver,
             tileRect: params.tileRect ?? null,
@@ -4627,6 +4698,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           proxyUrl: effectiveProxyUrl,
           autofillMode,
           noDebugPort,
+          browserEngine,
         });
         if ((params.totalWorkers ?? 1) >= 6) {
           await new Promise((r) => setTimeout(r, 150));
@@ -4653,8 +4725,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         proxyUsed: proxy ? proxy.display : null,
         status: 'FORM_FILLED_WAITING_HUMAN',
         message: closeAfterAccount
-          ? `Worker #${workerId}: Clone Google Chrome Utama segar dibuka (${candidate.candidate_username}${extLoadedNote}) — Mode C (History worker dibersihkan & browser ditutup tiap 1 akun).`
-          : `Worker #${workerId}: Clone Google Chrome Utama segar dibuka (${candidate.candidate_username}${extLoadedNote}) — tetap terbuka antar-akun!`,
+          ? `Worker #${workerId}: Clone ${browserDisplayName} segar dibuka (${candidate.candidate_username}${extLoadedNote}) — Mode C (History/storage worker dibersihkan & browser ditutup tiap 1 akun).`
+          : `Worker #${workerId}: Clone ${browserDisplayName} segar dibuka (${candidate.candidate_username}${extLoadedNote}) — tetap terbuka antar-akun!`,
       });
     }
 

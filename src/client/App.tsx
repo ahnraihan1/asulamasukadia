@@ -1654,7 +1654,7 @@ export function App() {
     }
   };
 
-  const handleOpenChromeMainSetup = async () => {
+  const handleOpenChromeMainSetup = async (browserEngine: 'CHROME' | 'EDGE' = 'CHROME') => {
     try {
       const res = await api.request<{
         extensionDir: string;
@@ -1662,16 +1662,17 @@ export function App() {
         templateDir?: string;
       }>('/registration/chrome-main-setup', {
         method: 'POST',
-        body: JSON.stringify({ mode: 'template' }),
+        body: JSON.stringify({ mode: 'template', browserEngine }),
       });
+      const label = browserEngine === 'EDGE' ? 'Edge Murni' : 'Chrome Murni';
       showToast(
         'success',
-        `${res.data.executableLabel} Template Chrome Murni dibuka! Nyalakan Developer Mode ON lalu Load unpacked: ${res.data.extensionDir} — tutup jendela itu lalu klik SYNC EKSTENSI.`
+        `${res.data.executableLabel} Template ${label} dibuka! Nyalakan Developer Mode ON lalu Load unpacked: ${res.data.extensionDir} — tutup jendela itu lalu klik SYNC EKSTENSI.`
       );
     } catch (err) {
       showToast(
         'error',
-        err instanceof Error ? err.message : 'Gagal membuka Template Chrome Murni'
+        err instanceof Error ? err.message : 'Gagal membuka Template Browser Murni'
       );
     }
   };
@@ -3383,7 +3384,7 @@ export function App() {
           chromeExtInfo={chromeExtInfo}
           syncingChromeExt={syncingChromeExt}
           onSyncChromeExtensions={() => void handleSyncChromeExtensions()}
-          onOpenChromeMainSetup={() => void handleOpenChromeMainSetup()}
+          onOpenChromeMainSetup={(engine) => void handleOpenChromeMainSetup(engine)}
           resettingWorkerProfiles={resettingWorkerProfiles}
           onResetWorkerProfiles={() => void handleResetWorkerProfiles()}
           manualBookmarkletHref={manualBookmarkletHref}

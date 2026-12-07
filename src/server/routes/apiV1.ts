@@ -619,6 +619,7 @@ const batchStartSchema = z.object({
     .enum([
       'CHROME',
       'CHROME_MANUAL',
+      'EDGE_MANUAL',
       'CHROME_FINGERPRINT',
       'FINGERPRINT_CHROMIUM',
       'EDGE',
@@ -1282,7 +1283,8 @@ apiV1Router.post(
   requireRole('ADMIN', 'OPERATOR'),
   asyncHandler((req, res) => {
     const mode = req.body?.mode === 'main' ? 'main' : 'template';
-    const data = BrowserAssistService.openChromeMainSetupWindow(mode);
+    const browserEngine = req.body?.browserEngine === 'EDGE' ? 'EDGE' : 'CHROME';
+    const data = BrowserAssistService.openChromeMainSetupWindow(mode, browserEngine);
     res.json({
       success: true,
       data,

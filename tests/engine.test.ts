@@ -6330,8 +6330,14 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(rec?.robloxUsername).toBe('ChromePersistUser');
       expect(rec?.password).toBe('StrongPass#2026');
 
-      // 4) Variant resolution supports CHROME_MANUAL
+      // 4) Variant resolution supports CHROME_MANUAL & EDGE_MANUAL (100% parity)
       expect(BrowserAssistService.resolveWorkerBrowserVariant('CHROME_MANUAL', 1)).toBe('CHROME_MANUAL');
+      expect(BrowserAssistService.resolveWorkerBrowserVariant('EDGE_MANUAL', 2)).toBe('EDGE_MANUAL');
+      const { getChromeMainTemplateDir } = await import(
+        '../src/server/services/chromeMainManualService.js'
+      );
+      expect(path.basename(getChromeMainTemplateDir('/tmp/profiles', 'CHROME'))).toBe('chrome_main_template');
+      expect(path.basename(getChromeMainTemplateDir('/tmp/profiles', 'EDGE'))).toBe('edge_main_template');
 
       // 5) Full clone from Chrome Utama copies History, Bookmarks, Cookies & Extensions, skips lock/GPUCache,
       //    and NEVER overwrites or deletes worker History on subsequent syncs
