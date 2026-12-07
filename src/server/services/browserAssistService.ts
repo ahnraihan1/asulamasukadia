@@ -4591,9 +4591,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         }
 
         const bootToken = noDebugPort ? null : registerChromeMainBootToken();
-        const bootUrl = noDebugPort
-          ? 'https://www.roblox.com/CreateAccount'
-          : `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}&bootToken=${bootToken}`;
+        const bootUrl =
+          noDebugPort && autofillMode === 'MAIN_CHROME_RAW'
+            ? 'https://www.roblox.com/CreateAccount'
+            : noDebugPort
+              ? `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}`
+              : `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}&bootToken=${bootToken}`;
         // Selama fase startup Chrome & persiapan ekstensi, bypass proxy untuk traffic non-Roblox (direct tanpa kuota proxy).
         // Tepat sebelum boot page redirect ke https://www.roblox.com/CreateAccount, proxy langsung diaktifkan kembali!
         if (!noDebugPort) {

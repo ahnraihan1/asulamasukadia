@@ -853,9 +853,9 @@ export function ensureChromeMainAutofillExtension(
     name: validWorkerId
       ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
       : 'Roblox Form Autofill — RAGE Chrome Utama',
-    version: '2.0.7',
+    version: '2.0.8',
     description:
-      'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Aman (DNR + /home 0-byte, tanpa blokir ncs).',
+      'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Aman + Multi-Worker ID anti-tabrakan.',
     permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
     minimum_chrome_version: '102',
     host_permissions: ['<all_urls>'],
@@ -1091,11 +1091,8 @@ void clearHomeShortCircuitRule();
 
 async function resolveWorkerId() {
   if (PINNED_WORKER_ID) return PINNED_WORKER_ID;
-  try {
-    const stored = await chrome.storage.local.get('rageWorkerId');
-    const n = Number(stored && stored.rageWorkerId);
-    if (Number.isInteger(n) && n > 0) return n;
-  } catch {}
+  // Prioritaskan cookie rage_worker_id yang baru dipasang chrome-main-boot?workerId=N pada jendela ini
+  // agar tiap worker di Mode A/C selalu memakai username unik miliknya sendiri (tidak tertukar nilai lama hasil clone).
   try {
     const ck =
       (await chrome.cookies.get({ url: API_BASE_URL + '/', name: 'rage_worker_id' })) ||
@@ -1106,6 +1103,11 @@ async function resolveWorkerId() {
       await chrome.storage.local.set({ rageWorkerId: n }).catch(() => {});
       return n;
     }
+  } catch {}
+  try {
+    const stored = await chrome.storage.local.get('rageWorkerId');
+    const n = Number(stored && stored.rageWorkerId);
+    if (Number.isInteger(n) && n > 0) return n;
   } catch {}
   return 1;
 }
