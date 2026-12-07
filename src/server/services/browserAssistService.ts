@@ -553,7 +553,7 @@ export class BrowserAssistService {
     const entries = Array.from(this.persistentChromeManualHandles.values());
     this.persistentChromeManualHandles.clear();
     await Promise.all(
-      entries.map((entry) => closeChromeMainProcess(entry.handle, entry.profileDir).catch(() => {}))
+      entries.map((entry) => closeChromeMainProcess(entry.handle, entry.profileDir).catch(() => { }))
     );
   }
 
@@ -2482,12 +2482,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
   private static async launchIsolatedWorkerContext(params: {
     variant:
-      | 'CHROME'
-      | 'CHROME_FINGERPRINT'
-      | 'FINGERPRINT_CHROMIUM'
-      | 'EDGE'
-      | 'FIREFOX'
-      | 'CHROMIUM';
+    | 'CHROME'
+    | 'CHROME_FINGERPRINT'
+    | 'FINGERPRINT_CHROMIUM'
+    | 'EDGE'
+    | 'FIREFOX'
+    | 'CHROMIUM';
     workerId: number;
     totalWorkers?: number;
     clearProfile: boolean;
@@ -3132,7 +3132,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       // Siapkan ekstensi bawaan MV3 (OMOcaptcha + Violentmonkey) SEKALI sebelum N worker berjalan serentak (anti race-condition!)
       ensureBundledChromiumExtensionsPrepared(this.getSavedCamoufoxOmoKeyRaw());
       if (fingerprintChromiumUseGeoIp) {
-        await CamoufoxService.ensureGeoipDatabaseReady().catch(() => {});
+        await CamoufoxService.ensureGeoipDatabaseReady().catch(() => { });
       }
     }
     if (browserVariant === 'CHROME_FINGERPRINT') {
@@ -3442,8 +3442,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
         workerSlot.currentPassword = password;
         workerSlot.formHint = `Lahir: ${rBirthMonth} ${rBirthDay} ${rBirthYear} | Gender: ${rGender}${assignedProxy?.username
-            ? ' | Proxy diteruskan lewat jembatan lokal (tanpa popup login)'
-            : ''
+          ? ' | Proxy diteruskan lewat jembatan lokal (tanpa popup login)'
+          : ''
           }`;
         workerSlot.state = 'WAITING_REGISTRATION';
         workerSlot.message =
@@ -4087,7 +4087,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               // ignore
             }
           })
-          .catch(() => {});
+          .catch(() => { });
       };
 
       // Listener instan: begitu frame utama berpindah ke /home, langsung stop loading /home
@@ -4112,158 +4112,158 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       let pollTick = 0;
 
       try {
-      while (!this.stopRequested) {
-        if (Date.now() >= deadline) {
-          timedOut = true;
-          break;
-        }
-        pollTick++;
-
-        // Cek cookie DULU sebelum memeriksa openPages agar cookie yang muncul sesaat sebelum tab menutup tidak hilang
-        const freshCookie = await readContextRoblosecurity();
-        if (freshCookie && this.claimFreshCapturedCookie(freshCookie)) {
-          roblosecurityCookie = freshCookie;
-          // Hentikan /home seketika agar tidak membuang kuota proxy atau waktu tunggu
-          await haltChromiumHomePage();
-          break;
-        }
-
-        if (sawChromiumHomeNav) {
-          // Tunggu sebentar (maks 1,5 dtk) bila /home sudah tercapai namun cookie baru ter-commit
-          const flushEnd = Date.now() + 1500;
-          while (!roblosecurityCookie && Date.now() < flushEnd && !this.stopRequested) {
-            const lateCk = await readContextRoblosecurity();
-            if (lateCk && this.claimFreshCapturedCookie(lateCk)) {
-              roblosecurityCookie = lateCk;
-              break;
-            }
-            await new Promise((r) => setTimeout(r, 150));
+        while (!this.stopRequested) {
+          if (Date.now() >= deadline) {
+            timedOut = true;
+            break;
           }
-          if (roblosecurityCookie) break;
-        }
+          pollTick++;
 
-        // Deteksi cepat modal "Please try again" / error fatal Step 2 tiap tick (~750ms) agar Chromium langsung tutup:
-        // 1) Membaca sinyal `dataset.rageFatalError` dari ekstensi RAGE Watcher MV3 (menembus OOPIF Arkose/PX & Shadow DOM)
-        // 2) Fallback pemindaian langsung DOM + Shadow DOM (tanpa pemotongan 1200 karakter) pada main frame & child frames
-        if (!page.isClosed()) {
-          try {
-            const topWatcherErr = await page
-              .evaluate(() => {
-                const flagged = document.documentElement?.dataset?.rageFatalError || '';
-                if (flagged) return { direct: flagged, text: '' };
-                const parts: string[] = [];
-                const walk = (root: Node | null, budget: { left: number }) => {
-                  if (!root || budget.left <= 0) return;
-                  const stack: Node[] = [root];
-                  let steps = 0;
-                  while (stack.length > 0 && budget.left > 0 && steps < 500) {
-                    const n = stack.pop()!;
-                    steps++;
-                    if (n.nodeType === 3) {
-                      const v = (n.nodeValue || '').trim();
-                      if (v) {
-                        parts.push(v);
-                        budget.left -= v.length + 1;
-                      }
-                      continue;
-                    }
-                    if (n.nodeType === 1) {
-                      const el = n as HTMLElement;
-                      const tag = (el.tagName || '').toUpperCase();
-                      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'SVG') continue;
-                      if (el.hidden || el.getAttribute('aria-hidden') === 'true') continue;
-                      if (el.shadowRoot) stack.push(el.shadowRoot);
-                    }
-                    const kids = n.childNodes;
-                    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
-                  }
-                };
-                const selectors =
-                  '[role="dialog"], [aria-modal="true"], [role="alert"], [id*="modal"], [class*="modal"], [id*="dialog"], [id*="px-captcha"], [data-testid*="challenge"], [data-testid*="error"], #signup-error-message, .text-error';
-                const els = document.querySelectorAll(selectors);
-                const budget = { left: 4500 };
-                for (let i = 0; i < els.length && i < 25; i++) {
-                  walk(els[i], budget);
-                }
-                if (parts.length === 0 && document.body) {
-                  walk(document.body, { left: 4500 });
-                }
-                return { direct: '', text: parts.join(' ') };
-              })
-              .catch(() => ({ direct: '', text: '' }));
+          // Cek cookie DULU sebelum memeriksa openPages agar cookie yang muncul sesaat sebelum tab menutup tidak hilang
+          const freshCookie = await readContextRoblosecurity();
+          if (freshCookie && this.claimFreshCapturedCookie(freshCookie)) {
+            roblosecurityCookie = freshCookie;
+            // Hentikan /home seketika agar tidak membuang kuota proxy atau waktu tunggu
+            await haltChromiumHomePage();
+            break;
+          }
 
-            if (topWatcherErr.direct) {
-              fastErrorReason = `${topWatcherErr.direct} (fast-abort & ganti proxy)`;
-              break;
-            }
-
-            const matchesFatalModal = (txt: string, isChallengeFrame = false): string | null => {
-              if (!txt) return null;
-              if (/(?:an\s+unknown\s+error\s+occurred|ocorr?eu\s+um\s+erro\s+desconhecido|terjadi\s+kesalahan\s+yang\s+tidak\s+diketahui)/i.test(txt)) {
-                return 'Roblox Step 2: An unknown error occurred (Please try again later)';
-              }
-              if (/(?:too\s+many\s+attempts|muitas\s+tentativas|terlalu\s+banyak\s+percobaan|demasiados\s+intentos)/i.test(txt)) {
-                return 'Roblox Error: Too many attempts (Please try again later)';
-              }
-              const hasTryAgain =
-                /please\s+try\s+again|try\s+again\s+later|tente\s+novamente|inténtalo\s+de\s+nuevo|coba\s+lagi/i.test(
-                  txt
-                );
-              if (!hasTryAgain) return null;
-              if (
-                /reference\s*id|id\s+de\s+referência|verify\s+you['’]?re\s+human|verifique\s+(?:que|se)\s+você\s+é\s+humano|hold\s+the\s+button|mantenha\s+o\s+botão|something\s+went\s+wrong|algo\s+deu\s+errado|terjadi\s+kesalahan|whoops|verification\s+failed|challenge\s+failed|unable\s+to\s+verify|sorry|later/i.test(
-                  txt
-                )
-              ) {
-                return 'Modal verifikasi: Please try again (fast-abort & ganti proxy)';
-              }
-              if (isChallengeFrame) {
-                return 'CAPTCHA iframe: Please try again (fast-abort & ganti proxy)';
-              }
-              return null;
-            };
-
-            let matchedErr = matchesFatalModal(topWatcherErr.text, false);
-            if (!matchedErr && pollTick % 2 === 0) {
-              for (const fr of page.frames()) {
-                if (fr === page.mainFrame()) continue;
-                const frUrl = fr.url() || '';
-                const isChallengeFr = /(?:arkoselabs|funcaptcha|perimeterx|px-cloud|px-cdn|roblox\.com\/fc)/i.test(
-                  frUrl
-                );
-                const frTxt = await fr
-                  .evaluate(() => (document.body?.innerText || document.body?.textContent || '').slice(0, 4000))
-                  .catch(() => '');
-                matchedErr = matchesFatalModal(frTxt, isChallengeFr);
-                if (matchedErr) break;
-              }
-            }
-
-            if (matchedErr) {
-              tryAgainHits++;
-              if (tryAgainHits >= 2) {
-                fastErrorReason = matchedErr;
+          if (sawChromiumHomeNav) {
+            // Tunggu sebentar (maks 1,5 dtk) bila /home sudah tercapai namun cookie baru ter-commit
+            const flushEnd = Date.now() + 1500;
+            while (!roblosecurityCookie && Date.now() < flushEnd && !this.stopRequested) {
+              const lateCk = await readContextRoblosecurity();
+              if (lateCk && this.claimFreshCapturedCookie(lateCk)) {
+                roblosecurityCookie = lateCk;
                 break;
               }
-            } else {
-              tryAgainHits = 0;
+              await new Promise((r) => setTimeout(r, 150));
             }
-          } catch {
-            // ignore transient frame error
+            if (roblosecurityCookie) break;
           }
-        }
 
-        if (contextClosed) break;
-        const openPages = context.pages();
-        if (openPages.length === 0) {
-          emptyPagesStreak++;
-          if (emptyPagesStreak >= 3) break;
-        } else {
-          emptyPagesStreak = 0;
-        }
+          // Deteksi cepat modal "Please try again" / error fatal Step 2 tiap tick (~750ms) agar Chromium langsung tutup:
+          // 1) Membaca sinyal `dataset.rageFatalError` dari ekstensi RAGE Watcher MV3 (menembus OOPIF Arkose/PX & Shadow DOM)
+          // 2) Fallback pemindaian langsung DOM + Shadow DOM (tanpa pemotongan 1200 karakter) pada main frame & child frames
+          if (!page.isClosed()) {
+            try {
+              const topWatcherErr = await page
+                .evaluate(() => {
+                  const flagged = document.documentElement?.dataset?.rageFatalError || '';
+                  if (flagged) return { direct: flagged, text: '' };
+                  const parts: string[] = [];
+                  const walk = (root: Node | null, budget: { left: number }) => {
+                    if (!root || budget.left <= 0) return;
+                    const stack: Node[] = [root];
+                    let steps = 0;
+                    while (stack.length > 0 && budget.left > 0 && steps < 500) {
+                      const n = stack.pop()!;
+                      steps++;
+                      if (n.nodeType === 3) {
+                        const v = (n.nodeValue || '').trim();
+                        if (v) {
+                          parts.push(v);
+                          budget.left -= v.length + 1;
+                        }
+                        continue;
+                      }
+                      if (n.nodeType === 1) {
+                        const el = n as HTMLElement;
+                        const tag = (el.tagName || '').toUpperCase();
+                        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'SVG') continue;
+                        if (el.hidden || el.getAttribute('aria-hidden') === 'true') continue;
+                        if (el.shadowRoot) stack.push(el.shadowRoot);
+                      }
+                      const kids = n.childNodes;
+                      for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+                    }
+                  };
+                  const selectors =
+                    '[role="dialog"], [aria-modal="true"], [role="alert"], [id*="modal"], [class*="modal"], [id*="dialog"], [id*="px-captcha"], [data-testid*="challenge"], [data-testid*="error"], #signup-error-message, .text-error';
+                  const els = document.querySelectorAll(selectors);
+                  const budget = { left: 4500 };
+                  for (let i = 0; i < els.length && i < 25; i++) {
+                    walk(els[i], budget);
+                  }
+                  if (parts.length === 0 && document.body) {
+                    walk(document.body, { left: 4500 });
+                  }
+                  return { direct: '', text: parts.join(' ') };
+                })
+                .catch(() => ({ direct: '', text: '' }));
 
-        await new Promise((r) => setTimeout(r, 750));
-      }
+              if (topWatcherErr.direct) {
+                fastErrorReason = `${topWatcherErr.direct} (fast-abort & ganti proxy)`;
+                break;
+              }
+
+              const matchesFatalModal = (txt: string, isChallengeFrame = false): string | null => {
+                if (!txt) return null;
+                if (/(?:an\s+unknown\s+error\s+occurred|ocorr?eu\s+um\s+erro\s+desconhecido|terjadi\s+kesalahan\s+yang\s+tidak\s+diketahui)/i.test(txt)) {
+                  return 'Roblox Step 2: An unknown error occurred (Please try again later)';
+                }
+                if (/(?:too\s+many\s+attempts|muitas\s+tentativas|terlalu\s+banyak\s+percobaan|demasiados\s+intentos)/i.test(txt)) {
+                  return 'Roblox Error: Too many attempts (Please try again later)';
+                }
+                const hasTryAgain =
+                  /please\s+try\s+again|try\s+again\s+later|tente\s+novamente|inténtalo\s+de\s+nuevo|coba\s+lagi/i.test(
+                    txt
+                  );
+                if (!hasTryAgain) return null;
+                if (
+                  /reference\s*id|id\s+de\s+referência|verify\s+you['’]?re\s+human|verifique\s+(?:que|se)\s+você\s+é\s+humano|hold\s+the\s+button|mantenha\s+o\s+botão|something\s+went\s+wrong|algo\s+deu\s+errado|terjadi\s+kesalahan|whoops|verification\s+failed|challenge\s+failed|unable\s+to\s+verify|sorry|later/i.test(
+                    txt
+                  )
+                ) {
+                  return 'Modal verifikasi: Please try again (fast-abort & ganti proxy)';
+                }
+                if (isChallengeFrame) {
+                  return 'CAPTCHA iframe: Please try again (fast-abort & ganti proxy)';
+                }
+                return null;
+              };
+
+              let matchedErr = matchesFatalModal(topWatcherErr.text, false);
+              if (!matchedErr && pollTick % 2 === 0) {
+                for (const fr of page.frames()) {
+                  if (fr === page.mainFrame()) continue;
+                  const frUrl = fr.url() || '';
+                  const isChallengeFr = /(?:arkoselabs|funcaptcha|perimeterx|px-cloud|px-cdn|roblox\.com\/fc)/i.test(
+                    frUrl
+                  );
+                  const frTxt = await fr
+                    .evaluate(() => (document.body?.innerText || document.body?.textContent || '').slice(0, 4000))
+                    .catch(() => '');
+                  matchedErr = matchesFatalModal(frTxt, isChallengeFr);
+                  if (matchedErr) break;
+                }
+              }
+
+              if (matchedErr) {
+                tryAgainHits++;
+                if (tryAgainHits >= 2) {
+                  fastErrorReason = matchedErr;
+                  break;
+                }
+              } else {
+                tryAgainHits = 0;
+              }
+            } catch {
+              // ignore transient frame error
+            }
+          }
+
+          if (contextClosed) break;
+          const openPages = context.pages();
+          if (openPages.length === 0) {
+            emptyPagesStreak++;
+            if (emptyPagesStreak >= 3) break;
+          } else {
+            emptyPagesStreak = 0;
+          }
+
+          await new Promise((r) => setTimeout(r, 750));
+        }
       } finally {
         page.off('framenavigated', onFrameNav);
       }
@@ -4445,17 +4445,17 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     let existing = this.persistentChromeManualHandles.get(workerId) ?? null;
     const canReuseOpenChrome = Boolean(
       !closeAfterAccount &&
-        existing &&
-        !existing.handle.exited &&
-        isProcessAlive(existing.handle.pid) &&
-        existing.proxyUrl === effectiveProxyUrl &&
-        existing.autofillMode === autofillMode &&
-        existing.noDebugPort === noDebugPort
+      existing &&
+      !existing.handle.exited &&
+      isProcessAlive(existing.handle.pid) &&
+      existing.proxyUrl === effectiveProxyUrl &&
+      existing.autofillMode === autofillMode &&
+      existing.noDebugPort === noDebugPort
     );
 
     if (existing && !canReuseOpenChrome) {
       this.persistentChromeManualHandles.delete(workerId);
-      await closeChromeMainProcess(existing.handle, existing.profileDir).catch(() => {});
+      await closeChromeMainProcess(existing.handle, existing.profileDir).catch(() => { });
       existing = null;
     }
 
@@ -4541,9 +4541,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         }
 
         const bootToken = noDebugPort ? null : registerChromeMainBootToken();
-        const bootUrl = noDebugPort
-          ? 'https://www.roblox.com/CreateAccount'
-          : `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}&bootToken=${bootToken}`;
+        const bootUrl =
+          noDebugPort && autofillMode === 'MAIN_CHROME_RAW'
+            ? 'https://www.roblox.com/CreateAccount'
+            : noDebugPort
+              ? `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}`
+              : `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}&bootToken=${bootToken}`;
         // Selama fase startup Chrome & persiapan ekstensi, bypass proxy untuk traffic non-Roblox (direct tanpa kuota proxy).
         // Tepat sebelum boot page redirect ke https://www.roblox.com/CreateAccount, proxy langsung diaktifkan kembali!
         if (!noDebugPort) {
@@ -4611,6 +4614,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const deadline = Date.now() + timeoutMs;
     params.onDeadline?.(timeoutSec > 0 ? deadline : null);
 
+    let fastErrorReason: string | null = null;
     try {
       let captured: {
         cookie: string;
@@ -4619,7 +4623,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         password?: string | null;
       } | null = null;
       let timedOut = false;
-      let fastErrorReason: string | null = null;
       const pollIntervalMs = totalWorkers <= 15 ? 500 : totalWorkers <= 30 ? 750 : 1000;
 
       while (!this.stopRequested) {
@@ -4678,7 +4681,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         return this.updateStatus(candidate.id, {
           status: fastErrorReason ? 'ERROR' : timedOut ? 'TIMEOUT' : 'CANCELED',
           message: fastErrorReason
-            ? `Worker #${workerId}: ${fastErrorReason} — ${closeAfterAccount ? 'tutup Chrome & ganti IP untuk akun berikutnya!' : 'ganti proxy & kandidat baru tanpa menutup Chrome!'}`
+            ? `Worker #${workerId}: ${fastErrorReason} — tutup Chrome, bersihkan profil & ganti IP untuk akun berikutnya!`
             : timedOut
               ? `Worker #${workerId}: Batas waktu ${timeoutSec} dtk habis (${candidate.candidate_username}) — ${closeAfterAccount ? 'tutup & buka ulang Chrome untuk kandidat berikutnya.' : 'ganti kandidat & muat ulang tab tanpa menutup Chrome.'}`
               : `Worker #${workerId}: Google Chrome Utama ditutup / dihentikan sebelum selesai (${candidate.candidate_username}).`,
@@ -4727,14 +4730,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       });
     } finally {
       params.onDeadline?.(null);
-      if (closeAfterAccount || !this.batchState.running || this.stopRequested) {
+      if (closeAfterAccount || Boolean(fastErrorReason) || !this.batchState.running || this.stopRequested) {
         if (this.activeAutofillTargets.get(workerId)?.candidateId === candidate.id) {
           this.activeAutofillTargets.delete(workerId);
         }
         const entry = this.persistentChromeManualHandles.get(workerId);
         if (entry) {
           this.persistentChromeManualHandles.delete(workerId);
-          await closeChromeMainProcess(entry.handle, entry.profileDir).catch(() => {});
+          await closeChromeMainProcess(entry.handle, entry.profileDir).catch(() => { });
         }
       }
       if (!this.batchState.running || this.stopRequested) {
@@ -4798,7 +4801,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const prevEntry = this.activeFingerprintChromiumHandles.get(workerId);
     if (prevEntry) {
       this.activeFingerprintChromiumHandles.delete(workerId);
-      await closeFingerprintChromiumProcess(prevEntry.handle, prevEntry.profileDir).catch(() => {});
+      await closeFingerprintChromiumProcess(prevEntry.handle, prevEntry.profileDir).catch(() => { });
     }
 
     const fpProfileDir = this.prepareWorkerProfileDir('FINGERPRINT_CHROMIUM', workerId, false, false);
@@ -5102,7 +5105,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         const h = launchedHandle;
         launchedHandle = null;
         this.activeFingerprintChromiumHandles.delete(workerId);
-        await closeFingerprintChromiumProcess(h, fpProfileDir).catch(() => {});
+        await closeFingerprintChromiumProcess(h, fpProfileDir).catch(() => { });
       }
       wipeChromiumHistoryKeepExtensions(fpProfileDir, { keepStaticHttpCache: dataSaver });
       return this.updateStatus(candidate.id, {
