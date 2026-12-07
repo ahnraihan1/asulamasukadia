@@ -679,7 +679,7 @@ export function ensureChromeMainAutofillExtension(
     name: validWorkerId
       ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
       : 'Roblox Form Autofill — RAGE Chrome Utama',
-    version: '2.0.4',
+    version: '2.0.5',
     description:
       'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy setara Camoufox (DNR + /home 0-byte short-circuit).',
     permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
@@ -1419,6 +1419,130 @@ if (chrome.cookies && chrome.cookies.onChanged) {
     return value % length;
   }
   const pick = (values) => values[randomIndex(values.length)];
+  const randDelay = (minMs, maxMs) => minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const pointerState = { x: randDelay(140, 420), y: randDelay(100, 320) };
+  function getTargetPoint(el) {
+    try {
+      if (el && typeof el.getBoundingClientRect === 'function') {
+        const r = el.getBoundingClientRect();
+        if (r && r.width > 2 && r.height > 2) {
+          return {
+            x: Math.round(r.left + r.width * (0.22 + Math.random() * 0.56)),
+            y: Math.round(r.top + r.height * (0.25 + Math.random() * 0.5)),
+            hasRect: true,
+          };
+        }
+      }
+    } catch {}
+    return { x: pointerState.x, y: pointerState.y, hasRect: false };
+  }
+  function dispatchPointerSafe(target, type, x, y, buttons) {
+    if (!target || typeof target.dispatchEvent !== 'function') return;
+    try {
+      if (type.startsWith('pointer') && typeof PointerEvent === 'function') {
+        target.dispatchEvent(new PointerEvent(type, {
+          bubbles: true, cancelable: true, clientX: x, clientY: y,
+          pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: buttons || 0,
+        }));
+        return;
+      }
+    } catch {}
+    try {
+      if (typeof MouseEvent === 'function') {
+        target.dispatchEvent(new MouseEvent(type, {
+          bubbles: true, cancelable: true, clientX: x, clientY: y, buttons: buttons || 0,
+        }));
+      }
+    } catch {}
+  }
+  async function glidePointerTo(el) {
+    const pt = getTargetPoint(el);
+    if (!pt.hasRect) {
+      await sleep(randDelay(35, 85));
+      return pt;
+    }
+    const sx = pointerState.x, sy = pointerState.y;
+    const cx = (sx + pt.x) / 2 + randDelay(-28, 28);
+    const cy = (sy + pt.y) / 2 + randDelay(-22, 22);
+    const steps = randDelay(4, 6);
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps, mt = 1 - t;
+      const nx = Math.round(mt * mt * sx + 2 * mt * t * cx + t * t * pt.x);
+      const ny = Math.round(mt * mt * sy + 2 * mt * t * cy + t * t * pt.y);
+      pointerState.x = nx;
+      pointerState.y = ny;
+      dispatchPointerSafe(document, 'pointermove', nx, ny, 0);
+      dispatchPointerSafe(document, 'mousemove', nx, ny, 0);
+      await sleep(randDelay(22, 52));
+    }
+    dispatchPointerSafe(el, 'pointerover', pt.x, pt.y, 0);
+    dispatchPointerSafe(el, 'mouseover', pt.x, pt.y, 0);
+    dispatchPointerSafe(el, 'pointerenter', pt.x, pt.y, 0);
+    dispatchPointerSafe(el, 'mouseenter', pt.x, pt.y, 0);
+    await sleep(randDelay(30, 75));
+    return pt;
+  }
+  async function humanClickElement(el) {
+    if (!el || el.disabled) return false;
+    try { if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch {}
+    const pt = await glidePointerTo(el);
+    dispatchPointerSafe(el, 'pointerdown', pt.x, pt.y, 1);
+    dispatchPointerSafe(el, 'mousedown', pt.x, pt.y, 1);
+    try { if (typeof el.focus === 'function') el.focus(); } catch {}
+    await sleep(randDelay(35, 85));
+    dispatchPointerSafe(el, 'pointerup', pt.x, pt.y, 0);
+    dispatchPointerSafe(el, 'mouseup', pt.x, pt.y, 0);
+    el.click();
+    return true;
+  }
+  async function typeHumanInput(el, val, shouldStop = () => false) {
+    if (!el) return false;
+    const str = String(val || '');
+    const pt = await glidePointerTo(el);
+    if (shouldStop()) return false;
+    dispatchPointerSafe(el, 'pointerdown', pt.x, pt.y, 1);
+    dispatchPointerSafe(el, 'mousedown', pt.x, pt.y, 1);
+    try { if (typeof el.focus === 'function') el.focus(); } catch {}
+    dispatchPointerSafe(el, 'pointerup', pt.x, pt.y, 0);
+    dispatchPointerSafe(el, 'mouseup', pt.x, pt.y, 0);
+    const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    const writeVal = (nextStr) => {
+      const tracker = el._valueTracker;
+      if (tracker && typeof tracker.setValue === 'function') {
+        tracker.setValue(el.value === nextStr ? '' : el.value);
+      }
+      if (desc && desc.set) desc.set.call(el, nextStr);
+      else el.value = nextStr;
+    };
+    if (el.value) {
+      writeVal('');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      await sleep(randDelay(50, 110));
+    }
+    await sleep(randDelay(55, 130));
+    for (let i = 0; i < str.length; i++) {
+      if (shouldStop()) return false;
+      const ch = str[i];
+      try { el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ch })); } catch {}
+      writeVal(str.slice(0, i + 1));
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      try { el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: ch })); } catch {}
+      const baseGap = str.length > 13 ? randDelay(28, 66) : randDelay(36, 86);
+      const jitter = Math.random() < 0.14 ? randDelay(55, 115) : 0;
+      await sleep(baseGap + jitter);
+    }
+    if (el.value !== str) {
+      writeVal(str);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    await sleep(randDelay(95, 195));
+    el.dispatchEvent(new Event('focusout', { bubbles: true }));
+    try { if (typeof el.blur === 'function') el.blur(); } catch {}
+    return el.value === str;
+  }
 
   function generateGender() {
     return pick(['female', 'male']);
@@ -1506,12 +1630,17 @@ if (chrome.cookies && chrome.cookies.onChanged) {
       checkCancelled();
       const [id, value, , tag] = spec;
       const el = field(id, tag);
-      const proto = tag === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      if (tag === 'INPUT') {
+        await typeHumanInput(el, value, shouldStop);
+        await sleep(randDelay(140, 260));
+        return;
+      }
+      await glidePointerTo(el);
+      const proto = HTMLSelectElement.prototype;
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-      if (tag === 'INPUT') el.dispatchEvent(new Event('focusout', { bubbles: true }));
-      await pause();
+      await sleep(randDelay(170, 320));
     }
     const birthday = specs.slice(0, 3);
     const birthdayMatches = () =>
@@ -1541,6 +1670,7 @@ if (chrome.cookies && chrome.cookies.onChanged) {
       throw new Error('Tanggal lahir belum lengkap atau berubah kembali.');
     }
 
+    await sleep(randDelay(420, 820));
     await ensureBirthday();
     for (const spec of specs.slice(3)) await write(spec);
     if (hasGenderButton && genderId) {
@@ -1549,8 +1679,8 @@ if (chrome.cookies && chrome.cookies.onChanged) {
       const selected =
         button.getAttribute('aria-pressed') === 'true' ||
         Array.from(button.classList).some((c) => /(^|[-_])(selected|active|checked)($|[-_])/.test(c));
-      if (!selected) button.click();
-      await pause();
+      if (!selected) await humanClickElement(button);
+      await sleep(randDelay(180, 340));
     }
     // Cek ulang tanggal lahir bila React late-hydration sempat me-reset dropdown
     if (await ensureBirthday()) {
@@ -1696,14 +1826,17 @@ if (chrome.cookies && chrome.cookies.onChanged) {
     if (sels.mSel && sels.dSel && sels.ySel) {
       for (let attempt = 0; attempt < 3; attempt++) {
         const cur = resolveBirthdaySelects();
+        await glidePointerTo(cur.mSel);
         const mOk = selectMonthVal(cur.mSel, data.month);
-        await pause(120);
+        await pause(randDelay(160, 310));
+        await glidePointerTo(cur.dSel);
         const dOk = selectDayVal(cur.dSel, data.day);
-        await pause(120);
+        await pause(randDelay(160, 310));
+        await glidePointerTo(cur.ySel);
         const yOk = setNativeSelectValue(cur.ySel, data.year);
-        await pause(300);
+        await pause(randDelay(260, 440));
         if (mOk && dOk && yOk && cur.mSel.value && cur.dSel.value && cur.ySel.value === data.year) {
-          await pause(220);
+          await pause(randDelay(180, 300));
           if (cur.mSel.value && cur.dSel.value && cur.ySel.value === data.year) return true;
         }
       }
@@ -1841,20 +1974,23 @@ if (chrome.cookies && chrome.cookies.onChanged) {
 
     // Step 1: Birthday + Username + Gender -> Continue
     if (!isV2Step2Active()) {
+      await pause(randDelay(420, 820));
+      if (shouldStop()) return;
       const bdayOk = await applyBirthdayV2(data);
       if (shouldStop()) return;
       const uEl = findV2UsernameInput();
       if (!uEl) throw new Error('Input Username V2 tidak ditemukan.');
-      setNativeInputValue(uEl, activeUsername);
-      await pause(180);
+      await typeHumanInput(uEl, activeUsername, shouldStop);
+      if (shouldStop()) return;
+      await pause(randDelay(180, 340));
 
       const gBtn = findV2GenderButton(data.gender);
       if (gBtn) {
         const selected =
           gBtn.getAttribute('aria-pressed') === 'true' ||
           Array.from(gBtn.classList).some((c) => /(^|[-_])(selected|active|checked)($|[-_])/.test(c));
-        if (!selected) gBtn.click();
-        await pause(150);
+        if (!selected) await humanClickElement(gBtn);
+        await pause(randDelay(220, 420));
       }
       notice('RAGE Autofill V2 Step 1 terisi (' + activeUsername + '). Menunggu tombol Continue...');
 
@@ -1875,9 +2011,7 @@ if (chrome.cookies && chrome.cookies.onChanged) {
           }
           const curU = findV2UsernameInput();
           if (curU) {
-            setNativeInputValue(curU, '');
-            await pause(100);
-            setNativeInputValue(curU, activeUsername);
+            await typeHumanInput(curU, activeUsername, shouldStop);
           }
           try {
             void chrome.runtime.sendMessage({
@@ -1886,17 +2020,17 @@ if (chrome.cookies && chrome.cookies.onChanged) {
               username: activeUsername,
             });
           } catch {}
-          await pause(550);
+          await pause(randDelay(480, 760));
           continue;
         }
 
         const contBtn = findV2ContinueButton();
         if (contBtn && !contBtn.disabled && !contClicked) {
           contClicked = true;
-          await pause(220);
+          await pause(randDelay(280, 560));
           const latestCont = findV2ContinueButton();
           if (latestCont && !latestCont.disabled) {
-            latestCont.click();
+            await humanClickElement(latestCont);
           }
           // Tunggu transisi Step 2 maksimal 3 detik sebelum izinkan klik ulang bila belum pindah
           for (let w = 0; w < 15; w++) {
@@ -1932,8 +2066,10 @@ if (chrome.cookies && chrome.cookies.onChanged) {
     if (!passEl) {
       throw new Error('Step 2 Password V2 belum muncul.');
     }
-    setNativeInputValue(passEl, data.password);
-    await pause(220);
+    await pause(randDelay(240, 480));
+    await typeHumanInput(passEl, data.password, shouldStop);
+    if (shouldStop()) return;
+    await pause(randDelay(220, 420));
     if (passEl.value !== data.password) {
       setNativeInputValue(passEl, data.password);
       await pause(180);
@@ -1961,10 +2097,10 @@ if (chrome.cookies && chrome.cookies.onChanged) {
         if (document.documentElement && document.documentElement.dataset) {
           document.documentElement.dataset.rageV2Submitted = '1';
         }
-        await pause(220);
+        await pause(randDelay(320, 640));
         const latestBtn = findV2AddPasswordButton();
         if (latestBtn && !latestBtn.disabled && !isChallengeVisibleQuick()) {
-          latestBtn.click();
+          await humanClickElement(latestBtn);
           notice('Sign Up V2 diklik otomatis (' + activeUsername + '). Menunggu verifikasi / CAPTCHA...');
           return;
         }
