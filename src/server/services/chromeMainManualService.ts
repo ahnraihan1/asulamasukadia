@@ -57,6 +57,19 @@ const CHROME_CLONE_SKIP_ROOT_ENTRIES = new Set([
   'Component CRX Cache',
   'Safe Browsing',
   'Service Worker',
+  'WebStorage',
+  'blob_storage',
+  'QuotaManager',
+  'QuotaManager-journal',
+  'InterestGroups',
+  'InterestGroups-journal',
+  'PrivateAggregation',
+  'PrivateAggregation-journal',
+  'BrowsingTopicsSiteData',
+  'BrowsingTopicsSiteData-journal',
+  'BrowsingTopicsState',
+  'Reporting and NEL',
+  'Reporting and NEL-journal',
 ]);
 
 const CHROME_HISTORY_PROTECTED_FILES = new Set([
@@ -148,6 +161,22 @@ const CHROME_WORKER_RESET_ENTRIES = [
   'Network Action Predictor',
   'Network Action Predictor-journal',
   'HeavyAdIntervention',
+  'Service Worker',
+  'WebStorage',
+  'blob_storage',
+  'File System',
+  'databases',
+  'QuotaManager',
+  'QuotaManager-journal',
+  'InterestGroups',
+  'InterestGroups-journal',
+  'PrivateAggregation',
+  'PrivateAggregation-journal',
+  'BrowsingTopicsSiteData',
+  'BrowsingTopicsSiteData-journal',
+  'BrowsingTopicsState',
+  'Reporting and NEL',
+  'Reporting and NEL-journal',
   'Sessions',
   'Sessions_Encrypted',
   'Current Session',
@@ -270,6 +299,21 @@ function wipeChromeWorkerBrowsingHistoryKeepCache(workerProfileDir: string): voi
         if (entry.startsWith('chrome-extension_')) continue;
         try {
           fs.rmSync(path.join(idbDir, entry), { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const storageDir = path.join(targetDefault, 'Storage');
+  if (fs.existsSync(storageDir)) {
+    try {
+      for (const entry of fs.readdirSync(storageDir)) {
+        if (entry === 'ext') continue; // pertahankan partition storage milik ekstensi
+        try {
+          fs.rmSync(path.join(storageDir, entry), { recursive: true, force: true });
         } catch {
           // ignore
         }
