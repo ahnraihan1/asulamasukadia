@@ -1191,7 +1191,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                             Mode C — Autofill RAGE (V1 + V2) &amp; Tutup Browser Setelah Selesai 1 Akun
                           </strong>
                           <span className="block text-[10px] text-zinc-400">
-                            Clone penuh Chrome Utama + History worker tetap dijaga permanen (tidak dihapus), tetapi jendela Chrome ditutup &amp; dibuka ulang setiap selesai 1 akun (seperti sistem Firefox Utama sebelumnya).
+                            Clone segar profil Chrome Utama + history sisa worker otomatis dihapus setiap buka ulang (Cache statis 128 MB tetap disimpan agar hemat kuota), dan jendela Chrome ditutup &amp; dibuka ulang setiap selesai 1 akun.
                           </span>
                         </span>
                       </label>
@@ -1213,7 +1213,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
 
                     <div className="rounded-lg border border-sky-500/20 bg-zinc-950/55 px-2.5 py-2 font-mono text-[10px] text-zinc-300 leading-relaxed space-y-1">
                       <div>
-                        • <strong>Full Clone / Split Chrome Utama + History Permanen:</strong> profil Chrome Utama Anda (<code>History</code>, <code>Bookmarks</code>, <code>Favicons</code>, <code>Cookies</code>, <code>Local Storage</code>, &amp; seluruh ekstensi Store + Unpacked) di-clone ke tiap worker. <strong>History tiap worker TIDAK pernah dihapus</strong> (antar-akun hanya menghapus cookie lokal Roblox tanpa logout server).
+                        • <strong>Full Clone / Split Chrome Utama (Fresh Reset per Sesi):</strong> profil Chrome Utama Anda (<code>History</code>, <code>Bookmarks</code>, <code>Favicons</code>, <code>Cookies</code>, <code>Local Storage</code>, &amp; seluruh ekstensi Store + Unpacked) di-clone ke tiap worker. Saat worker dibuka ulang / sync, <strong>history sisa worker otomatis dihapus &amp; di-clone ulang segar dari Chrome Utama</strong> (sambil mempertahankan Cache statis 128 MB agar hemat kuota proxy).
                       </div>
                       <div>
                         • <strong>Tips Clone Awal:</strong> tutup Google Chrome Utama sebentar saat pertama kali clone/sync agar file <code>History</code> &amp; <code>Cookies</code> Windows tidak terkunci.

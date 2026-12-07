@@ -1835,7 +1835,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           sourceUserDataDir: info.userDataDir,
           sourceProfileDir: info.sourceProfileDir,
           workerProfileDir: path.join(root, `chrome_main_sync_worker_${w}`),
-          syncExtensionsOnlyIfAlreadyCloned: true,
+          resetWorkerHistory: true,
         });
       } else {
         this.syncChromeExtensionsToWorkerProfile(
@@ -4498,14 +4498,15 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     } else {
       const prepared = await this.withBrowserLaunchGate(async () => {
         const chromeExtInfo = this.detectChromeExtensions();
-        // Full clone profil Chrome Utama (History, Bookmarks, Favicons, Cookies, Local Storage, Extensions)
-        // ke worker sekali di awal; setelah itu History worker DIJAGA PERMANEN dan tidak pernah dihapus/ditimpa!
+        // Bersihkan history & jejak browsing sisa akun sebelumnya di worker, lalu clone ulang segar
+        // dari Chrome Utama (History, Bookmarks, Cookies, Extensions, Local State) sambil mempertahankan
+        // Default/Cache (128 MB) agar kuota proxy tetap hemat!
         if (chromeExtInfo.userDataDir && chromeExtInfo.sourceProfileDir) {
           cloneChromeMainProfileToWorker({
             sourceUserDataDir: chromeExtInfo.userDataDir,
             sourceProfileDir: chromeExtInfo.sourceProfileDir,
             workerProfileDir: chromeProfileDir,
-            syncExtensionsOnlyIfAlreadyCloned: true,
+            resetWorkerHistory: true,
           });
         }
 
@@ -4599,8 +4600,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         proxyUsed: proxy ? proxy.display : null,
         status: 'FORM_FILLED_WAITING_HUMAN',
         message: closeAfterAccount
-          ? `Worker #${workerId}: Clone Google Chrome Utama dibuka (${candidate.candidate_username}${extLoadedNote}) — Mode C (History terjaga, browser ditutup setelah selesai 1 akun).`
-          : `Worker #${workerId}: Clone Google Chrome Utama dibuka (${candidate.candidate_username}${extLoadedNote}) — History terjaga & tetap terbuka antar-akun!`,
+          ? `Worker #${workerId}: Clone Google Chrome Utama segar dibuka (${candidate.candidate_username}${extLoadedNote}) — Mode C (History worker dibersihkan & browser ditutup tiap 1 akun).`
+          : `Worker #${workerId}: Clone Google Chrome Utama segar dibuka (${candidate.candidate_username}${extLoadedNote}) — tetap terbuka antar-akun!`,
       });
     }
 
@@ -4712,8 +4713,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       return this.updateStatus(candidate.id, {
         status: 'COMPLETED',
         message: closeAfterAccount
-          ? `Worker #${workerId}: Registrasi berhasil (${finalUsername})! Browser ditutup (History terjaga), membuka ulang untuk akun berikutnya...`
-          : `Worker #${workerId}: Registrasi berhasil (${finalUsername})! Sesi lokal dibersihkan (tanpa tutup Chrome), lanjut akun berikutnya...`,
+          ? `Worker #${workerId}: Registrasi berhasil (${finalUsername})! Browser ditutup & history worker dibersihkan untuk akun berikutnya...`
+          : `Worker #${workerId}: Registrasi berhasil (${finalUsername})! .ROBLOSECURITY dibersihkan lokal (tanpa tutup Chrome), lanjut akun berikutnya...`,
         robloxUserId: finalUserId,
         robloxUsername: finalUsername,
         accountId: confirmed.account.id,

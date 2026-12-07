@@ -6372,21 +6372,24 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(fs.existsSync(path.join(workerDir, 'Default', 'SingletonLock'))).toBe(false);
         expect(fs.existsSync(path.join(workerDir, 'Default', 'GPUCache'))).toBe(false);
 
-        // Simulate worker accumulating its own browsing history + Chrome 158 stripping Secure Preferences OMO entry + Chrome Utama adding a new extension
+        // Simulate worker accumulating its own browsing history + static HTTP Cache + Chrome 158 stripping Secure Preferences + Chrome Utama adding a new extension
         fs.writeFileSync(path.join(workerDir, 'Default', 'History'), 'WORKER_ACCUMULATED_HISTORY_V2', 'utf8');
+        fs.mkdirSync(path.join(workerDir, 'Default', 'Cache'), { recursive: true });
+        fs.writeFileSync(path.join(workerDir, 'Default', 'Cache', 'cached_bundle.js'), 'STATIC_RBXCDN_CACHE', 'utf8');
         fs.writeFileSync(path.join(workerDir, 'Default', 'Secure Preferences'), '{"extensions":{"settings":{"omo":{}}}}', 'utf8');
         fs.mkdirSync(path.join(srcDefault, 'Extensions', 'ext2', '2.0'), { recursive: true });
         fs.writeFileSync(path.join(srcDefault, 'Extensions', 'ext2', '2.0', 'manifest.json'), '{"name":"Ext2"}', 'utf8');
 
+        // Default resetWorkerHistory=true wipes worker's accumulated history & re-clones fresh from Chrome Utama while preserving static HTTP Cache!
         const secondSync = cloneChromeMainProfileToWorker({
           sourceUserDataDir: srcUserData,
           sourceProfileDir: srcDefault,
           workerProfileDir: workerDir,
-          syncExtensionsOnlyIfAlreadyCloned: true,
+          resetWorkerHistory: true,
         });
-        expect(secondSync.cloned).toBe(false);
-        expect(secondSync.preservedExistingHistory).toBe(true);
-        expect(fs.readFileSync(path.join(workerDir, 'Default', 'History'), 'utf8')).toBe('WORKER_ACCUMULATED_HISTORY_V2');
+        expect(secondSync.cloned).toBe(true);
+        expect(fs.readFileSync(path.join(workerDir, 'Default', 'History'), 'utf8')).toBe('MAIN_CHROME_HISTORY_SQLITE');
+        expect(fs.readFileSync(path.join(workerDir, 'Default', 'Cache', 'cached_bundle.js'), 'utf8')).toBe('STATIC_RBXCDN_CACHE');
         expect(fs.readFileSync(path.join(workerDir, 'Default', 'Secure Preferences'), 'utf8')).toContain('"state":1');
         expect(fs.existsSync(path.join(workerDir, 'Default', 'Extensions', 'ext2', '2.0', 'manifest.json'))).toBe(true);
       } finally {

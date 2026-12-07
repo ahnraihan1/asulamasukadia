@@ -120,22 +120,89 @@ function safeCopyDirRecursive(
   }
 }
 
+const CHROME_WORKER_RESET_ENTRIES = [
+  'History',
+  'History-journal',
+  'Visited Links',
+  'Top Sites',
+  'Top Sites-journal',
+  'Shortcuts',
+  'Shortcuts-journal',
+  'Favicons',
+  'Favicons-journal',
+  'Web Data',
+  'Web Data-journal',
+  'Network',
+  'Local Storage',
+  'Session Storage',
+  'DIPS',
+  'DIPS-wal',
+  'DIPS-shm',
+  'SharedStorage',
+  'SharedStorage-wal',
+  'Trust Tokens',
+  'Trust Tokens-journal',
+  'Site Characteristics Database',
+  'Affiliation Database',
+  'Affiliation Database-journal',
+  'Network Action Predictor',
+  'Network Action Predictor-journal',
+  'HeavyAdIntervention',
+  'Sessions',
+  'Sessions_Encrypted',
+  'Current Session',
+  'Current Tabs',
+  'Last Session',
+  'Last Tabs',
+];
+
+function wipeChromeWorkerBrowsingHistoryKeepCache(workerProfileDir: string): void {
+  const targetDefault = path.join(workerProfileDir, 'Default');
+  if (!fs.existsSync(targetDefault)) return;
+  for (const name of CHROME_WORKER_RESET_ENTRIES) {
+    const p = path.join(targetDefault, name);
+    if (fs.existsSync(p)) {
+      try {
+        fs.rmSync(p, { recursive: true, force: true });
+      } catch {
+        // ignore locked
+      }
+    }
+  }
+  const idbDir = path.join(targetDefault, 'IndexedDB');
+  if (fs.existsSync(idbDir)) {
+    try {
+      for (const entry of fs.readdirSync(idbDir)) {
+        if (entry.startsWith('chrome-extension_')) continue;
+        try {
+          fs.rmSync(path.join(idbDir, entry), { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
 /**
  * Meng-clone/split profil Google Chrome Utama pengguna (`User Data/Default` + `Local State`)
  * ke folder profil worker (`chrome_main_sync_worker_N`), termasuk History, Bookmarks, Favicons,
  * Visited Links, Top Sites, Web Data, Network/Cookies, Local Storage, IndexedDB, & semua ekstensi.
  *
- * ATURAN KETAT PRESERVASI HISTORY WORKER:
- * - Setelah worker selesai di-clone pertama kali (ditandai `.rage-chrome-full-clone-v1.json`),
- *   History & data browsing worker TIDAK PERNAH dihapus atau ditimpa ulang!
- * - Pemanggilan berikutnya (`syncExtensionsOnlyIfAlreadyCloned = true`) hanya menyinkronkan
- *   folder ekstensi + setting ekstensi tanpa menyentuh History/Bookmarks/Cookies worker.
+ * ATURAN PEMBERSIHAN WORKER (Fresh Clone per Sesi):
+ * - Setiap kali worker dibuka ulang / disinkronkan (`resetWorkerHistory = true`, default),
+ *   History & jejak browsing yang menumpuk di worker dihapus bersih lalu di-clone ulang segar
+ *   dari Chrome Utama, sambil tetap mempertahankan `Default/Cache` & `Code Cache` (128 MB)
+ *   agar kuota proxy tetap hemat!
  */
 export function cloneChromeMainProfileToWorker(params: {
   sourceUserDataDir: string;
   sourceProfileDir: string;
   workerProfileDir: string;
   syncExtensionsOnlyIfAlreadyCloned?: boolean;
+  resetWorkerHistory?: boolean;
 }): ChromeMainProfileCloneResult {
   const { sourceUserDataDir, sourceProfileDir, workerProfileDir } = params;
   const stats = { copiedFiles: 0, skippedLockedFiles: [] as string[] };
@@ -152,16 +219,21 @@ export function cloneChromeMainProfileToWorker(params: {
   fs.mkdirSync(targetDefault, { recursive: true, mode: 0o700 });
 
   const cloneStampPath = path.join(workerProfileDir, '.rage-chrome-full-clone-v1.json');
+  const resetWorkerHistory = params.resetWorkerHistory ?? true;
+
+  if (resetWorkerHistory) {
+    wipeChromeWorkerBrowsingHistoryKeepCache(workerProfileDir);
+  }
+
   const alreadyFullCloned = fs.existsSync(cloneStampPath);
   const dstHistoryPath = path.join(targetDefault, 'History');
   const hasExistingWorkerHistory =
-    alreadyFullCloned && fs.existsSync(dstHistoryPath) && fs.statSync(dstHistoryPath).size > 0;
+    !resetWorkerHistory &&
+    alreadyFullCloned &&
+    fs.existsSync(dstHistoryPath) &&
+    fs.statSync(dstHistoryPath).size > 0;
 
-  if (alreadyFullCloned && (params.syncExtensionsOnlyIfAlreadyCloned ?? true)) {
-    // Worker sudah pernah full-clone: JANGAN sentuh History/Bookmarks/Cookies/Cache worker!
-    // Segarkan trio `Local State` + `Preferences` + `Secure Preferences` secara bersamaan dari Chrome Utama
-    // agar `developer_mode`, ekstensi unpacked (`rage-chrome-autofill`), dan ekstensi Web Store (OMOcaptcha)
-    // tetap aktif 100% di Chrome 158 tanpa di-reset oleh PrefHashStore (termasuk saat mode tanpa debug port!).
+  if (!resetWorkerHistory && alreadyFullCloned && (params.syncExtensionsOnlyIfAlreadyCloned ?? false)) {
     const localStateSrc = path.join(sourceUserDataDir, 'Local State');
     if (fs.existsSync(localStateSrc)) {
       try {
@@ -220,8 +292,7 @@ export function cloneChromeMainProfileToWorker(params: {
     }
   }
 
-  // Full clone seluruh isi Default/ Chrome Utama (kecuali file lock/crash/GPUCache)
-  // Jika worker sudah punya History aktif dari sesi full-clone sebelumnya, lindungi file History tersebut!
+  // Full clone seluruh isi Default/ Chrome Utama (kecuali file lock/crash/GPUCache/Cache)
   let rootEntries: fs.Dirent[] = [];
   try {
     rootEntries = fs.readdirSync(sourceProfileDir, { withFileTypes: true });
