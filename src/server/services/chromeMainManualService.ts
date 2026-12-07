@@ -750,7 +750,7 @@ export function ensureChromeMainAutofillExtension(
     name: validWorkerId
       ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
       : 'Roblox Form Autofill — RAGE Chrome Utama',
-    version: '2.0.6',
+    version: '2.0.5',
     description:
       'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy setara Camoufox (DNR + /home 0-byte short-circuit).',
     permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
@@ -961,7 +961,6 @@ const pendingKey = (tabId) => 'pending:' + tabId;
 const ageLimit = 30 * 60 * 1000;
 let lastPushedCookie = '';
 let instantCaptureInFlight = false;
-let closingOnErrorUntil = 0;
 
 async function activateHomeShortCircuitRule() {
   if (!chrome.declarativeNetRequest || !chrome.declarativeNetRequest.updateSessionRules) return;
@@ -989,8 +988,11 @@ void clearHomeShortCircuitRule();
 
 async function resolveWorkerId() {
   if (PINNED_WORKER_ID) return PINNED_WORKER_ID;
-  // Prioritaskan cookie rage_worker_id yang baru dipasang chrome-main-boot?workerId=N pada jendela ini
-  // agar tidak tertukar dengan nilai lama di chrome.storage.local hasil clone Chrome Utama.
+  try {
+    const stored = await chrome.storage.local.get('rageWorkerId');
+    const n = Number(stored && stored.rageWorkerId);
+    if (Number.isInteger(n) && n > 0) return n;
+  } catch {}
   try {
     const ck =
       (await chrome.cookies.get({ url: API_BASE_URL + '/', name: 'rage_worker_id' })) ||
@@ -1001,11 +1003,6 @@ async function resolveWorkerId() {
       await chrome.storage.local.set({ rageWorkerId: n }).catch(() => {});
       return n;
     }
-  } catch {}
-  try {
-    const stored = await chrome.storage.local.get('rageWorkerId');
-    const n = Number(stored && stored.rageWorkerId);
-    if (Number.isInteger(n) && n > 0) return n;
   } catch {}
   return 1;
 }
@@ -1277,7 +1274,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message.type === 'rage-bind-worker') {
     const wid = Number(message.workerId || 0);
     if (Number.isInteger(wid) && wid > 0) {
-      closingOnErrorUntil = 0;
       chrome.storage.local.set({ rageWorkerId: wid }).then(
         () => reply({ ok: true, workerId: wid }),
         () => reply({ ok: false })
@@ -1299,10 +1295,9 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
 
   if (message.type === 'rage-get-target') {
-    const closingOnError = Date.now() < closingOnErrorUntil;
     fetchActiveRageTarget()
-      .then((res) => reply({ ok: true, ...res, closingOnError }))
-      .catch(() => reply({ ok: false, target: null, closingOnError }));
+      .then((res) => reply({ ok: true, ...res }))
+      .catch(() => reply({ ok: false, target: null }));
     return true;
   }
 
@@ -1330,7 +1325,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message.type === 'rage-report-error') {
     (async () => {
       try {
-        closingOnErrorUntil = Date.now() + 15000;
         const wid = await resolveWorkerId();
         await fetchJson(API_BASE_URL + '/api/v1/registration/manual-error-signal', {
           method: 'POST',
@@ -2616,7 +2610,7 @@ if (chrome.cookies && chrome.cookies.onChanged) {
           stopped = true;
           void chrome.runtime.sendMessage({
             type: 'rage-report-error',
-            reason: 'Modal error: Please try again — tutup browser & ganti IP!',
+            reason: 'Modal error: Please try again — ganti IP & muat ulang tanpa tutup Chrome',
           });
         }
       } else {
@@ -2625,18 +2619,12 @@ if (chrome.cookies && chrome.cookies.onChanged) {
     } catch {}
   }, 1500);
 
-  // Sinkronisasi pergantian kandidat dari RAGE (mis. saat timeout di Mode A) agar tab otomatis reload,
-  // KECUALI jika baru saja melapor error Please try again (tunggu RAGE menutup browser, JANGAN refresh tab!).
+  // Sinkronisasi pergantian kandidat dari RAGE (mis. saat timeout / error) agar tab otomatis reload tanpa menutup browser!
   setInterval(async () => {
-    if (stopped) return;
     const activeCid = currentCandidateId();
     if (!activeCid) return;
     try {
       const resp = await chrome.runtime.sendMessage({ type: 'rage-get-target' });
-      if (resp && resp.closingOnError) {
-        stopped = true;
-        return;
-      }
       const nextCid = resp && resp.target && resp.target.candidateId;
       if (nextCid && nextCid !== activeCid) {
         stopped = true;
