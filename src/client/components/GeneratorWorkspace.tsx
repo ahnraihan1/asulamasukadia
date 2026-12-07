@@ -2299,6 +2299,19 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                 <div className="mt-1 text-[10px] font-mono text-emerald-400">
                   {batchState?.proxyTotalBlockedRequests ?? 0} req diblokir
                 </div>
+                {batchState?.proxyTopHosts && batchState.proxyTopHosts.length > 0 && (
+                  <div
+                    className="mt-1 truncate font-mono text-[9px] text-zinc-500"
+                    title={batchState.proxyTopHosts
+                      .map((h) => `${h.host}: ${formatProxyBytes(h.bytes)}`)
+                      .join('\n')}
+                  >
+                    {batchState.proxyTopHosts
+                      .slice(0, 2)
+                      .map((h) => `${h.host.replace(/^www\./, '')} ${formatProxyBytes(h.bytes)}`)
+                      .join(' · ')}
+                  </div>
+                )}
               </div>
             </div>
 

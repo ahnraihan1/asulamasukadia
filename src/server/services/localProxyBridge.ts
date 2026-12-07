@@ -19,6 +19,7 @@ export interface ProxyBridgeStats {
   upstreamPayloadBytes: number;
   proxiedRequests: number;
   blockedRequests: number;
+  topHosts?: Array<{ host: string; bytes: number }>;
 }
 
 export const DATA_SAVER_BLOCKED_EXACT = new Set<string>([
@@ -123,6 +124,31 @@ export const DATA_SAVER_BLOCKED_EXACT = new Set<string>([
   'premiumfeatures.roblox.com',
   'client-telemetry.roblox.com',
   'telemetry.roblox.com',
+  'ncs.roblox.com',
+  'chats.roblox.com',
+  // Google Chrome background services (Sync, Account, Web Store, SafeBrowsing, Autofill, Crashpad)
+  'www.google.com',
+  'google.com',
+  'accounts.google.com',
+  'ogs.google.com',
+  'play.google.com',
+  'apis.google.com',
+  'mtalk.google.com',
+  'android.clients.google.com',
+  'clients.google.com',
+  'crash2.googleapis.com',
+  'chromefeedcontentsuggestions-pa.googleapis.com',
+  'chromesyncpasswords-pa.googleapis.com',
+  'people-pa.googleapis.com',
+  'firebaselogging-pa.googleapis.com',
+  'waa-pa.googleapis.com',
+  'remoting-pa.googleapis.com',
+  'safebrowsing.google.com',
+  'sb-ssl.google.com',
+  'ssl.gstatic.com',
+  'www.gstatic.com',
+  'lh3.googleusercontent.com',
+  'chromewebstore.google.com',
   // OCSP / CRL / AIA PKI check hosts (hemat handshake TLS ekstra tanpa menyentuh JS/CAPTCHA)
   'ocsp.digicert.com',
   'ocsp2.digicert.com',
@@ -194,6 +220,11 @@ export const DATA_SAVER_BLOCKED_SUFFIXES = [
   '.i.lencr.org',
   '.nel.cloudflare.com',
   '.browser-intake-datadoghq.com',
+  '.gvt1.com',
+  '.gvt2.com',
+  '.withgoogle.com',
+  '.googleusercontent.com',
+  '.amazontrust.com',
 ];
 
 // Catatan keamanan CAPTCHA: JANGAN memblokir fonts.gstatic.com, fonts.googleapis.com, atau images.rbxcdn.com
@@ -459,6 +490,7 @@ export class LocalProxyBridge {
   private proxiedRequests = 0;
   private blockedRequests = 0;
   private directBypassNonRoblox = false;
+  private hostBytes = new Map<string, number>();
 
   private constructor(upstream: BridgeUpstreamConfig) {
     const u = new URL(
@@ -689,12 +721,23 @@ export class LocalProxyBridge {
     if (options.onChinaRedirect !== undefined) this.onChinaRedirect = options.onChinaRedirect;
   }
 
+  private addHostBytes(host: string, bytes: number): void {
+    if (!host || bytes <= 0) return;
+    if (this.hostBytes.size > 200 && !this.hostBytes.has(host)) return;
+    this.hostBytes.set(host, (this.hostBytes.get(host) ?? 0) + bytes);
+  }
+
   public getStats(): ProxyBridgeStats {
+    const topHosts = Array.from(this.hostBytes.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([host, bytes]) => ({ host, bytes }));
     return {
       bytesTransferred: this.bytesTransferred,
       upstreamPayloadBytes: this.upstreamPayloadBytes,
       proxiedRequests: this.proxiedRequests,
       blockedRequests: this.blockedRequests,
+      topHosts,
     };
   }
 
@@ -703,6 +746,7 @@ export class LocalProxyBridge {
     this.upstreamPayloadBytes = 0;
     this.proxiedRequests = 0;
     this.blockedRequests = 0;
+    this.hostBytes.clear();
   }
 
   public static async start(upstream: BridgeUpstreamConfig): Promise<LocalProxyBridge> {
@@ -1026,9 +1070,9 @@ export class LocalProxyBridge {
       }
 
       if (method === 'CONNECT') {
-        void this.forwardWithRetry(client, requestLine, rawHeaders, rest, true);
+        void this.forwardWithRetry(client, requestLine, rawHeaders, rest, true, targetHost);
       } else {
-        void this.forwardWithRetry(client, requestLine, rawHeaders, rest, false);
+        void this.forwardWithRetry(client, requestLine, rawHeaders, rest, false, targetHost);
       }
     };
 
@@ -1153,7 +1197,8 @@ export class LocalProxyBridge {
     requestLine: string,
     rawHeaders: string[],
     rest: Buffer,
-    isConnect: boolean
+    isConnect: boolean,
+    targetHost = ''
   ): Promise<void> {
     // Jika sesi sticky belum ter-pin di awal pembukaan tab, pastikan request paralel lainnya menunggu
     // koneksi pertama berhasil menentukan & mengunci token ;sessid yang hidup agar IP tidak terpecah.
@@ -1212,14 +1257,17 @@ export class LocalProxyBridge {
             return;
           }
           this.proxiedRequests++;
-          this.bytesTransferred +=
-            Buffer.byteLength(reqHead, 'latin1') + rest.length + respBuffer.length;
+          const initBytes = Buffer.byteLength(reqHead, 'latin1') + rest.length + respBuffer.length;
+          this.bytesTransferred += initBytes;
+          this.addHostBytes(targetHost, initBytes);
           upstream.on('data', (c: Buffer) => {
             this.bytesTransferred += c.length;
             this.upstreamPayloadBytes += c.length;
+            this.addHostBytes(targetHost, c.length);
           });
           client.on('data', (c: Buffer) => {
             this.bytesTransferred += c.length;
+            this.addHostBytes(targetHost, c.length);
           });
           client.write(respBuffer);
           if (isConnect && rest.length) {

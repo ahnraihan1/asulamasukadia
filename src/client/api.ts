@@ -321,6 +321,7 @@ export interface BatchRunState {
   updatedAt: string | null;
   proxyTotalBytes?: number;
   proxyTotalBlockedRequests?: number;
+  proxyTopHosts?: Array<{ host: string; bytes: number }>;
 }
 
 export interface DiscordStockStatus {

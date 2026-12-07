@@ -156,6 +156,106 @@ const CHROME_WORKER_RESET_ENTRIES = [
   'Last Tabs',
 ];
 
+function getDirTotalSizeBytes(dirPath: string, maxFiles = 2000): number {
+  if (!fs.existsSync(dirPath)) return 0;
+  let total = 0;
+  let count = 0;
+  try {
+    for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      if (++count > maxFiles) break;
+      const full = path.join(dirPath, entry.name);
+      try {
+        if (entry.isFile()) {
+          total += fs.statSync(full).size;
+        }
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    return 0;
+  }
+  return total;
+}
+
+/**
+ * Mengisi HTTP disk cache (`Default/Cache/Cache_Data`) untuk worker yang masih dingin (< 2 MB)
+ * secara atomik dari worker saudara yang sudah hangat atau Chrome Utama (maks 150 MB),
+ * HANYA file cache statis (0 cookie, 0 history) agar 15 worker tidak mengunduh ulang aset statis 15x.
+ */
+function seedWorkerHttpCacheIfEmpty(workerProfileDir: string, sourceProfileDir: string): boolean {
+  const targetCacheData = path.join(workerProfileDir, 'Default', 'Cache', 'Cache_Data');
+  if (getDirTotalSizeBytes(targetCacheData) >= 2 * 1024 * 1024) {
+    return false;
+  }
+
+  const candidateCacheDirs: string[] = [];
+  const parentDir = path.dirname(workerProfileDir);
+  const selfName = path.basename(workerProfileDir);
+  try {
+    if (fs.existsSync(parentDir)) {
+      for (const entry of fs.readdirSync(parentDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name === selfName) continue;
+        if (!entry.name.startsWith('chrome_main_sync_worker_')) continue;
+        candidateCacheDirs.push(path.join(parentDir, entry.name, 'Default', 'Cache', 'Cache_Data'));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  candidateCacheDirs.push(path.join(sourceProfileDir, 'Cache', 'Cache_Data'));
+
+  const minBytes = 2 * 1024 * 1024;
+  const maxBytes = 150 * 1024 * 1024;
+
+  for (const srcCacheData of candidateCacheDirs) {
+    const sz = getDirTotalSizeBytes(srcCacheData);
+    if (sz < minBytes || sz > maxBytes) continue;
+    if (!fs.existsSync(path.join(srcCacheData, 'index'))) continue;
+
+    const tmpDir = path.join(
+      workerProfileDir,
+      'Default',
+      'Cache',
+      `.seed_tmp_${process.pid}_${Date.now()}`
+    );
+    try {
+      fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+      const entries = fs.readdirSync(srcCacheData, { withFileTypes: true });
+      let copiedOk = true;
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        if (entry.name === 'LOCK' || entry.name === 'LOG' || entry.name === 'LOG.old') continue;
+        try {
+          fs.copyFileSync(path.join(srcCacheData, entry.name), path.join(tmpDir, entry.name));
+        } catch {
+          // Jika file inti Blockfile cache sedang terkunci Chrome yang berjalan, batalkan seed dari sumber ini
+          if (entry.name === 'index' || /^data_\d+$/.test(entry.name)) {
+            copiedOk = false;
+            break;
+          }
+        }
+      }
+      if (!copiedOk) {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        continue;
+      }
+      if (fs.existsSync(targetCacheData)) {
+        fs.rmSync(targetCacheData, { recursive: true, force: true });
+      }
+      fs.renameSync(tmpDir, targetCacheData);
+      return true;
+    } catch {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return false;
+}
+
 function wipeChromeWorkerBrowsingHistoryKeepCache(workerProfileDir: string): void {
   const targetDefault = path.join(workerProfileDir, 'Default');
   if (!fs.existsSync(targetDefault)) return;
@@ -321,6 +421,9 @@ export function cloneChromeMainProfileToWorker(params: {
       stats.skippedLockedFiles.push(entry.name);
     }
   }
+
+  // Jika worker ini masih dingin (belum punya HTTP disk cache), seed sekali dari worker hangat / Chrome Utama
+  seedWorkerHttpCacheIfEmpty(workerProfileDir, sourceProfileDir);
 
   try {
     fs.writeFileSync(
@@ -636,6 +739,7 @@ function buildChromeMainDataSaverRulesJson(): string {
             'ephemeralcounters.api.roblox.com',
             'metrics.roblox.com',
             'lms.roblox.com',
+            'ncs.roblox.com',
             'badges.roblox.com',
             'groups.roblox.com',
             'inventory.roblox.com',
@@ -750,9 +854,9 @@ export function ensureChromeMainAutofillExtension(
     name: validWorkerId
       ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
       : 'Roblox Form Autofill — RAGE Chrome Utama',
-    version: '2.0.5',
+    version: '2.0.6',
     description:
-      'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy setara Camoufox (DNR + /home 0-byte short-circuit).',
+      'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Super Irit (DNR + blokir ncs/telemetri + /home 0-byte).',
     permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
     minimum_chrome_version: '102',
     host_permissions: ['<all_urls>'],
