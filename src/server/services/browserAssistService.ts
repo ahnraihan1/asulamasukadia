@@ -354,6 +354,13 @@ interface ParsedProxy {
 export class BrowserAssistService {
   private static readonly MAX_SESSIONS_CACHE = 500;
   private static readonly MAX_BATCH_PREVIEW_LINES = 200;
+  private static readonly MAX_IMMUTABLE_STATIC_CACHE_ENTRIES = 260;
+  private static readonly MAX_IMMUTABLE_STATIC_CACHE_BYTES = 80 * 1024 * 1024;
+  private static immutableStaticAssetCache = new Map<
+    string,
+    { contentType: string; acao: string; body: Buffer }
+  >();
+  private static immutableStaticAssetCacheBytes = 0;
   private static sessions = new Map<string, AssistedSessionStatus>();
   private static batchRegisteredLinesFull: string[] = [];
   private static activeContexts = new Map<string, BrowserContext>();
@@ -4608,6 +4615,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       const page = context.pages()[0] || (await context.newPage());
 
       if (dataSaver) {
+        await context.addInitScript(buildStripDecorativeBgInitScript()).catch(() => {});
         await context
           .route('**/*', async (route) => {
             try {
@@ -4638,9 +4646,66 @@ akan otomatis memuat semua ekstensi yang ada di sini.
                   body: TRANSPARENT_1X1_GIF_BUFFER,
                 });
               }
-              const host = new URL(reqUrl).hostname;
+              const host = new URL(reqUrl).hostname.toLowerCase();
               if (isBlockedByDataSaver(host, { dataSaver: true, blockHeavyMedia })) {
                 return route.abort();
+              }
+              // Cache lokal bersama khusus bundle aset statis publik ber-hash (js/css/font)
+              // agar profil PUR baru tidak mengunduh ulang ~5 MB JS/CSS lewat proxy di setiap akun!
+              if (
+                req.method() === 'GET' &&
+                (host === 'js.rbxcdn.com' ||
+                  host === 'css.rbxcdn.com' ||
+                  host === 'cdn.foundation.roblox.com')
+              ) {
+                const cached = this.immutableStaticAssetCache.get(reqUrl);
+                if (cached) {
+                  return route.fulfill({
+                    status: 200,
+                    contentType: cached.contentType,
+                    headers: {
+                      'access-control-allow-origin': cached.acao,
+                      'cache-control': 'public, max-age=31536000, immutable',
+                    },
+                    body: cached.body,
+                  });
+                }
+                try {
+                  const resp = await route.fetch();
+                  const status = resp.status();
+                  const respHeaders = resp.headers();
+                  const contentType =
+                    respHeaders['content-type'] ||
+                    (host === 'css.rbxcdn.com'
+                      ? 'text/css; charset=utf-8'
+                      : host === 'cdn.foundation.roblox.com'
+                        ? 'font/woff2'
+                        : 'application/javascript; charset=utf-8');
+                  const acao = respHeaders['access-control-allow-origin'] || '*';
+                  const body = await resp.body();
+                  if (
+                    status === 200 &&
+                    body.length > 0 &&
+                    body.length <= 5 * 1024 * 1024 &&
+                    this.immutableStaticAssetCache.size < this.MAX_IMMUTABLE_STATIC_CACHE_ENTRIES &&
+                    this.immutableStaticAssetCacheBytes + body.length <=
+                      this.MAX_IMMUTABLE_STATIC_CACHE_BYTES
+                  ) {
+                    this.immutableStaticAssetCache.set(reqUrl, { contentType, acao, body });
+                    this.immutableStaticAssetCacheBytes += body.length;
+                  }
+                  return route.fulfill({
+                    status,
+                    contentType,
+                    headers: {
+                      'access-control-allow-origin': acao,
+                      'cache-control': 'public, max-age=31536000, immutable',
+                    },
+                    body,
+                  });
+                } catch {
+                  return route.continue();
+                }
               }
             } catch {
               // ignore non-standard URL
