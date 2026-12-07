@@ -458,6 +458,7 @@ export class LocalProxyBridge {
   private upstreamPayloadBytes = 0;
   private proxiedRequests = 0;
   private blockedRequests = 0;
+  private directBypassNonRoblox = false;
 
   private constructor(upstream: BridgeUpstreamConfig) {
     const u = new URL(
@@ -1019,6 +1020,11 @@ export class LocalProxyBridge {
         return;
       }
 
+      if (this.directBypassNonRoblox && !this.isRobloxOrAntibotHost(targetHost)) {
+        this.forwardDirect(client, requestLine, rawHeaders, rest, method === 'CONNECT');
+        return;
+      }
+
       if (method === 'CONNECT') {
         void this.forwardWithRetry(client, requestLine, rawHeaders, rest, true);
       } else {
@@ -1027,6 +1033,119 @@ export class LocalProxyBridge {
     };
 
     client.on('data', onData);
+  }
+
+  /**
+   * Saat `enabled = true` (fase persiapan ekstensi Chrome sebelum masuk halaman registrasi Roblox),
+   * traffic non-Roblox/non-antibot diteruskan DIRECT tanpa memakai jaringan proxy.
+   * Domain Roblox / Arkose / FunCaptcha / PerimeterX TETAP dikunci wajib lewat proxy (anti bocor IP asli).
+   */
+  public setDirectBypassNonRoblox(enabled: boolean): void {
+    this.directBypassNonRoblox = Boolean(enabled);
+  }
+
+  private isRobloxOrAntibotHost(hostname: string): boolean {
+    const h = hostname.trim().toLowerCase();
+    if (!h) return false;
+    return (
+      h === 'roblox.com' ||
+      h.endsWith('.roblox.com') ||
+      h === 'roblox.cn' ||
+      h.endsWith('.roblox.cn') ||
+      h === 'rbxcdn.com' ||
+      h.endsWith('.rbxcdn.com') ||
+      h === 'arkoselabs.com' ||
+      h.endsWith('.arkoselabs.com') ||
+      h === 'funcaptcha.com' ||
+      h.endsWith('.funcaptcha.com') ||
+      h === 'px-cloud.net' ||
+      h.endsWith('.px-cloud.net') ||
+      h === 'px-cdn.net' ||
+      h.endsWith('.px-cdn.net') ||
+      h === 'perimeterx.net' ||
+      h.endsWith('.perimeterx.net')
+    );
+  }
+
+  private forwardDirect(
+    client: net.Socket,
+    requestLine: string,
+    rawHeaders: string[],
+    rest: Buffer,
+    isConnect: boolean
+  ): void {
+    let host = '';
+    let port = isConnect ? 443 : 80;
+    const parts = requestLine.split(/\s+/);
+    const method = parts[0] || 'GET';
+    const rawTarget = parts[1] || '';
+    const httpVer = parts[2] || 'HTTP/1.1';
+
+    if (isConnect) {
+      const idx = rawTarget.lastIndexOf(':');
+      if (idx > 0) {
+        host = rawTarget.slice(0, idx).replace(/^\[|\]$/g, '');
+        const p = Number(rawTarget.slice(idx + 1));
+        if (Number.isInteger(p) && p > 0) port = p;
+      } else {
+        host = rawTarget;
+      }
+    } else {
+      try {
+        const parsed = new URL(rawTarget);
+        host = parsed.hostname;
+        port = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
+      } catch {
+        const hostHdr = rawHeaders.find((h) => /^host:/i.test(h)) || '';
+        const val = hostHdr.slice(5).trim();
+        const idx = val.lastIndexOf(':');
+        if (idx > 0) {
+          host = val.slice(0, idx);
+          port = Number(val.slice(idx + 1)) || 80;
+        } else {
+          host = val;
+        }
+      }
+    }
+
+    if (!host) {
+      if (!client.destroyed) client.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      return;
+    }
+
+    const upstream = net.connect(port, host);
+    upstream.setTimeout(15_000, () => upstream.destroy());
+    upstream.once('error', () => {
+      if (!client.destroyed) client.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+    });
+    client.once('error', () => upstream.destroy());
+    client.once('close', () => upstream.destroy());
+
+    upstream.once('connect', () => {
+      if (client.destroyed) {
+        upstream.destroy();
+        return;
+      }
+      if (isConnect) {
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (rest.length > 0) upstream.write(rest);
+      } else {
+        let originPath = rawTarget;
+        try {
+          const parsed = new URL(rawTarget);
+          originPath = `${parsed.pathname || '/'}${parsed.search || ''}`;
+        } catch {
+          // already origin-form
+        }
+        const filteredHeaders = rawHeaders.filter(
+          (h) => !/^proxy-connection:/i.test(h) && !/^proxy-authorization:/i.test(h)
+        );
+        upstream.write(`${method} ${originPath} ${httpVer}\r\n${filteredHeaders.join('\r\n')}\r\n\r\n`);
+        if (rest.length > 0) upstream.write(rest);
+      }
+      client.pipe(upstream);
+      upstream.pipe(client);
+    });
   }
 
   private async forwardWithRetry(

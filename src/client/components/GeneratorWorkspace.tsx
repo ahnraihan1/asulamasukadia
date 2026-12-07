@@ -104,6 +104,10 @@ interface GeneratorWorkspaceProps {
   setChromeFingerprintHeadless: (v: boolean) => void;
   chromeFingerprintCompactApp: boolean;
   setChromeFingerprintCompactApp: (v: boolean) => void;
+  chromeManualAutofillMode: 'RAGE_ADAPTED' | 'MAIN_CHROME_RAW' | 'RAGE_ADAPTED_CLOSE';
+  setChromeManualAutofillMode: (v: 'RAGE_ADAPTED' | 'MAIN_CHROME_RAW' | 'RAGE_ADAPTED_CLOSE') => void;
+  chromeManualNoDebugPort: boolean;
+  setChromeManualNoDebugPort: (v: boolean) => void;
   installingCamoufox: boolean;
   onInstallCamoufox: (replace?: boolean) => void;
   openingCamoufoxSetup: boolean;
@@ -118,6 +122,7 @@ interface GeneratorWorkspaceProps {
   chromeExtInfo: ChromeExtensionInfo | null;
   syncingChromeExt: boolean;
   onSyncChromeExtensions: () => void;
+  onOpenChromeMainSetup?: () => void;
   resettingWorkerProfiles?: boolean;
   onResetWorkerProfiles: () => void;
   manualBookmarkletHref: string;
@@ -229,6 +234,10 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setChromeFingerprintHeadless,
     chromeFingerprintCompactApp,
     setChromeFingerprintCompactApp,
+    chromeManualAutofillMode,
+    setChromeManualAutofillMode,
+    chromeManualNoDebugPort,
+    setChromeManualNoDebugPort,
     installingCamoufox,
     onInstallCamoufox,
     openingCamoufoxSetup,
@@ -243,6 +252,7 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     chromeExtInfo,
     syncingChromeExt,
     onSyncChromeExtensions,
+    onOpenChromeMainSetup,
     resettingWorkerProfiles,
     onResetWorkerProfiles,
     manualBookmarkletHref,
@@ -641,7 +651,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                         ? `FP CHROMIUM C++ (${fingerprintChromiumHeadless ? 'Headless' : 'Headed'} • GeoIP ${fingerprintChromiumUseGeoIp ? 'ON' : 'OFF'})`
                         : browserVariant === 'CHROME_FINGERPRINT'
                           ? `CHROME FP (${chromeFingerprintHeadless ? 'Headless' : 'Headed'} • GeoIP ${chromeFingerprintUseGeoIp ? 'ON' : 'OFF'})`
-                          : browserVariant}{' '}
+                          : browserVariant === 'CHROME_MANUAL'
+                            ? 'GOOGLE CHROME UTAMA (Persistent Loop • Tanpa Tutup Browser)'
+                            : browserVariant}{' '}
                     &bull;{' '}
                     {(browserVariant === 'CAMOUFOX_MANUAL' && camoufoxHeadless) ||
                     (browserVariant === 'FINGERPRINT_CHROMIUM' && fingerprintChromiumHeadless) ||
@@ -684,6 +696,9 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   >
                     <option value="FIREFOX_MANUAL">
                       Mozilla Firefox Utama — MANUAL tanpa otomasi (CAPTCHA lolos, disarankan)
+                    </option>
+                    <option value="CHROME_MANUAL">
+                      Google Chrome Utama — MANUAL Persistent Loop (Ekstensi Autofill, tanpa tutup browser)
                     </option>
                     <option value="CAMOUFOX_MANUAL">
                       Camoufox — Anti-Detect C++ + GeoIP (Fitur sama Firefox Utama, Headed/Headless)
@@ -1094,8 +1109,142 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                   </div>
                 )}
 
+                {/* Google Chrome Utama (CHROME_MANUAL) Persistent Loop Panel */}
+                {browserVariant === 'CHROME_MANUAL' && (
+                  <div className="rounded-xl border border-sky-500/35 bg-sky-950/20 p-3.5 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sky-200 flex items-center gap-1.5">
+                          <Chrome className="h-3.5 w-3.5 text-sky-400" />
+                          <span>Google Chrome Utama — Persistent Loop (Tanpa Tutup Browser)</span>
+                        </div>
+                        <div className="font-mono text-[10px] text-zinc-400 truncate mt-0.5">
+                          {chromeExtInfo?.runtime?.chromeInstalled
+                            ? `Terdeteksi Google Chrome ${chromeExtInfo.runtime.chromeVersion || ''} • ${chromeExtInfo.runtime.chromeExecutablePath}`
+                            : chromeExtInfo?.runtime?.edgeInstalled
+                              ? 'Google Chrome tidak ditemukan — fallback Microsoft Edge'
+                              : 'Google Chrome belum terdeteksi di mesin ini.'}
+                        </div>
+                      </div>
+                      {onOpenChromeMainSetup && (
+                        <button
+                          type="button"
+                          onClick={onOpenChromeMainSetup}
+                          className="rounded-lg border border-sky-400/50 bg-sky-500/20 px-2.5 py-1 font-mono text-[11px] font-bold text-sky-100 hover:bg-sky-500/30 cursor-pointer"
+                        >
+                          SETUP EKSTENSI CHROME
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="space-y-2 rounded-lg border border-sky-500/25 bg-zinc-950/65 p-2.5">
+                      <div className="font-mono text-[11px] font-semibold text-sky-200">
+                        Pilih Mode Ekstensi Autofill (Clone Penuh Chrome Utama):
+                      </div>
+                      <label className="flex items-start gap-2 font-mono text-[11px] text-zinc-200 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="chrome-manual-autofill-mode"
+                          value="RAGE_ADAPTED"
+                          checked={chromeManualAutofillMode === 'RAGE_ADAPTED'}
+                          onChange={() => setChromeManualAutofillMode('RAGE_ADAPTED')}
+                          className="mt-0.5 accent-sky-400"
+                        />
+                        <span>
+                          <strong className="text-emerald-300">
+                            Mode A — Autofill Adaptasi RAGE (V1 + V2, Disarankan)
+                          </strong>
+                          <span className="block text-[10px] text-zinc-400">
+                            Clone penuh History, Bookmarks, Cookies &amp; seluruh ekstensi Chrome Utama Anda + memakai ekstensi <code>Roblox Form Autofill — RAGE</code> (support form V1 &amp; V2, ambil username/password/proxy RAGE &amp; simpan otomatis ke Vault).
+                          </span>
+                        </span>
+                      </label>
+                      <label className="flex items-start gap-2 font-mono text-[11px] text-zinc-200 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="chrome-manual-autofill-mode"
+                          value="MAIN_CHROME_RAW"
+                          checked={chromeManualAutofillMode === 'MAIN_CHROME_RAW'}
+                          onChange={() => setChromeManualAutofillMode('MAIN_CHROME_RAW')}
+                          className="mt-0.5 accent-amber-400"
+                        />
+                        <span>
+                          <strong className="text-amber-300">
+                            Mode B — Ekstensi Mentah Chrome Utama / Teman Apa Adanya (Persistent)
+                          </strong>
+                          <span className="block text-[10px] text-zinc-400">
+                            Clone penuh History, Bookmarks, Cookies &amp; memuat 100% ekstensi Chrome Utama Anda apa adanya (termasuk ekstensi Unpacked Developer Mode seperti <code>roblox-autofill</code> teman) tanpa ekstensi adaptasi RAGE, browser tetap terbuka antar-akun.
+                          </span>
+                        </span>
+                      </label>
+                      <label className="flex items-start gap-2 font-mono text-[11px] text-zinc-200 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="chrome-manual-autofill-mode"
+                          value="RAGE_ADAPTED_CLOSE"
+                          checked={chromeManualAutofillMode === 'RAGE_ADAPTED_CLOSE'}
+                          onChange={() => setChromeManualAutofillMode('RAGE_ADAPTED_CLOSE')}
+                          className="mt-0.5 accent-cyan-400"
+                        />
+                        <span>
+                          <strong className="text-cyan-300">
+                            Mode C — Autofill RAGE (V1 + V2) &amp; Tutup Browser Setelah Selesai 1 Akun
+                          </strong>
+                          <span className="block text-[10px] text-zinc-400">
+                            Clone penuh Chrome Utama + History worker tetap dijaga permanen (tidak dihapus), tetapi jendela Chrome ditutup &amp; dibuka ulang setiap selesai 1 akun (seperti sistem Firefox Utama sebelumnya).
+                          </span>
+                        </span>
+                      </label>
+                      <label className="flex items-start gap-2 pt-1.5 border-t border-sky-500/20 font-mono text-[11px] text-sky-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={chromeManualNoDebugPort}
+                          onChange={(e) => setChromeManualNoDebugPort(e.target.checked)}
+                          className="mt-0.5 accent-sky-400"
+                        />
+                        <span>
+                          <strong>Chrome Murni Tanpa Remote Debugging Port</strong>{' '}
+                          <span className="block text-[10px] text-zinc-400">
+                            Membuka Google Chrome 100% normal tanpa flag <code>--remote-debugging-port</code> &amp; <code>--enable-unsafe-extension-debugging</code> (ekstensi Chrome Web Store seperti OMOcaptcha tetap aktif dari profil clone; ekstensi unpacked tidak auto-load dan bisa dipasang manual di jendela worker jika diperlukan).
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+
+                    <div className="rounded-lg border border-sky-500/20 bg-zinc-950/55 px-2.5 py-2 font-mono text-[10px] text-zinc-300 leading-relaxed space-y-1">
+                      <div>
+                        • <strong>Full Clone / Split Chrome Utama + History Permanen:</strong> profil Chrome Utama Anda (<code>History</code>, <code>Bookmarks</code>, <code>Favicons</code>, <code>Cookies</code>, <code>Local Storage</code>, &amp; seluruh ekstensi Store + Unpacked) di-clone ke tiap worker. <strong>History tiap worker TIDAK pernah dihapus</strong> (antar-akun hanya menghapus cookie lokal Roblox tanpa logout server).
+                      </div>
+                      <div>
+                        • <strong>Tips Clone Awal:</strong> tutup Google Chrome Utama sebentar saat pertama kali clone/sync agar file <code>History</code> &amp; <code>Cookies</code> Windows tidak terkunci.
+                      </div>
+                      <div>
+                        • <strong>Webhook RAGE (untuk Mode B / ekstensi asli teman):</strong>{' '}
+                        <code className="text-emerald-300 break-all">
+                          {chromeExtInfo?.chromeMainWebhookUrl || 'http://127.0.0.1:4000/api/v1/registration/chrome-extension-webhook'}
+                        </code>{' '}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const wh =
+                              chromeExtInfo?.chromeMainWebhookUrl ||
+                              'http://127.0.0.1:4000/api/v1/registration/chrome-extension-webhook';
+                            void navigator.clipboard.writeText(wh);
+                            onNotify('success', 'URL Webhook RAGE disalin! Tempel di popup ekstensi roblox-autofill jika memakai Mode B.');
+                          }}
+                          className="ml-1 inline-flex items-center gap-1 rounded border border-emerald-500/40 px-1.5 py-0.5 text-[10px] text-emerald-200 hover:bg-emerald-900/40 cursor-pointer"
+                        >
+                          <Copy className="h-2.5 w-2.5" />
+                          SALIN WEBHOOK
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Chrome Extension Auto-Sync & Drop-in Custom Folder Panel */}
                 {(browserVariant === 'CHROME' ||
+                  browserVariant === 'CHROME_MANUAL' ||
                   browserVariant === 'CHROME_FINGERPRINT' ||
                   browserVariant === 'FINGERPRINT_CHROMIUM' ||
                   browserVariant === 'EDGE' ||
@@ -1121,7 +1270,16 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                         <div>
                           Terdeteksi <strong>{chromeExtInfo.extensions.length} ekstensi</strong>:{' '}
                           {chromeExtInfo.extensions
-                            .map((e) => `${e.name} (${e.version}${e.source === 'CUSTOM_DIR' ? ' • Drop-in' : ''})`)
+                            .map(
+                              (e) =>
+                                `${e.name} (${e.version}${
+                                  e.source === 'CUSTOM_DIR'
+                                    ? ' • Drop-in'
+                                    : e.source === 'CHROME_UNPACKED'
+                                      ? ' • Unpacked Chrome'
+                                      : ''
+                                })`
+                            )
                             .join(', ')}
                         </div>
                       ) : (

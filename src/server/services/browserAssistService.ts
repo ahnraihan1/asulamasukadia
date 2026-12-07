@@ -98,6 +98,17 @@ import {
 } from './robloxFormFiller.js';
 import { CamoufoxService, CamoufoxStatus, resolveProxyExitIp } from './camoufoxService.js';
 import {
+  ChromeManualAutofillMode,
+  cloneChromeMainProfileToWorker,
+  closeChromeMainProcess,
+  ensureChromeMainAutofillExtension,
+  getChromeMainAutofillExtensionDir,
+  openChromeMainExtensionSetupWindow,
+  openChromeMainNormally,
+  OpenedChromeManualHandle,
+  registerChromeMainBootToken,
+} from './chromeMainManualService.js';
+import {
   applyChromeFingerprintAndResetSession,
   buildChromeCdpUserAgentOverride,
   buildChromeFingerprintInitScript,
@@ -118,7 +129,7 @@ export interface DetectedChromeExtension {
   name: string;
   version: string;
   path: string;
-  source: 'CHROME_PROFILE' | 'CUSTOM_DIR';
+  source: 'CHROME_PROFILE' | 'CHROME_UNPACKED' | 'CUSTOM_DIR';
 }
 
 export interface ChromeExtensionInfo {
@@ -127,6 +138,8 @@ export interface ChromeExtensionInfo {
   customExtensionsDir: string;
   extensions: DetectedChromeExtension[];
   runtime?: ChromeRuntimeStatus;
+  chromeMainExtensionDir?: string;
+  chromeMainWebhookUrl?: string;
 }
 
 const CHROME_BUILTIN_EXTENSION_IDS = new Set([
@@ -175,6 +188,7 @@ function resolveChromeExtensionName(
 
 export type BrowserVariant =
   | 'CHROME'
+  | 'CHROME_MANUAL'
   | 'CHROME_FINGERPRINT'
   | 'FINGERPRINT_CHROMIUM'
   | 'EDGE'
@@ -234,6 +248,8 @@ export interface BatchRegistrationConfig {
   chromeFingerprintUseGeoIp?: boolean;
   chromeFingerprintHeadless?: boolean;
   chromeFingerprintCompactApp?: boolean;
+  chromeManualAutofillMode?: ChromeManualAutofillMode;
+  chromeManualNoDebugPort?: boolean;
   useProxy: boolean;
   proxyList: string[];
   proxyDataSaver?: boolean;
@@ -323,8 +339,27 @@ export class BrowserAssistService {
     number,
     { handle: OpenedFingerprintChromiumHandle; profileDir: string }
   >();
+  private static persistentChromeManualHandles = new Map<
+    number,
+    {
+      handle: OpenedChromeManualHandle;
+      profileDir: string;
+      proxyUrl: string | null;
+      autofillMode: ChromeManualAutofillMode;
+      noDebugPort: boolean;
+    }
+  >();
   private static manualHomeRedirectSignals = new Map<number, number>();
-  private static manualCapturedCookies = new Map<number, { at: number; cookie: string }>();
+  private static manualCapturedCookies = new Map<
+    number,
+    {
+      at: number;
+      cookie: string;
+      robloxUserId?: string | null;
+      robloxUsername?: string | null;
+      password?: string | null;
+    }
+  >();
   private static manualErrorSignals = new Map<number, { at: number; reason: string }>();
   private static homeSignalWaiters = new Map<number, Set<() => void>>();
   private static launchActiveCount = 0;
@@ -378,12 +413,26 @@ export class BrowserAssistService {
     }
   }
 
-  public static notifyManualCookieCaptured(workerId: number | undefined, cookie: string): boolean {
+  public static notifyManualCookieCaptured(
+    workerId: number | undefined,
+    cookie: string,
+    meta?: {
+      robloxUserId?: string | null;
+      robloxUsername?: string | null;
+      password?: string | null;
+    }
+  ): boolean {
     const clean = cookie.trim();
     if (clean.length <= 20) return false;
     const now = Date.now();
     const key = workerId && workerId > 0 ? workerId : 0;
-    this.manualCapturedCookies.set(key, { at: now, cookie: clean });
+    this.manualCapturedCookies.set(key, {
+      at: now,
+      cookie: clean,
+      robloxUserId: meta?.robloxUserId ?? null,
+      robloxUsername: meta?.robloxUsername ?? null,
+      password: meta?.password ?? null,
+    });
 
     const waiters = this.homeSignalWaiters.get(key);
     if (waiters && waiters.size > 0) {
@@ -402,24 +451,110 @@ export class BrowserAssistService {
     return true;
   }
 
-  public static consumeManualCapturedCookie(
+  public static consumeManualCapturedCookieRecord(
     workerId: number,
     sinceMs: number,
     allowGlobalFallback = false
-  ): string | null {
+  ): {
+    cookie: string;
+    robloxUserId?: string | null;
+    robloxUsername?: string | null;
+    password?: string | null;
+  } | null {
     const exact = this.manualCapturedCookies.get(workerId);
     if (exact && exact.at >= sinceMs) {
       this.manualCapturedCookies.delete(workerId);
-      return exact.cookie;
+      return {
+        cookie: exact.cookie,
+        robloxUserId: exact.robloxUserId ?? null,
+        robloxUsername: exact.robloxUsername ?? null,
+        password: exact.password ?? null,
+      };
     }
     if (allowGlobalFallback) {
       const globalSig = this.manualCapturedCookies.get(0);
       if (globalSig && globalSig.at >= sinceMs) {
         this.manualCapturedCookies.delete(0);
-        return globalSig.cookie;
+        return {
+          cookie: globalSig.cookie,
+          robloxUserId: globalSig.robloxUserId ?? null,
+          robloxUsername: globalSig.robloxUsername ?? null,
+          password: globalSig.password ?? null,
+        };
       }
     }
     return null;
+  }
+
+  public static consumeManualCapturedCookie(
+    workerId: number,
+    sinceMs: number,
+    allowGlobalFallback = false
+  ): string | null {
+    return (
+      this.consumeManualCapturedCookieRecord(workerId, sinceMs, allowGlobalFallback)?.cookie ?? null
+    );
+  }
+
+  /**
+   * Menerima payload webhook dari ekstensi `roblox-autofill` (`{ content: "username:password:cookie" }`)
+   * dan menyalurkannya langsung ke worker `CHROME_MANUAL` yang aktif (atau menyimpannya via cookie signal).
+   */
+  public static notifyChromeExtensionWebhookLine(
+    rawLine: string,
+    explicitWorkerId?: number
+  ): { accepted: boolean; workerId: number; username: string | null } {
+    const line = String(rawLine || '').trim();
+    const first = line.indexOf(':');
+    const second = first > 0 ? line.indexOf(':', first + 1) : -1;
+    if (first <= 0 || second <= first + 1) {
+      return { accepted: false, workerId: 0, username: null };
+    }
+    const username = line.slice(0, first).trim();
+    const password = line.slice(first + 1, second);
+    const cookie = line.slice(second + 1).trim();
+    if (!username || !password || cookie.length <= 20) {
+      return { accepted: false, workerId: 0, username: null };
+    }
+
+    let targetWid =
+      explicitWorkerId && Number.isInteger(explicitWorkerId) && explicitWorkerId > 0
+        ? explicitWorkerId
+        : 0;
+    if (!targetWid) {
+      const lowerU = username.toLowerCase();
+      for (const [wid, t] of this.activeAutofillTargets.entries()) {
+        if (t.username.toLowerCase() === lowerU) {
+          targetWid = wid;
+          break;
+        }
+      }
+    }
+    if (!targetWid && this.activeAutofillTargets.size === 1) {
+      targetWid = Array.from(this.activeAutofillTargets.keys())[0];
+    }
+
+    const accepted = this.notifyManualCookieCaptured(targetWid, cookie, {
+      robloxUsername: username,
+      password,
+    });
+    if (accepted) {
+      this.notifyManualHomeRedirect(targetWid);
+    }
+    return { accepted, workerId: targetWid, username };
+  }
+
+  public static openChromeMainSetupWindow(): { extensionDir: string; executableLabel: string } {
+    const apiBase = `http://127.0.0.1:${env.PORT || 4000}`;
+    return openChromeMainExtensionSetupWindow(apiBase);
+  }
+
+  public static async closeAllPersistentChromeManualWorkers(): Promise<void> {
+    const entries = Array.from(this.persistentChromeManualHandles.values());
+    this.persistentChromeManualHandles.clear();
+    await Promise.all(
+      entries.map((entry) => closeChromeMainProcess(entry.handle, entry.profileDir).catch(() => {}))
+    );
   }
 
   public static notifyManualHomeRedirect(workerId?: number): void {
@@ -1183,6 +1318,7 @@ export class BrowserAssistService {
     workerId: number
   ):
     | 'CHROME'
+    | 'CHROME_MANUAL'
     | 'CHROME_FINGERPRINT'
     | 'FINGERPRINT_CHROMIUM'
     | 'EDGE'
@@ -1205,6 +1341,7 @@ export class BrowserAssistService {
   public static prepareWorkerProfileDir(
     variant:
       | 'CHROME'
+      | 'CHROME_MANUAL'
       | 'CHROME_FINGERPRINT'
       | 'FINGERPRINT_CHROMIUM'
       | 'EDGE'
@@ -1440,6 +1577,63 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           // ignore scan error
         }
       }
+
+      // Deteksi juga semua ekstensi Unpacked (Developer Mode, location === 4) yang terpasang di Chrome Utama
+      // dari Secure Preferences / Preferences agar ikut ter-clone & otomatis dimuat ke tiap worker CHROME_MANUAL!
+      const seenUnpackedPaths = new Set<string>();
+      for (const prefFile of ['Secure Preferences', 'Preferences']) {
+        const prefPath = path.join(defProf, prefFile);
+        if (!fs.existsSync(prefPath)) continue;
+        try {
+          const parsed = JSON.parse(fs.readFileSync(prefPath, 'utf8')) as {
+            extensions?: {
+              settings?: Record<
+                string,
+                {
+                  location?: number;
+                  path?: string;
+                  state?: number;
+                  disable_reasons?: unknown;
+                }
+              >;
+            };
+          };
+          const settings = parsed?.extensions?.settings;
+          if (!settings || typeof settings !== 'object') continue;
+          for (const [id, entry] of Object.entries(settings)) {
+            if (!entry || typeof entry !== 'object' || CHROME_BUILTIN_EXTENSION_IDS.has(id)) continue;
+            if (entry.state === 0) continue;
+            if (Array.isArray(entry.disable_reasons) && entry.disable_reasons.length > 0) continue;
+            if (typeof entry.disable_reasons === 'number' && entry.disable_reasons > 0) continue;
+            const rawPath = typeof entry.path === 'string' ? entry.path.trim() : '';
+            if (!rawPath || !path.isAbsolute(rawPath)) continue;
+            const resolvedPath = path.resolve(rawPath);
+            const normKey = resolvedPath.toLowerCase();
+            if (seenUnpackedPaths.has(normKey)) continue;
+            const mfPath = path.join(resolvedPath, 'manifest.json');
+            if (!fs.existsSync(mfPath)) continue;
+            seenUnpackedPaths.add(normKey);
+            try {
+              const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8')) as {
+                name?: string;
+                version?: string;
+                default_locale?: string;
+              };
+              extensions.push({
+                id,
+                name: resolveChromeExtensionName(resolvedPath, mf.name || id, mf.default_locale),
+                version: mf.version || 'unpacked',
+                path: resolvedPath,
+                source: 'CHROME_UNPACKED',
+              });
+            } catch {
+              // ignore malformed manifest
+            }
+          }
+        } catch {
+          // ignore malformed preferences JSON
+        }
+      }
     }
 
     if (fs.existsSync(customExtensionsDir)) {
@@ -1496,12 +1690,19 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       }
     }
 
+    const apiBase = `http://127.0.0.1:${env.PORT || 4000}`;
+    const chromeMainExtensionDir = ensureChromeMainAutofillExtension(apiBase, undefined, {
+      stripDecorativeMedia: true,
+    });
+
     return {
       userDataDir,
       sourceProfileDir: defProf,
       customExtensionsDir,
       extensions,
       runtime: detectChromeRuntimeStatus(),
+      chromeMainExtensionDir,
+      chromeMainWebhookUrl: `${apiBase}/api/v1/registration/chrome-extension-webhook`,
     };
   }
 
@@ -1629,6 +1830,19 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     let syncedWorkers = 0;
     for (let w = 1; w <= maxW; w++) {
       this.syncChromeExtensionsToWorkerProfile(path.join(root, `chrome_worker_profile_${w}`), true);
+      if (info.userDataDir && info.sourceProfileDir) {
+        cloneChromeMainProfileToWorker({
+          sourceUserDataDir: info.userDataDir,
+          sourceProfileDir: info.sourceProfileDir,
+          workerProfileDir: path.join(root, `chrome_main_sync_worker_${w}`),
+          syncExtensionsOnlyIfAlreadyCloned: true,
+        });
+      } else {
+        this.syncChromeExtensionsToWorkerProfile(
+          path.join(root, `chrome_main_sync_worker_${w}`),
+          true
+        );
+      }
       this.syncChromeExtensionsToWorkerProfile(
         path.join(root, `chrome_fingerprint_worker_profile_${w}`),
         true
@@ -2898,6 +3112,13 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const chromeFingerprintUseGeoIp = config.chromeFingerprintUseGeoIp ?? true;
     const chromeFingerprintHeadless = Boolean(config.chromeFingerprintHeadless);
     const chromeFingerprintCompactApp = config.chromeFingerprintCompactApp ?? true;
+    const chromeManualAutofillMode: ChromeManualAutofillMode =
+      config.chromeManualAutofillMode === 'MAIN_CHROME_RAW'
+        ? 'MAIN_CHROME_RAW'
+        : config.chromeManualAutofillMode === 'RAGE_ADAPTED_CLOSE'
+          ? 'RAGE_ADAPTED_CLOSE'
+          : 'RAGE_ADAPTED';
+    const chromeManualNoDebugPort = Boolean(config.chromeManualNoDebugPort);
 
     if (browserVariant === 'FINGERPRINT_CHROMIUM') {
       const fpStatus = FingerprintChromiumService.getStatus();
@@ -2916,6 +3137,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     }
     if (browserVariant === 'CHROME_FINGERPRINT') {
       ensureBundledChromiumExtensionsPrepared(this.getSavedCamoufoxOmoKeyRaw());
+    }
+    if (browserVariant === 'CHROME_MANUAL') {
+      const apiBase = `http://127.0.0.1:${env.PORT || 4000}`;
+      ensureChromeMainAutofillExtension(apiBase, undefined, {
+        stripDecorativeMedia: config.proxyDataSaver ?? true,
+      });
     }
     const isFirefoxMainOrManual =
       browserVariant === 'FIREFOX_MANUAL' ||
@@ -2998,9 +3225,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           ? firefoxInfo.mainProfileDir || '%APPDATA%\\Mozilla\\Firefox\\Profiles (Utama)'
           : resolvedVar === 'FIREFOX_MANUAL'
             ? `data/worker_profiles/firefox_main_sync_worker_${wId}`
-            : resolvedVar === 'CAMOUFOX_MANUAL'
-              ? `data/worker_profiles/camoufox_sync_worker_${wId}`
-              : `data/worker_profiles/${resolvedVar.toLowerCase()}_worker_profile_${wId}`;
+            : resolvedVar === 'CHROME_MANUAL'
+              ? `data/worker_profiles/chrome_main_sync_worker_${wId}`
+              : resolvedVar === 'CAMOUFOX_MANUAL'
+                ? `data/worker_profiles/camoufox_sync_worker_${wId}`
+                : `data/worker_profiles/${resolvedVar.toLowerCase()}_worker_profile_${wId}`;
       return {
         workerId: wId,
         browserVariant: resolvedVar,
@@ -3054,6 +3283,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         chromeFingerprintUseGeoIp,
         chromeFingerprintHeadless,
         chromeFingerprintCompactApp,
+        chromeManualAutofillMode,
+        chromeManualNoDebugPort,
         proxyDataSaver: config.proxyDataSaver ?? true,
         proxyBlockHeavyMedia:
           (config.proxyDataSaver ?? true) ? (config.proxyBlockHeavyMedia ?? false) : false,
@@ -3224,7 +3455,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
                 ? `Chrome Fingerprint (${chromeFingerprintHeadless ? 'Headless' : 'Headed'}${chromeFingerprintUseGeoIp && assignedProxy ? ' + GeoIP' : ''}) dibuka untuk ${nextCandidate.candidateUsername}...`
                 : resolvedVariant === 'FIREFOX_MANUAL'
                   ? `Firefox dibuka biasa. Klik bookmark RAGE AUTOFILL di halaman Roblox (atau salin manual), selesaikan CAPTCHA (${nextCandidate.candidateUsername})...`
-                  : `Mengisi form & menunggu pendaftaran ${nextCandidate.candidateUsername}...`;
+                  : resolvedVariant === 'CHROME_MANUAL'
+                    ? `Google Chrome Utama (Persistent Loop, tanpa tutup browser) aktif untuk ${nextCandidate.candidateUsername}...`
+                    : `Mengisi form & menunggu pendaftaran ${nextCandidate.candidateUsername}...`;
         this.batchState.updatedAt = new Date().toISOString();
 
         const result = await this.executeSingleWorkerRegistration({
@@ -3252,6 +3485,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           chromeFingerprintUseGeoIp,
           chromeFingerprintHeadless,
           chromeFingerprintCompactApp,
+          chromeManualAutofillMode,
+          chromeManualNoDebugPort,
           proxy: assignedProxy,
           proxyDataSaver: config.proxyDataSaver ?? true,
           proxyBlockHeavyMedia:
@@ -3367,6 +3602,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           b.close();
         }
         void this.closeAllPersistentChromeAppWorkers();
+        void this.closeAllPersistentChromeManualWorkers();
       }
       this.batchState.updatedAt = new Date().toISOString();
     });
@@ -3451,6 +3687,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       ...contexts.map((c) => c.close().catch(() => { })),
       ...marionettes.map((m) => m.close().catch(() => { })),
       this.closeAllPersistentChromeAppWorkers(),
+      this.closeAllPersistentChromeManualWorkers(),
     ]);
 
     return this.batchState;
@@ -3563,6 +3800,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     screenArea?: { width: number; height: number } | null;
     variant:
     | 'CHROME'
+    | 'CHROME_MANUAL'
     | 'CHROME_FINGERPRINT'
     | 'FINGERPRINT_CHROMIUM'
     | 'EDGE'
@@ -3582,6 +3820,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     chromeFingerprintUseGeoIp?: boolean;
     chromeFingerprintHeadless?: boolean;
     chromeFingerprintCompactApp?: boolean;
+    chromeManualAutofillMode?: ChromeManualAutofillMode;
+    chromeManualNoDebugPort?: boolean;
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
@@ -3603,6 +3843,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
     if (variant === 'FINGERPRINT_CHROMIUM') {
       return this.executeFingerprintChromiumManualRegistration(params);
+    }
+
+    if (variant === 'CHROME_MANUAL') {
+      return this.executeChromeMainManualRegistration(params);
     }
 
     const installedFirefoxExe = detectInstalledFirefoxExecutable();
@@ -4100,6 +4344,399 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           this.persistentChromeAppWorkers.delete(workerId);
           await closePersistentChromeAppWorker(appSess).catch(() => { });
         }
+        const b = this.persistentManualBridges.get(workerId);
+        if (b) {
+          b.close();
+          this.persistentManualBridges.delete(workerId);
+        }
+      }
+    }
+  }
+
+  /**
+   * Mode MANUAL PERSISTENT LOOP untuk Google Chrome Utama (`CHROME_MANUAL`):
+   * - Membuka Google Chrome asli pengguna secara biasa (NON-CDP / NON-Playwright / NON-WebDriver),
+   *   mewarisi ekstensi profil Chrome utama (`syncChromeExtensionsToWorkerProfile`), dan memakai
+   *   ekstensi autofill adaptasi `roblox-autofill` v1.8.0 (`signup-home.js`, `fillRoblox` + `ensureBirthday`,
+   *   `result-tracker.js` + `clearLocalSession` tanpa logout server).
+   * - BERBEDA dengan Firefox Utama / Camoufox: **browser TIDAK ditutup saat pindah ke akun berikutnya!**
+   *   Saat 1 akun selesai (atau gagal/timeout), ekstensi menghapus cookie sesi lokal tanpa logout server,
+   *   `LocalProxyBridge` memutar proxy sticky ke IP baru pada port lokal yang sama, lalu tab Chrome
+   *   langsung kembali ke halaman Sign Up untuk akun selanjutnya.
+   */
+  private static async executeChromeMainManualRegistration(params: {
+    candidate: GeneratedAccountDataRecord;
+    password: string;
+    performedById: string | null;
+    workerId: number;
+    totalWorkers?: number;
+    tileRect?: WindowRect | null;
+    proxy: ParsedProxy | null;
+    proxyDataSaver?: boolean;
+    proxyBlockHeavyMedia?: boolean;
+    timeoutSeconds?: number;
+    onDeadline?: (deadlineAt: number | null) => void;
+    birthDay: string;
+    birthMonth: string;
+    birthYear: string;
+    gender: 'MALE' | 'FEMALE' | 'RANDOM';
+    chromeManualAutofillMode?: ChromeManualAutofillMode;
+    chromeManualNoDebugPort?: boolean;
+  }): Promise<AssistedSessionStatus> {
+    const { candidate, password, performedById, workerId, proxy } = params;
+    const autofillMode: ChromeManualAutofillMode =
+      params.chromeManualAutofillMode === 'MAIN_CHROME_RAW'
+        ? 'MAIN_CHROME_RAW'
+        : params.chromeManualAutofillMode === 'RAGE_ADAPTED_CLOSE'
+          ? 'RAGE_ADAPTED_CLOSE'
+          : 'RAGE_ADAPTED';
+    const closeAfterAccount = autofillMode === 'RAGE_ADAPTED_CLOSE';
+    const noDebugPort = Boolean(params.chromeManualNoDebugPort);
+    const dataSaver = params.proxyDataSaver ?? true;
+    const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const apiBase = `http://127.0.0.1:${env.PORT || 4000}`;
+    const chromeProfileDir = path.join(
+      this.getProfilesRootDir(),
+      `chrome_main_sync_worker_${workerId}`
+    );
+
+    // 1) Siapkan / putar proxy sticky di LocalProxyBridge (port 127.0.0.1 tetap sama agar Chrome tidak perlu ditutup!)
+    let localBridge: LocalProxyBridge | null = null;
+    if (proxy) {
+      localBridge = await this.getOrStartWorkerBridge(workerId, proxy, {
+        dataSaver,
+        blockHeavyMedia,
+      });
+      if (localBridge && !this.stopRequested) {
+        this.updateStatus(candidate.id, {
+          candidateId: candidate.id,
+          candidateUsername: candidate.candidate_username,
+          workerId,
+          browserVariant: 'CHROME_MANUAL',
+          proxyUsed: proxy.display,
+          status: 'LAUNCHING',
+          message: `Worker #${workerId}: Pre-check IP proxy (anti-roblox.cn)...`,
+        });
+        const precheck = await localBridge.precheckRobloxAccess({
+          maxRotations: 2,
+          timeoutMs: 4000,
+        });
+        if (this.stopRequested) {
+          return this.updateStatus(candidate.id, {
+            status: 'CANCELED',
+            message: `Worker #${workerId}: Dihentikan saat pre-check proxy.`,
+          });
+        }
+        // Hanya batalkan sebelum buka Chrome jika benar-benar terdeteksi IP China (roblox.cn).
+        // Jika pre-check hanya timeout / lambat pada proxy residential, TETAP buka Chrome agar jendela muncul
+        // dan LocalProxyBridge + auto-content.js menangani rotasi / deteksi roblox.cn langsung di browser!
+        if (!precheck.ok && /ip\s*china|roblox\.cn/i.test(precheck.reason || '')) {
+          return this.updateStatus(candidate.id, {
+            status: 'ERROR',
+            message: `Worker #${workerId}: Pre-check gagal (${precheck.reason}) setelah ${precheck.rotated + 1} IP — rotasi proxy!`,
+          });
+        }
+      }
+    }
+
+    const effectiveProxyUrl = localBridge ? localBridge.url : proxy ? proxy.server : null;
+
+    // 2) Cek apakah jendela Google Chrome Utama milik worker ini masih hidup -> REUSE (kecuali Mode C yang selalu tutup browser per akun)
+    let existing = this.persistentChromeManualHandles.get(workerId) ?? null;
+    const canReuseOpenChrome = Boolean(
+      !closeAfterAccount &&
+        existing &&
+        !existing.handle.exited &&
+        isProcessAlive(existing.handle.pid) &&
+        existing.proxyUrl === effectiveProxyUrl &&
+        existing.autofillMode === autofillMode &&
+        existing.noDebugPort === noDebugPort
+    );
+
+    if (existing && !canReuseOpenChrome) {
+      this.persistentChromeManualHandles.delete(workerId);
+      await closeChromeMainProcess(existing.handle, existing.profileDir).catch(() => {});
+      existing = null;
+    }
+
+    const normalizedPayload = this.normalizeSignupPayload({
+      birthMonth: params.birthMonth,
+      birthDay: params.birthDay,
+      birthYear: params.birthYear,
+      username: candidate.candidate_username,
+      gender: params.gender,
+      password,
+    });
+
+    const sessionStartMs = Date.now();
+    this.workerMutatedUsernames.delete(workerId);
+    this.manualHomeRedirectSignals.set(workerId, 0);
+    this.manualCapturedCookies.delete(workerId);
+    this.manualErrorSignals.delete(workerId);
+
+    // Pasang target aktif terbaru -> jika Chrome sudah terbuka, ekstensi langsung mendeteksi kandidat baru ini!
+    this.activeAutofillTargets.set(workerId, {
+      ...normalizedPayload,
+      workerId,
+      candidateId: candidate.id,
+      proxyDataSaver: dataSaver,
+    });
+
+    let activeHandle: OpenedChromeManualHandle;
+    if (canReuseOpenChrome && existing) {
+      activeHandle = existing.handle;
+      this.updateStatus(candidate.id, {
+        candidateId: candidate.id,
+        candidateUsername: candidate.candidate_username,
+        workerId,
+        browserVariant: `${activeHandle.executableLabel} (Persistent Loop)`,
+        profileDir: chromeProfileDir,
+        proxyUsed: proxy ? proxy.display : null,
+        status: 'FORM_FILLED_WAITING_HUMAN',
+        message: `Worker #${workerId}: Melanjutkan di jendela Google Chrome yang sama (tanpa tutup browser) untuk ${candidate.candidate_username}...`,
+      });
+    } else {
+      const prepared = await this.withBrowserLaunchGate(async () => {
+        const chromeExtInfo = this.detectChromeExtensions();
+        // Full clone profil Chrome Utama (History, Bookmarks, Favicons, Cookies, Local Storage, Extensions)
+        // ke worker sekali di awal; setelah itu History worker DIJAGA PERMANEN dan tidak pernah dihapus/ditimpa!
+        if (chromeExtInfo.userDataDir && chromeExtInfo.sourceProfileDir) {
+          cloneChromeMainProfileToWorker({
+            sourceUserDataDir: chromeExtInfo.userDataDir,
+            sourceProfileDir: chromeExtInfo.sourceProfileDir,
+            workerProfileDir: chromeProfileDir,
+            syncExtensionsOnlyIfAlreadyCloned: true,
+          });
+        }
+
+        const unpackedAndCustomExts = chromeExtInfo.extensions.filter(
+          (e) => e.source === 'CHROME_UNPACKED' || e.source === 'CUSTOM_DIR'
+        );
+        const isRawRobloxAutofill = (name: string): boolean => {
+          const n = name.trim().toLowerCase();
+          return n === 'roblox form autofill' || n.startsWith('roblox form autofill — rage');
+        };
+
+        let loadExtensionPaths: string[];
+        if (autofillMode === 'MAIN_CHROME_RAW') {
+          // Mode B: Muat SEMUA ekstensi unpacked Chrome Utama + drop-in apa adanya TANPA ekstensi adaptasi RAGE
+          loadExtensionPaths = Array.from(new Set(unpackedAndCustomExts.map((e) => e.path)));
+        } else {
+          // Mode A: Muat ekstensi adaptasi RAGE (V1 + V2 + Vault/Proxy sync) + semua ekstensi Chrome Utama lainnya
+          const workerExtDir = ensureChromeMainAutofillExtension(apiBase, workerId, {
+            stripDecorativeMedia: dataSaver,
+          });
+          ensureChromeMainAutofillExtension(apiBase, undefined, {
+            stripDecorativeMedia: dataSaver,
+          });
+          loadExtensionPaths = Array.from(
+            new Set([
+              workerExtDir,
+              ...unpackedAndCustomExts
+                .filter((e) => !isRawRobloxAutofill(e.name))
+                .map((e) => e.path),
+            ])
+          );
+        }
+
+        const bootToken = noDebugPort ? null : registerChromeMainBootToken();
+        const bootUrl = noDebugPort
+          ? 'https://www.roblox.com/CreateAccount'
+          : `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}&bootToken=${bootToken}`;
+        // Selama fase startup Chrome & persiapan ekstensi, bypass proxy untuk traffic non-Roblox (direct tanpa kuota proxy).
+        // Tepat sebelum boot page redirect ke https://www.roblox.com/CreateAccount, proxy langsung diaktifkan kembali!
+        if (!noDebugPort) {
+          localBridge?.setDirectBypassNonRoblox(true);
+        }
+        let handle: OpenedChromeManualHandle;
+        try {
+          handle = await openChromeMainNormally({
+            profileDir: chromeProfileDir,
+            url: bootUrl,
+            workerId,
+            proxyServer: effectiveProxyUrl,
+            dataSaver,
+            tileRect: params.tileRect ?? null,
+            loadExtensionPaths: noDebugPort ? [] : loadExtensionPaths,
+            bootToken,
+            noDebugPort,
+            onBeforeNavigateToRoblox: () => {
+              localBridge?.setDirectBypassNonRoblox(false);
+            },
+          });
+        } finally {
+          localBridge?.setDirectBypassNonRoblox(false);
+        }
+        this.persistentChromeManualHandles.set(workerId, {
+          handle,
+          profileDir: chromeProfileDir,
+          proxyUrl: effectiveProxyUrl,
+          autofillMode,
+          noDebugPort,
+        });
+        if ((params.totalWorkers ?? 1) >= 6) {
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return handle;
+      });
+      activeHandle = prepared;
+      const modeBadge =
+        autofillMode === 'MAIN_CHROME_RAW'
+          ? 'Mode B · Ekstensi Asli Chrome'
+          : autofillMode === 'RAGE_ADAPTED_CLOSE'
+            ? 'Mode C · Tutup per Akun'
+            : 'Mode A · RAGE V1/V2 Persistent';
+      const extLoadedNote =
+        activeHandle.loadedExtensionIds.length > 0
+          ? ` • ${activeHandle.loadedExtensionIds.length} ekstensi unpacked aktif`
+          : '';
+      this.updateStatus(candidate.id, {
+        candidateId: candidate.id,
+        candidateUsername: candidate.candidate_username,
+        workerId,
+        browserVariant: `${activeHandle.executableLabel} (Clone • ${modeBadge})`,
+        profileDir: chromeProfileDir,
+        proxyUsed: proxy ? proxy.display : null,
+        status: 'FORM_FILLED_WAITING_HUMAN',
+        message: closeAfterAccount
+          ? `Worker #${workerId}: Clone Google Chrome Utama dibuka (${candidate.candidate_username}${extLoadedNote}) — Mode C (History terjaga, browser ditutup setelah selesai 1 akun).`
+          : `Worker #${workerId}: Clone Google Chrome Utama dibuka (${candidate.candidate_username}${extLoadedNote}) — History terjaga & tetap terbuka antar-akun!`,
+      });
+    }
+
+    const totalWorkers = Math.max(1, params.totalWorkers ?? 1);
+    const timeoutSec = params.timeoutSeconds !== undefined ? Math.max(0, params.timeoutSeconds) : 120;
+    const timeoutMs = timeoutSec > 0 ? timeoutSec * 1000 : 60 * 60 * 1000;
+    const deadline = Date.now() + timeoutMs;
+    params.onDeadline?.(timeoutSec > 0 ? deadline : null);
+
+    try {
+      let captured: {
+        cookie: string;
+        robloxUserId?: string | null;
+        robloxUsername?: string | null;
+        password?: string | null;
+      } | null = null;
+      let timedOut = false;
+      let fastErrorReason: string | null = null;
+      const pollIntervalMs = totalWorkers <= 15 ? 500 : totalWorkers <= 30 ? 750 : 1000;
+
+      while (!this.stopRequested) {
+        if (Date.now() >= deadline) {
+          timedOut = true;
+          break;
+        }
+        const remainingMs = Math.max(10, deadline - Date.now());
+        await this.waitForHomeRedirectSignal(
+          workerId,
+          Math.min(pollIntervalMs, remainingMs),
+          sessionStartMs
+        );
+        const nowMs = Date.now();
+
+        const rec = this.consumeManualCapturedCookieRecord(
+          workerId,
+          sessionStartMs,
+          totalWorkers <= 1
+        );
+        if (rec && this.claimFreshCapturedCookie(rec.cookie)) {
+          captured = rec;
+          break;
+        }
+
+        const fastErr = this.consumeManualSignupError(workerId, sessionStartMs, totalWorkers <= 1);
+        if (fastErr) {
+          fastErrorReason = fastErr;
+          break;
+        }
+
+        // Deteksi bila user menutup jendela Chrome Utama secara manual
+        if (
+          (activeHandle.exited || !isProcessAlive(activeHandle.pid)) &&
+          nowMs - sessionStartMs > 6000
+        ) {
+          this.persistentChromeManualHandles.delete(workerId);
+          break;
+        }
+      }
+
+      params.onDeadline?.(null);
+
+      if (!captured && !fastErrorReason) {
+        const rescued = this.consumeManualCapturedCookieRecord(
+          workerId,
+          sessionStartMs,
+          totalWorkers <= 1
+        );
+        if (rescued && this.claimFreshCapturedCookie(rescued.cookie)) {
+          captured = rescued;
+        }
+      }
+
+      if (!captured) {
+        return this.updateStatus(candidate.id, {
+          status: fastErrorReason ? 'ERROR' : timedOut ? 'TIMEOUT' : 'CANCELED',
+          message: fastErrorReason
+            ? `Worker #${workerId}: ${fastErrorReason} — ${closeAfterAccount ? 'tutup Chrome & ganti IP untuk akun berikutnya!' : 'ganti proxy & kandidat baru tanpa menutup Chrome!'}`
+            : timedOut
+              ? `Worker #${workerId}: Batas waktu ${timeoutSec} dtk habis (${candidate.candidate_username}) — ${closeAfterAccount ? 'tutup & buka ulang Chrome untuk kandidat berikutnya.' : 'ganti kandidat & muat ulang tab tanpa menutup Chrome.'}`
+              : `Worker #${workerId}: Google Chrome Utama ditutup / dihentikan sebelum selesai (${candidate.candidate_username}).`,
+        });
+      }
+
+      const mutatedUsername = this.consumeMutatedWorkerUsername(workerId, candidate.id);
+      let finalUserId = captured.robloxUserId || null;
+      let finalUsername = captured.robloxUsername || mutatedUsername || candidate.candidate_username;
+      if (!finalUserId) {
+        const authInfo = await this.fetchAuthenticatedRobloxUser(captured.cookie, localBridge?.url);
+        finalUserId = authInfo.id || this.generateFallbackRobloxUserId();
+        if (authInfo.name) finalUsername = authInfo.name;
+      }
+
+      const finalPassword = captured.password || password;
+      const formattedLine = `${finalUsername}:${finalPassword}:${captured.cookie}`;
+
+      const confirmed = RegistrationService.confirmRegistration(candidate.id, {
+        robloxUserId: finalUserId,
+        robloxUsername: finalUsername,
+        cookie: captured.cookie,
+        category: 'STANDARD',
+        verificationStatus: 'VERIFIED',
+        notes: `Registered via ${activeHandle.executableLabel} (Persistent Loop) Worker #${workerId}${proxy ? ` (Proxy: ${proxy.display})` : ''}`,
+        tags: ['chrome-manual', 'persistent-loop', `worker-${workerId}`],
+        performedById,
+      });
+
+      this.appendExportFile(formattedLine);
+
+      return this.updateStatus(candidate.id, {
+        status: 'COMPLETED',
+        message: closeAfterAccount
+          ? `Worker #${workerId}: Registrasi berhasil (${finalUsername})! Browser ditutup (History terjaga), membuka ulang untuk akun berikutnya...`
+          : `Worker #${workerId}: Registrasi berhasil (${finalUsername})! Sesi lokal dibersihkan (tanpa tutup Chrome), lanjut akun berikutnya...`,
+        robloxUserId: finalUserId,
+        robloxUsername: finalUsername,
+        accountId: confirmed.account.id,
+        formattedOutput: formattedLine,
+      });
+    } catch (err) {
+      return this.updateStatus(candidate.id, {
+        status: 'ERROR',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      params.onDeadline?.(null);
+      if (closeAfterAccount || !this.batchState.running || this.stopRequested) {
+        if (this.activeAutofillTargets.get(workerId)?.candidateId === candidate.id) {
+          this.activeAutofillTargets.delete(workerId);
+        }
+        const entry = this.persistentChromeManualHandles.get(workerId);
+        if (entry) {
+          this.persistentChromeManualHandles.delete(workerId);
+          await closeChromeMainProcess(entry.handle, entry.profileDir).catch(() => {});
+        }
+      }
+      if (!this.batchState.running || this.stopRequested) {
         const b = this.persistentManualBridges.get(workerId);
         if (b) {
           b.close();

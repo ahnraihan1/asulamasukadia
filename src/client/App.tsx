@@ -134,6 +134,18 @@ export function App() {
   const [chromeFingerprintCompactApp, setChromeFingerprintCompactApp] = useState<boolean>(
     () => savedCfg.chromeFingerprintCompactApp ?? true
   );
+  const [chromeManualAutofillMode, setChromeManualAutofillMode] = useState<
+    'RAGE_ADAPTED' | 'MAIN_CHROME_RAW' | 'RAGE_ADAPTED_CLOSE'
+  >(() =>
+    savedCfg.chromeManualAutofillMode === 'MAIN_CHROME_RAW'
+      ? 'MAIN_CHROME_RAW'
+      : savedCfg.chromeManualAutofillMode === 'RAGE_ADAPTED_CLOSE'
+        ? 'RAGE_ADAPTED_CLOSE'
+        : 'RAGE_ADAPTED'
+  );
+  const [chromeManualNoDebugPort, setChromeManualNoDebugPort] = useState<boolean>(
+    () => Boolean(savedCfg.chromeManualNoDebugPort)
+  );
   const [installingCamoufox, setInstallingCamoufox] = useState(false);
   const [openingCamoufoxSetup, setOpeningCamoufoxSetup] = useState(false);
   const [camoufoxOmoApiKey, setCamoufoxOmoApiKey] = useState('');
@@ -1487,6 +1499,8 @@ export function App() {
           chromeFingerprintUseGeoIp,
           chromeFingerprintHeadless,
           chromeFingerprintCompactApp,
+          chromeManualAutofillMode,
+          chromeManualNoDebugPort,
           useProxy,
           proxyText,
           proxyDataSaver,
@@ -1524,6 +1538,8 @@ export function App() {
     chromeFingerprintUseGeoIp,
     chromeFingerprintHeadless,
     chromeFingerprintCompactApp,
+    chromeManualAutofillMode,
+    chromeManualNoDebugPort,
     useProxy,
     proxyText,
     proxyDataSaver,
@@ -1635,6 +1651,24 @@ export function App() {
       showToast('error', err instanceof Error ? err.message : 'Generation failed');
     } finally {
       setGenLoading(false);
+    }
+  };
+
+  const handleOpenChromeMainSetup = async () => {
+    try {
+      const res = await api.request<{ extensionDir: string; executableLabel: string }>(
+        '/registration/chrome-main-setup',
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      showToast(
+        'success',
+        `${res.data.executableLabel} dibuka ke chrome://extensions! Aktifkan Developer Mode lalu Load unpacked folder: ${res.data.extensionDir}`
+      );
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Gagal membuka Google Chrome Setup Ekstensi'
+      );
     }
   };
 
@@ -2517,6 +2551,8 @@ export function App() {
             chromeFingerprintUseGeoIp,
             chromeFingerprintHeadless,
             chromeFingerprintCompactApp,
+            chromeManualAutofillMode,
+            chromeManualNoDebugPort,
             useProxy: effectiveUseProxy,
             proxyList,
             proxyDataSaver,
@@ -2576,6 +2612,8 @@ export function App() {
           chromeFingerprintUseGeoIp,
           chromeFingerprintHeadless,
           chromeFingerprintCompactApp,
+          chromeManualAutofillMode,
+          chromeManualNoDebugPort,
           useProxy,
           proxyList,
           proxyDataSaver,
@@ -3321,6 +3359,10 @@ export function App() {
           setChromeFingerprintHeadless={setChromeFingerprintHeadless}
           chromeFingerprintCompactApp={chromeFingerprintCompactApp}
           setChromeFingerprintCompactApp={setChromeFingerprintCompactApp}
+          chromeManualAutofillMode={chromeManualAutofillMode}
+          setChromeManualAutofillMode={setChromeManualAutofillMode}
+          chromeManualNoDebugPort={chromeManualNoDebugPort}
+          setChromeManualNoDebugPort={setChromeManualNoDebugPort}
           installingCamoufox={
             installingCamoufox || Boolean(effectiveFirefoxProfileInfo?.camoufox?.installing)
           }
@@ -3337,6 +3379,7 @@ export function App() {
           chromeExtInfo={chromeExtInfo}
           syncingChromeExt={syncingChromeExt}
           onSyncChromeExtensions={() => void handleSyncChromeExtensions()}
+          onOpenChromeMainSetup={() => void handleOpenChromeMainSetup()}
           resettingWorkerProfiles={resettingWorkerProfiles}
           onResetWorkerProfiles={() => void handleResetWorkerProfiles()}
           manualBookmarkletHref={manualBookmarkletHref}

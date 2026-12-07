@@ -25,6 +25,7 @@ import {
   renderManualAutofillBridgeHtml,
 } from '../services/robloxFormFiller.js';
 import { CredentialVault } from '../vault/credentialVault.js';
+import { isChromeMainBootTokenReady } from '../services/chromeMainManualService.js';
 
 export const apiV1Router = Router();
 
@@ -617,6 +618,7 @@ const batchStartSchema = z.object({
   browserVariant: z
     .enum([
       'CHROME',
+      'CHROME_MANUAL',
       'CHROME_FINGERPRINT',
       'FINGERPRINT_CHROMIUM',
       'EDGE',
@@ -639,6 +641,11 @@ const batchStartSchema = z.object({
   chromeFingerprintUseGeoIp: z.boolean().optional().default(true),
   chromeFingerprintHeadless: z.boolean().optional().default(false),
   chromeFingerprintCompactApp: z.boolean().optional().default(true),
+  chromeManualAutofillMode: z
+    .enum(['RAGE_ADAPTED', 'MAIN_CHROME_RAW', 'RAGE_ADAPTED_CLOSE'])
+    .optional()
+    .default('RAGE_ADAPTED'),
+  chromeManualNoDebugPort: z.boolean().optional().default(false),
   useProxy: z.boolean().optional().default(false),
   proxyList: z.array(z.string()).optional().default([]),
   proxyDataSaver: z.boolean().optional().default(true),
@@ -1162,14 +1169,123 @@ apiV1Router.post(
     if (!isLoopbackRequest(req)) {
       throw new ApiError(403, 'FORBIDDEN_NON_LOOPBACK', 'Cookie signal endpoint only accessible on loopback');
     }
-    const body = (req.body ?? {}) as { workerId?: unknown; cookie?: unknown };
+    const body = (req.body ?? {}) as {
+      workerId?: unknown;
+      cookie?: unknown;
+      robloxUserId?: unknown;
+      robloxUsername?: unknown;
+      password?: unknown;
+    };
     const workerId = resolveManualWorkerId(req, body.workerId);
     const cookieVal = typeof body.cookie === 'string' ? body.cookie.trim() : '';
     const accepted =
       cookieVal.length > 20
-        ? BrowserAssistService.notifyManualCookieCaptured(workerId, cookieVal)
+        ? BrowserAssistService.notifyManualCookieCaptured(workerId, cookieVal, {
+            robloxUserId:
+              typeof body.robloxUserId === 'string' && body.robloxUserId.trim()
+                ? body.robloxUserId.trim()
+                : null,
+            robloxUsername:
+              typeof body.robloxUsername === 'string' && body.robloxUsername.trim()
+                ? body.robloxUsername.trim()
+                : null,
+            password:
+              typeof body.password === 'string' && body.password.length >= 8
+                ? body.password
+                : null,
+          })
         : false;
     res.json({ success: true, data: { received: accepted, workerId: workerId ?? 0 } });
+  })
+);
+
+apiV1Router.get(
+  '/registration/chrome-main-boot',
+  asyncHandler((req, res) => {
+    if (!isLoopbackRequest(req)) {
+      throw new ApiError(403, 'FORBIDDEN_NON_LOOPBACK', 'Boot endpoint only accessible on loopback');
+    }
+    const bootToken =
+      typeof req.query.bootToken === 'string' && /^[a-f0-9]{8,64}$/i.test(req.query.bootToken)
+        ? req.query.bootToken
+        : null;
+    if (String(req.query.checkReady || '') === '1') {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        success: true,
+        data: {
+          ready: isChromeMainBootTokenReady(bootToken),
+        },
+      });
+      return;
+    }
+
+    const rawWid = Number(req.query.workerId);
+    const workerId = Number.isInteger(rawWid) && rawWid > 0 ? rawWid : 1;
+    res.cookie('rage_worker_id', String(workerId), {
+      httpOnly: false,
+      sameSite: 'lax',
+      maxAge: 30 * 24 * 60 * 60 * 1000,
+      path: '/',
+    });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    const redirectScript = bootToken
+      ? `<script>(function(){var target='https://www.roblox.com/CreateAccount';var done=false;function go(){if(done)return;done=true;var s=document.getElementById('boot-msg');if(s){s.textContent='Ekstensi siap! Menghubungkan ke https://www.roblox.com/CreateAccount (lewat proxy)...';}location.replace(target);}var fallback=setTimeout(go,3000);function poll(){if(done)return;fetch('/api/v1/registration/chrome-main-boot?checkReady=1&bootToken=${bootToken}',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){if(j&&j.data&&j.data.ready){clearTimeout(fallback);setTimeout(go,80);}else{setTimeout(poll,100);}}).catch(function(){setTimeout(poll,180);});}poll();})();</script>`
+      : `<script>setTimeout(function(){location.replace('https://www.roblox.com/CreateAccount');},60);</script>`;
+    res.send(
+      `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="rage-worker-id" content="${workerId}"><title>RAGE Chrome Worker #${workerId}</title></head>` +
+        `<body style="background:#0b0b12;color:#e2e8f0;font:13px monospace;padding:20px"><div id="boot-msg">Menyiapkan ekstensi autofill RAGE Google Chrome Utama Worker #${workerId}...</div>` +
+        `${redirectScript}</body></html>`
+    );
+  })
+);
+
+apiV1Router.get(
+  '/registration/chrome-extension-webhook',
+  asyncHandler((req, res) => {
+    if (!isLoopbackRequest(req)) {
+      throw new ApiError(403, 'FORBIDDEN_NON_LOOPBACK', 'Webhook endpoint only accessible on loopback');
+    }
+    res.json({
+      success: true,
+      data: {
+        ready: true,
+        method: 'POST',
+        usage:
+          'Tempel URL ini ke kolom Webhook di popup ekstensi roblox-autofill (ekstensi mengirim akun otomatis lewat HTTP POST).',
+      },
+    });
+  })
+);
+
+apiV1Router.post(
+  '/registration/chrome-extension-webhook',
+  asyncHandler((req, res) => {
+    if (!isLoopbackRequest(req)) {
+      throw new ApiError(403, 'FORBIDDEN_NON_LOOPBACK', 'Webhook endpoint only accessible on loopback');
+    }
+    const body = (req.body ?? {}) as { content?: unknown; workerId?: unknown };
+    const content = typeof body.content === 'string' ? body.content : '';
+    const explicitWid = resolveManualWorkerId(req, body.workerId);
+    const result = BrowserAssistService.notifyChromeExtensionWebhookLine(content, explicitWid);
+    res.json({
+      success: true,
+      data: result,
+    });
+  })
+);
+
+apiV1Router.post(
+  '/registration/chrome-main-setup',
+  requireAuth,
+  requireRole('ADMIN', 'OPERATOR'),
+  asyncHandler((_req, res) => {
+    const data = BrowserAssistService.openChromeMainSetupWindow();
+    res.json({
+      success: true,
+      data,
+    });
   })
 );
 

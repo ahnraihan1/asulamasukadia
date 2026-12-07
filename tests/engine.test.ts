@@ -6228,5 +6228,170 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(apiSearchRes.body.meta.limit).toBe(500);
       expect(apiSearchRes.body.data[0].robloxUsername).toBe('SearchBetaUser');
     });
+
+    it('supports CHROME_MANUAL (Google Chrome Utama Persistent Loop) extension generation, boot route, and webhook/cookie signal capture', async () => {
+      const {
+        ensureChromeMainAutofillExtension,
+        registerChromeMainBootToken,
+        markChromeMainBootTokenReady,
+      } = await import('../src/server/services/chromeMainManualService.js');
+
+      // 1) Adapted friend's extension generates valid MV3 scripts (signup-home, auto-content, result-tracker, background, DNR rules)
+      const extDir = ensureChromeMainAutofillExtension('http://127.0.0.1:4000', 19, {
+        stripDecorativeMedia: true,
+      });
+      try {
+        const mf = JSON.parse(fs.readFileSync(path.join(extDir, 'manifest.json'), 'utf8'));
+        expect(mf.manifest_version).toBe(3);
+        expect(String(mf.name)).toContain('Roblox Form Autofill');
+        expect(mf.permissions).toContain('cookies');
+        expect(mf.permissions).toContain('declarativeNetRequest');
+        expect(mf.host_permissions).toContain('<all_urls>');
+        expect(mf.declarative_net_request?.rule_resources?.[0]?.path).toBe('rules.json');
+        const rulesCode = fs.readFileSync(path.join(extDir, 'rules.json'), 'utf8');
+        expect(rulesCode).toContain('thumbnails.roblox.com');
+        expect(rulesCode).toContain('if-none-match');
+
+        const bgCode = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8');
+        expect(bgCode).toContain('activateHomeShortCircuitRule');
+        expect(bgCode).toContain('chrome.cookies.onChanged');
+        const autoCode = fs.readFileSync(path.join(extDir, 'auto-content.js'), 'utf8');
+        const trackerCode = fs.readFileSync(path.join(extDir, 'result-tracker.js'), 'utf8');
+        const signupHomeCode = fs.readFileSync(path.join(extDir, 'signup-home.js'), 'utf8');
+        const bootCode = fs.readFileSync(path.join(extDir, 'boot-capture.js'), 'utf8');
+
+        expect(bgCode).toContain('const PINNED_WORKER_ID = 19;');
+        expect(bgCode).toContain('clearLocalSession');
+        expect(bgCode).toContain('waitForNextRageCandidate');
+        expect(bgCode).not.toContain('/v2/logout');
+        expect(autoCode).toContain('ensureBirthday');
+        expect(autoCode).toContain('fillRoblox');
+        expect(autoCode).toContain('runV2MultiStepFlow');
+        expect(autoCode).toContain('findV2ContinueButton');
+        expect(autoCode).toContain('findV2AddPasswordButton');
+        expect(autoCode).toContain('signup-v2-add-auth-method-panel');
+        expect(trackerCode).toContain('autoClickSignup');
+        expect(trackerCode).toContain('isV2Submitted');
+        expect(trackerCode).toContain("location.assign('https://www.roblox.com/CreateAccount')");
+        expect(signupHomeCode).not.toContain("location.replace('https://www.roblox.com/')");
+        expect(signupHomeCode).toContain("location.replace('https://www.roblox.com/CreateAccount')");
+
+        expect(() => new Function('chrome', 'fetch', 'AbortController', bgCode)).not.toThrow();
+        expect(() => new Function('chrome', autoCode)).not.toThrow();
+        expect(() => new Function('chrome', trackerCode)).not.toThrow();
+        expect(() => new Function(signupHomeCode)).not.toThrow();
+        expect(() => new Function('chrome', bootCode)).not.toThrow();
+      } finally {
+        fs.rmSync(extDir, { recursive: true, force: true });
+      }
+
+      // 2) Boot route sets rage_worker_id cookie and supports bootToken readiness handshake
+      const bootRes = await request(app).get('/api/v1/registration/chrome-main-boot?workerId=4');
+      expect(bootRes.status).toBe(200);
+      expect(bootRes.headers['set-cookie']?.some((c: string) => c.includes('rage_worker_id=4'))).toBe(true);
+      expect(bootRes.text).toContain('https://www.roblox.com/CreateAccount');
+
+      const bootToken = registerChromeMainBootToken();
+      const pendingRes = await request(app).get(
+        `/api/v1/registration/chrome-main-boot?checkReady=1&bootToken=${bootToken}`
+      );
+      expect(pendingRes.status).toBe(200);
+      expect(pendingRes.body.data.ready).toBe(false);
+
+      const waitHtmlRes = await request(app).get(
+        `/api/v1/registration/chrome-main-boot?workerId=4&bootToken=${bootToken}`
+      );
+      expect(waitHtmlRes.status).toBe(200);
+      expect(waitHtmlRes.text).toContain(`checkReady=1&bootToken=${bootToken}`);
+
+      markChromeMainBootTokenReady(bootToken);
+      const readyRes = await request(app).get(
+        `/api/v1/registration/chrome-main-boot?checkReady=1&bootToken=${bootToken}`
+      );
+      expect(readyRes.status).toBe(200);
+      expect(readyRes.body.data.ready).toBe(true);
+
+      // 3) Compatible webhook endpoint receives "username:password:cookie" and populates manualCapturedCookies
+      const sinceMs = Date.now();
+      const sampleCookie = '_|WARNING:-DO-NOT-SHARE-THIS|--ChromeManualPersistentTestCookie123456';
+      const whRes = await request(app)
+        .post('/api/v1/registration/chrome-extension-webhook')
+        .send({
+          workerId: 4,
+          content: `ChromePersistUser:StrongPass#2026:${sampleCookie}`,
+        });
+      expect(whRes.status).toBe(200);
+      expect(whRes.body.data.accepted).toBe(true);
+      expect(whRes.body.data.workerId).toBe(4);
+      expect(whRes.body.data.username).toBe('ChromePersistUser');
+
+      const rec = BrowserAssistService.consumeManualCapturedCookieRecord(4, sinceMs);
+      expect(rec?.cookie).toBe(sampleCookie);
+      expect(rec?.robloxUsername).toBe('ChromePersistUser');
+      expect(rec?.password).toBe('StrongPass#2026');
+
+      // 4) Variant resolution supports CHROME_MANUAL
+      expect(BrowserAssistService.resolveWorkerBrowserVariant('CHROME_MANUAL', 1)).toBe('CHROME_MANUAL');
+
+      // 5) Full clone from Chrome Utama copies History, Bookmarks, Cookies & Extensions, skips lock/GPUCache,
+      //    and NEVER overwrites or deletes worker History on subsequent syncs
+      const { cloneChromeMainProfileToWorker } = await import(
+        '../src/server/services/chromeMainManualService.js'
+      );
+      const osMod = await import('node:os');
+      const tmpRoot = fs.mkdtempSync(path.join(osMod.tmpdir(), 'rage-chrome-clone-test-'));
+      try {
+        const srcUserData = path.join(tmpRoot, 'ChromeMain');
+        const srcDefault = path.join(srcUserData, 'Default');
+        const workerDir = path.join(tmpRoot, 'worker_1');
+        fs.mkdirSync(path.join(srcDefault, 'Network'), { recursive: true });
+        fs.mkdirSync(path.join(srcDefault, 'Extensions', 'ext1', '1.0'), { recursive: true });
+        fs.mkdirSync(path.join(srcDefault, 'GPUCache'), { recursive: true });
+        fs.writeFileSync(path.join(srcUserData, 'Local State'), '{"os_crypt":{}}', 'utf8');
+        fs.writeFileSync(path.join(srcDefault, 'History'), 'MAIN_CHROME_HISTORY_SQLITE', 'utf8');
+        fs.writeFileSync(path.join(srcDefault, 'Secure Preferences'), '{"extensions":{"settings":{"omo":{"state":1}}}}', 'utf8');
+        fs.writeFileSync(path.join(srcDefault, 'Bookmarks'), '{"roots":{}}', 'utf8');
+        fs.writeFileSync(path.join(srcDefault, 'Visited Links'), 'VISITED_LINKS_BLOB', 'utf8');
+        fs.writeFileSync(path.join(srcDefault, 'Network', 'Cookies'), 'MAIN_COOKIES_DB', 'utf8');
+        fs.writeFileSync(path.join(srcDefault, 'Extensions', 'ext1', '1.0', 'manifest.json'), '{"name":"Ext1"}', 'utf8');
+        fs.writeFileSync(path.join(srcDefault, 'SingletonLock'), 'LOCKED', 'utf8');
+        fs.writeFileSync(path.join(srcDefault, 'GPUCache', 'data_0'), 'GPU_BLOB', 'utf8');
+
+        const firstClone = cloneChromeMainProfileToWorker({
+          sourceUserDataDir: srcUserData,
+          sourceProfileDir: srcDefault,
+          workerProfileDir: workerDir,
+          syncExtensionsOnlyIfAlreadyCloned: true,
+        });
+        expect(firstClone.cloned).toBe(true);
+        expect(fs.readFileSync(path.join(workerDir, 'Local State'), 'utf8')).toBe('{"os_crypt":{}}');
+        expect(fs.readFileSync(path.join(workerDir, 'Default', 'History'), 'utf8')).toBe('MAIN_CHROME_HISTORY_SQLITE');
+        expect(fs.readFileSync(path.join(workerDir, 'Default', 'Bookmarks'), 'utf8')).toBe('{"roots":{}}');
+        expect(fs.readFileSync(path.join(workerDir, 'Default', 'Network', 'Cookies'), 'utf8')).toBe('MAIN_COOKIES_DB');
+        expect(fs.existsSync(path.join(workerDir, 'Default', 'Extensions', 'ext1', '1.0', 'manifest.json'))).toBe(true);
+        expect(fs.existsSync(path.join(workerDir, 'Default', 'SingletonLock'))).toBe(false);
+        expect(fs.existsSync(path.join(workerDir, 'Default', 'GPUCache'))).toBe(false);
+
+        // Simulate worker accumulating its own browsing history + Chrome 158 stripping Secure Preferences OMO entry + Chrome Utama adding a new extension
+        fs.writeFileSync(path.join(workerDir, 'Default', 'History'), 'WORKER_ACCUMULATED_HISTORY_V2', 'utf8');
+        fs.writeFileSync(path.join(workerDir, 'Default', 'Secure Preferences'), '{"extensions":{"settings":{"omo":{}}}}', 'utf8');
+        fs.mkdirSync(path.join(srcDefault, 'Extensions', 'ext2', '2.0'), { recursive: true });
+        fs.writeFileSync(path.join(srcDefault, 'Extensions', 'ext2', '2.0', 'manifest.json'), '{"name":"Ext2"}', 'utf8');
+
+        const secondSync = cloneChromeMainProfileToWorker({
+          sourceUserDataDir: srcUserData,
+          sourceProfileDir: srcDefault,
+          workerProfileDir: workerDir,
+          syncExtensionsOnlyIfAlreadyCloned: true,
+        });
+        expect(secondSync.cloned).toBe(false);
+        expect(secondSync.preservedExistingHistory).toBe(true);
+        expect(fs.readFileSync(path.join(workerDir, 'Default', 'History'), 'utf8')).toBe('WORKER_ACCUMULATED_HISTORY_V2');
+        expect(fs.readFileSync(path.join(workerDir, 'Default', 'Secure Preferences'), 'utf8')).toContain('"state":1');
+        expect(fs.existsSync(path.join(workerDir, 'Default', 'Extensions', 'ext2', '2.0', 'manifest.json'))).toBe(true);
+      } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
   });
 });

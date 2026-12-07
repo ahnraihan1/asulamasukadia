@@ -148,6 +148,7 @@ export interface AssistedSessionStatus {
 
 export type BrowserVariant =
   | 'CHROME'
+  | 'CHROME_MANUAL'
   | 'CHROME_FINGERPRINT'
   | 'FINGERPRINT_CHROMIUM'
   | 'EDGE'
@@ -227,6 +228,8 @@ export interface ChromeRuntimeStatus {
   ready: boolean;
 }
 
+export type ChromeManualAutofillMode = 'RAGE_ADAPTED' | 'MAIN_CHROME_RAW' | 'RAGE_ADAPTED_CLOSE';
+
 export interface ChromeExtensionInfo {
   userDataDir: string | null;
   sourceProfileDir: string | null;
@@ -236,9 +239,11 @@ export interface ChromeExtensionInfo {
     name: string;
     version: string;
     path: string;
-    source: 'CHROME_PROFILE' | 'CUSTOM_DIR';
+    source: 'CHROME_PROFILE' | 'CHROME_UNPACKED' | 'CUSTOM_DIR';
   }>;
   runtime?: ChromeRuntimeStatus;
+  chromeMainExtensionDir?: string;
+  chromeMainWebhookUrl?: string;
 }
 
 export interface CustomFirefoxExtensionsInfo {

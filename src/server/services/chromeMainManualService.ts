@@ -1,0 +1,2858 @@
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import {
+  detectChromiumFamilyExecutable,
+  detectInstalledChromeExecutable,
+  getChromeProxyBypassList,
+  sanitizeChromeWorkerProfileBeforeLaunch,
+} from './chromeFingerprintService.js';
+import { applyWin32WindowRect, win32HelperDaemon, type WindowRect } from './windowTiling.js';
+
+export type ChromeManualAutofillMode = 'RAGE_ADAPTED' | 'MAIN_CHROME_RAW' | 'RAGE_ADAPTED_CLOSE';
+
+export interface OpenedChromeManualHandle {
+  pid: number | null;
+  exited: boolean;
+  processName: 'chrome.exe' | 'msedge.exe' | 'chromium.exe';
+  executableLabel: string;
+  loadedExtensionIds: string[];
+}
+
+export interface ChromeMainProfileCloneResult {
+  cloned: boolean;
+  preservedExistingHistory: boolean;
+  copiedFiles: number;
+  skippedLockedFiles: string[];
+}
+
+const CHROME_CLONE_SKIP_ROOT_ENTRIES = new Set([
+  'SingletonLock',
+  'SingletonSocket',
+  'SingletonCookie',
+  'lockfile',
+  'DevToolsActivePort',
+  'LOCK',
+  'LOG',
+  'LOG.old',
+  'Current Session',
+  'Current Tabs',
+  'Last Session',
+  'Last Tabs',
+  'Sessions',
+  'Sessions_Encrypted',
+  'Crashpad',
+  'BrowserMetrics',
+  'ShaderCache',
+  'GrShaderCache',
+  'GraphiteDawnCache',
+  'DawnWebGPUCache',
+  'DawnGraphiteCache',
+  'GPUCache',
+  'Code Cache',
+  'Cache',
+  'OptimizationGuidePredictionModels',
+  'Component CRX Cache',
+  'Safe Browsing',
+  'Service Worker',
+]);
+
+const CHROME_HISTORY_PROTECTED_FILES = new Set([
+  'History',
+  'History-journal',
+  'Visited Links',
+  'Top Sites',
+  'Top Sites-journal',
+  'Shortcuts',
+  'Shortcuts-journal',
+  'Favicons',
+  'Favicons-journal',
+  'Bookmarks',
+  'Bookmarks.bak',
+]);
+
+const CHROME_EXTENSION_SYNC_FOLDERS = [
+  'Extensions',
+  'Local Extension Settings',
+  'Sync Extension Settings',
+  'Extension State',
+  'Extension Rules',
+  'Managed Extension Settings',
+];
+
+function safeCopyDirRecursive(
+  srcDir: string,
+  dstDir: string,
+  stats: { copiedFiles: number; skippedLockedFiles: string[] },
+  options?: { skipNames?: Set<string>; maxDepth?: number; depth?: number }
+): void {
+  const depth = options?.depth ?? 0;
+  const maxDepth = options?.maxDepth ?? 10;
+  if (depth > maxDepth) return;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  } catch {
+    stats.skippedLockedFiles.push(path.basename(srcDir));
+    return;
+  }
+  fs.mkdirSync(dstDir, { recursive: true, mode: 0o700 });
+  for (const entry of entries) {
+    if (entry.name === 'LOCK' || entry.name === 'LOG' || entry.name === 'LOG.old') continue;
+    if (depth === 0 && options?.skipNames?.has(entry.name)) continue;
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    try {
+      if (entry.isDirectory()) {
+        safeCopyDirRecursive(srcPath, dstPath, stats, {
+          maxDepth,
+          depth: depth + 1,
+        });
+      } else if (entry.isFile()) {
+        fs.copyFileSync(srcPath, dstPath);
+        stats.copiedFiles++;
+      }
+    } catch {
+      stats.skippedLockedFiles.push(entry.name);
+    }
+  }
+}
+
+/**
+ * Meng-clone/split profil Google Chrome Utama pengguna (`User Data/Default` + `Local State`)
+ * ke folder profil worker (`chrome_main_sync_worker_N`), termasuk History, Bookmarks, Favicons,
+ * Visited Links, Top Sites, Web Data, Network/Cookies, Local Storage, IndexedDB, & semua ekstensi.
+ *
+ * ATURAN KETAT PRESERVASI HISTORY WORKER:
+ * - Setelah worker selesai di-clone pertama kali (ditandai `.rage-chrome-full-clone-v1.json`),
+ *   History & data browsing worker TIDAK PERNAH dihapus atau ditimpa ulang!
+ * - Pemanggilan berikutnya (`syncExtensionsOnlyIfAlreadyCloned = true`) hanya menyinkronkan
+ *   folder ekstensi + setting ekstensi tanpa menyentuh History/Bookmarks/Cookies worker.
+ */
+export function cloneChromeMainProfileToWorker(params: {
+  sourceUserDataDir: string;
+  sourceProfileDir: string;
+  workerProfileDir: string;
+  syncExtensionsOnlyIfAlreadyCloned?: boolean;
+}): ChromeMainProfileCloneResult {
+  const { sourceUserDataDir, sourceProfileDir, workerProfileDir } = params;
+  const stats = { copiedFiles: 0, skippedLockedFiles: [] as string[] };
+  if (!fs.existsSync(sourceProfileDir)) {
+    return {
+      cloned: false,
+      preservedExistingHistory: false,
+      copiedFiles: 0,
+      skippedLockedFiles: [],
+    };
+  }
+
+  const targetDefault = path.join(workerProfileDir, 'Default');
+  fs.mkdirSync(targetDefault, { recursive: true, mode: 0o700 });
+
+  const cloneStampPath = path.join(workerProfileDir, '.rage-chrome-full-clone-v1.json');
+  const alreadyFullCloned = fs.existsSync(cloneStampPath);
+  const dstHistoryPath = path.join(targetDefault, 'History');
+  const hasExistingWorkerHistory =
+    alreadyFullCloned && fs.existsSync(dstHistoryPath) && fs.statSync(dstHistoryPath).size > 0;
+
+  if (alreadyFullCloned && (params.syncExtensionsOnlyIfAlreadyCloned ?? true)) {
+    // Worker sudah pernah full-clone: JANGAN sentuh History/Bookmarks/Cookies/Cache worker!
+    // Segarkan trio `Local State` + `Preferences` + `Secure Preferences` secara bersamaan dari Chrome Utama
+    // agar `developer_mode`, ekstensi unpacked (`rage-chrome-autofill`), dan ekstensi Web Store (OMOcaptcha)
+    // tetap aktif 100% di Chrome 158 tanpa di-reset oleh PrefHashStore (termasuk saat mode tanpa debug port!).
+    const localStateSrc = path.join(sourceUserDataDir, 'Local State');
+    if (fs.existsSync(localStateSrc)) {
+      try {
+        fs.copyFileSync(localStateSrc, path.join(workerProfileDir, 'Local State'));
+        stats.copiedFiles++;
+      } catch {
+        stats.skippedLockedFiles.push('Local State');
+      }
+    }
+    for (const prefFile of ['Preferences', 'Secure Preferences']) {
+      const prefSrc = path.join(sourceProfileDir, prefFile);
+      if (fs.existsSync(prefSrc)) {
+        try {
+          fs.copyFileSync(prefSrc, path.join(targetDefault, prefFile));
+          stats.copiedFiles++;
+        } catch {
+          stats.skippedLockedFiles.push(prefFile);
+        }
+      }
+    }
+    for (const folder of CHROME_EXTENSION_SYNC_FOLDERS) {
+      const srcDir = path.join(sourceProfileDir, folder);
+      if (fs.existsSync(srcDir)) {
+        safeCopyDirRecursive(srcDir, path.join(targetDefault, folder), stats);
+      }
+    }
+    const srcIdb = path.join(sourceProfileDir, 'IndexedDB');
+    if (fs.existsSync(srcIdb)) {
+      const dstIdb = path.join(targetDefault, 'IndexedDB');
+      fs.mkdirSync(dstIdb, { recursive: true, mode: 0o700 });
+      try {
+        for (const entry of fs.readdirSync(srcIdb)) {
+          if (!entry.startsWith('chrome-extension_')) continue;
+          safeCopyDirRecursive(path.join(srcIdb, entry), path.join(dstIdb, entry), stats);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return {
+      cloned: false,
+      preservedExistingHistory: true,
+      copiedFiles: stats.copiedFiles,
+      skippedLockedFiles: stats.skippedLockedFiles,
+    };
+  }
+
+  // Salin Local State (kunci DPAPI/enkripsi Chrome Utama agar Cookies/Extension Settings tetap terbaca)
+  const localStateSrc = path.join(sourceUserDataDir, 'Local State');
+  if (fs.existsSync(localStateSrc)) {
+    try {
+      fs.copyFileSync(localStateSrc, path.join(workerProfileDir, 'Local State'));
+      stats.copiedFiles++;
+    } catch {
+      stats.skippedLockedFiles.push('Local State');
+    }
+  }
+
+  // Full clone seluruh isi Default/ Chrome Utama (kecuali file lock/crash/GPUCache)
+  // Jika worker sudah punya History aktif dari sesi full-clone sebelumnya, lindungi file History tersebut!
+  let rootEntries: fs.Dirent[] = [];
+  try {
+    rootEntries = fs.readdirSync(sourceProfileDir, { withFileTypes: true });
+  } catch {
+    return {
+      cloned: false,
+      preservedExistingHistory: hasExistingWorkerHistory,
+      copiedFiles: stats.copiedFiles,
+      skippedLockedFiles: stats.skippedLockedFiles,
+    };
+  }
+
+  for (const entry of rootEntries) {
+    if (CHROME_CLONE_SKIP_ROOT_ENTRIES.has(entry.name)) continue;
+    if (hasExistingWorkerHistory && CHROME_HISTORY_PROTECTED_FILES.has(entry.name)) continue;
+    const srcPath = path.join(sourceProfileDir, entry.name);
+    const dstPath = path.join(targetDefault, entry.name);
+    try {
+      if (entry.isDirectory()) {
+        safeCopyDirRecursive(srcPath, dstPath, stats);
+      } else if (entry.isFile()) {
+        fs.copyFileSync(srcPath, dstPath);
+        stats.copiedFiles++;
+      }
+    } catch {
+      stats.skippedLockedFiles.push(entry.name);
+    }
+  }
+
+  try {
+    fs.writeFileSync(
+      cloneStampPath,
+      JSON.stringify(
+        {
+          version: 1,
+          sourceProfileDir,
+          clonedAt: new Date().toISOString(),
+          copiedFiles: stats.copiedFiles,
+          skippedLockedFiles: stats.skippedLockedFiles.slice(0, 30),
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+  } catch {
+    // ignore stamp write error
+  }
+
+  return {
+    cloned: true,
+    preservedExistingHistory: hasExistingWorkerHistory,
+    copiedFiles: stats.copiedFiles,
+    skippedLockedFiles: stats.skippedLockedFiles,
+  };
+}
+
+const chromeMainBootReadyTokens = new Map<string, { ready: boolean; createdAt: number }>();
+
+function pruneExpiredChromeMainBootTokens(): void {
+  const cutoff = Date.now() - 2 * 60_000;
+  for (const [token, entry] of chromeMainBootReadyTokens.entries()) {
+    if (entry.createdAt < cutoff) {
+      chromeMainBootReadyTokens.delete(token);
+    }
+  }
+}
+
+export function registerChromeMainBootToken(): string {
+  pruneExpiredChromeMainBootTokens();
+  const token = crypto.randomBytes(12).toString('hex');
+  chromeMainBootReadyTokens.set(token, { ready: false, createdAt: Date.now() });
+  return token;
+}
+
+export function markChromeMainBootTokenReady(token: string | null | undefined): void {
+  if (!token) return;
+  const existing = chromeMainBootReadyTokens.get(token);
+  if (existing) {
+    existing.ready = true;
+  } else {
+    chromeMainBootReadyTokens.set(token, { ready: true, createdAt: Date.now() });
+  }
+}
+
+export function isChromeMainBootTokenReady(token: string | null | undefined): boolean {
+  if (!token) return true;
+  const entry = chromeMainBootReadyTokens.get(token);
+  return entry ? entry.ready : true;
+}
+
+async function waitForChromeMainDevToolsWsUrl(
+  profileDir: string,
+  timeoutMs = 10_000
+): Promise<string | null> {
+  const portFile = path.join(profileDir, 'DevToolsActivePort');
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(portFile)) {
+      try {
+        const raw = fs.readFileSync(portFile, 'utf8').trim();
+        const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const port = Number(lines[0]);
+        const wsPath = lines[1];
+        if (Number.isInteger(port) && port > 0 && port <= 65535 && wsPath && wsPath.startsWith('/')) {
+          return `ws://127.0.0.1:${port}${wsPath}`;
+        }
+      } catch {
+        // retry while Chrome finishes writing DevToolsActivePort
+      }
+    }
+    await new Promise((r) => setTimeout(r, 75));
+  }
+  return null;
+}
+
+/**
+ * Memuat ekstensi unpacked secara otomatis di Google Chrome 137–158+ (yang telah menghapus flag
+ * CLI `--load-extension`) langsung melalui WebSocket browser endpoint (`Extensions.loadUnpacked`)
+ * TANPA Playwright dan TANPA attach CDP session ke tab/halaman Roblox.
+ */
+export async function loadUnpackedExtensionsViaDevToolsPort(
+  profileDir: string,
+  extensionPaths: string[],
+  timeoutMs = 10_000,
+  tileRect?: WindowRect | null
+): Promise<string[]> {
+  const validPaths = Array.from(
+    new Set(
+      extensionPaths
+        .map((p) => path.resolve(p))
+        .filter((p) => fs.existsSync(path.join(p, 'manifest.json')))
+    )
+  );
+  if (validPaths.length === 0 && !tileRect) return [];
+  if (typeof WebSocket !== 'function') return [];
+
+  const wsUrl = await waitForChromeMainDevToolsWsUrl(profileDir, timeoutMs);
+  if (!wsUrl) return [];
+
+  const loadedIds: string[] = [];
+  const ws = new WebSocket(wsUrl);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const openTimer = setTimeout(() => reject(new Error('WS open timeout')), 5000);
+      ws.addEventListener(
+        'open',
+        () => {
+          clearTimeout(openTimer);
+          resolve();
+        },
+        { once: true }
+      );
+      ws.addEventListener(
+        'error',
+        () => {
+          clearTimeout(openTimer);
+          reject(new Error('WS open failed'));
+        },
+        { once: true }
+      );
+    });
+
+    let nextId = 1;
+    const sendCommand = (method: string, params: Record<string, unknown>): Promise<any> =>
+      new Promise((resolve, reject) => {
+        const id = nextId++;
+        const timer = setTimeout(() => {
+          ws.removeEventListener('message', onMsg);
+          reject(new Error(`Timeout ${method}`));
+        }, 5000);
+        const onMsg = (ev: MessageEvent) => {
+          try {
+            const msg = JSON.parse(String(ev.data)) as { id?: number; result?: any; error?: any };
+            if (msg.id === id) {
+              clearTimeout(timer);
+              ws.removeEventListener('message', onMsg);
+              resolve(msg);
+            }
+          } catch {
+            // ignore non-matching frames
+          }
+        };
+        ws.addEventListener('message', onMsg);
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+
+    for (const extDir of validPaths) {
+      try {
+        const resp = await sendCommand('Extensions.loadUnpacked', { path: extDir });
+        const extId = resp?.result?.id;
+        if (typeof extId === 'string' && extId.length > 0) {
+          loadedIds.push(extId);
+        }
+      } catch {
+        // lanjut ke ekstensi berikutnya bila 1 ekstensi gagal
+      }
+    }
+
+    // Pastikan jendela Chrome selalu terlihat (windowState: 'normal') & berada di koordinat tileRect,
+    // sekaligus tutup tab duplikat lama bila Chrome masih sempat me-restore > 1 tab.
+    try {
+      const targetsResp = await sendCommand('Target.getTargets', {});
+      const pageTargets = (targetsResp?.result?.targetInfos || []).filter(
+        (t: { type?: string; targetId?: string }) => t?.type === 'page' && t?.targetId
+      ) as Array<{ targetId: string; url?: string }>;
+      const primaryTarget =
+        pageTargets.find((t) => (t.url || '').includes('chrome-main-boot')) ||
+        pageTargets[pageTargets.length - 1];
+      if (pageTargets.length > 1 && primaryTarget) {
+        for (const extra of pageTargets) {
+          if (extra.targetId !== primaryTarget.targetId) {
+            await sendCommand('Target.closeTarget', { targetId: extra.targetId }).catch(() => {});
+          }
+        }
+      }
+      if (primaryTarget?.targetId) {
+        const winResp = await sendCommand('Browser.getWindowForTarget', {
+          targetId: primaryTarget.targetId,
+        });
+        const windowId = winResp?.result?.windowId;
+        if (typeof windowId === 'number') {
+          const bounds: Record<string, unknown> = { windowState: 'normal' };
+          if (tileRect) {
+            bounds.left = Math.max(0, Math.round(tileRect.x));
+            bounds.top = Math.max(0, Math.round(tileRect.y));
+            bounds.width = Math.max(420, Math.round(tileRect.width));
+            bounds.height = Math.max(360, Math.round(tileRect.height));
+          }
+          await sendCommand('Browser.setWindowBounds', { windowId, bounds }).catch(() => {});
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+  } catch {
+    // non-fatal fallback
+  } finally {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+  }
+  return loadedIds;
+}
+
+export interface ChromeMainExtensionBundleInfo {
+  universalDir: string;
+  workerDir: string;
+  webhookUrl: string;
+}
+
+export function getChromeMainAutofillExtRootDir(): string {
+  return path.resolve(process.cwd(), 'data', 'chrome_main_autofill_ext');
+}
+
+export function getChromeMainAutofillExtensionDir(workerId?: number): string {
+  const root = getChromeMainAutofillExtRootDir();
+  if (workerId && Number.isInteger(workerId) && workerId > 0) {
+    return path.join(root, `worker_${workerId}`);
+  }
+  return path.join(root, 'rage-chrome-autofill');
+}
+
+function buildChromeMainDataSaverRulesJson(): string {
+  return JSON.stringify(
+    [
+      {
+        id: 1,
+        priority: 10,
+        action: {
+          type: 'redirect',
+          redirect: {
+            url: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+          },
+        },
+        condition: {
+          requestDomains: [
+            'images.rbxcdn.com',
+            'static.rbxcdn.com',
+            'tr.rbxcdn.com',
+            't0.rbxcdn.com',
+            't1.rbxcdn.com',
+            't2.rbxcdn.com',
+            't3.rbxcdn.com',
+            't4.rbxcdn.com',
+            't5.rbxcdn.com',
+            't6.rbxcdn.com',
+            't7.rbxcdn.com',
+            't8.rbxcdn.com',
+            't9.rbxcdn.com',
+          ],
+          resourceTypes: ['image', 'media'],
+        },
+      },
+      {
+        id: 2,
+        priority: 20,
+        action: {
+          type: 'modifyHeaders',
+          requestHeaders: [
+            { header: 'if-none-match', operation: 'remove' },
+            { header: 'if-modified-since', operation: 'remove' },
+          ],
+          responseHeaders: [{ header: 'etag', operation: 'remove' }],
+        },
+        condition: {
+          requestDomains: [
+            'roblox.com',
+            'roblox.cn',
+            'arkoselabs.com',
+            'funcaptcha.com',
+            'px-cloud.net',
+            'px-client.net',
+            'perimeterx.net',
+            'humansecurity.com',
+            'hsprotect.net',
+          ],
+          excludedRequestDomains: ['cdn.foundation.roblox.com', 'captcha.px-cdn.net', 'px-cdn.net'],
+        },
+      },
+      {
+        id: 3,
+        priority: 15,
+        action: {
+          type: 'block',
+        },
+        condition: {
+          requestDomains: [
+            'thumbnails.roblox.com',
+            'games.roblox.com',
+            'friends.roblox.com',
+            'catalog.roblox.com',
+            'avatar.roblox.com',
+            'presence.roblox.com',
+            'economy.roblox.com',
+            'notifications.roblox.com',
+            'realtime-signalr.roblox.com',
+            'ecsv2.roblox.com',
+            'ephemeralcounters.api.roblox.com',
+            'metrics.roblox.com',
+            'lms.roblox.com',
+            'badges.roblox.com',
+            'groups.roblox.com',
+            'inventory.roblox.com',
+            'chat.roblox.com',
+            'chats.roblox.com',
+            'contacts.roblox.com',
+            'followings.roblox.com',
+            'ads.roblox.com',
+            'assetdelivery.roblox.com',
+            'accounts.google.com',
+            'ogs.google.com',
+            'play.google.com',
+            'optimizationguide-pa.googleapis.com',
+            'content-autofill.googleapis.com',
+            'clientservices.googleapis.com',
+            'update.googleapis.com',
+            'safebrowsing.googleapis.com',
+          ],
+        },
+      },
+      {
+        id: 4,
+        priority: 12,
+        action: {
+          type: 'block',
+        },
+        condition: {
+          requestDomains: [
+            'fonts.gstatic.com',
+            'fonts.googleapis.com',
+            'images.rbxcdn.com',
+            'static.rbxcdn.com',
+          ],
+          resourceTypes: ['font'],
+        },
+      },
+      {
+        id: 5,
+        priority: 14,
+        action: { type: 'block' },
+        condition: { urlFilter: '||apis.roblox.com/explore-api/' },
+      },
+      {
+        id: 6,
+        priority: 14,
+        action: { type: 'block' },
+        condition: { urlFilter: '||apis.roblox.com/discovery-api/' },
+      },
+      {
+        id: 7,
+        priority: 14,
+        action: { type: 'block' },
+        condition: { urlFilter: '||apis.roblox.com/omni-recommendations/' },
+      },
+      {
+        id: 8,
+        priority: 14,
+        action: { type: 'block' },
+        condition: { urlFilter: '||apis.roblox.com/home-header/' },
+      },
+      {
+        id: 9,
+        priority: 14,
+        action: { type: 'block' },
+        condition: { urlFilter: '||apis.roblox.com/user-heartbeats-api/' },
+      },
+      {
+        id: 10,
+        priority: 14,
+        action: { type: 'block' },
+        condition: { urlFilter: '||apis.roblox.com/ads/' },
+      },
+      {
+        id: 11,
+        priority: 14,
+        action: { type: 'block' },
+        condition: { urlFilter: '||apis.roblox.com/telemetry' },
+      },
+    ],
+    null,
+    2
+  );
+}
+
+/**
+ * Membangun ekstensi Chrome MV3 untuk mode `CHROME_MANUAL` (Google Chrome Utama — Persistent Loop)
+ * dengan mesin autofill yang mengadaptasi ekstensi `roblox-autofill` (v1.8.0):
+ * - `signup-home.js`: redirect `/CreateAccount` -> `https://www.roblox.com/` (memancing form V1 langsung)
+ *   + menangkap `workerId` dari halaman boot lokal `127.0.0.1/api/v1/registration/chrome-main-boot`.
+ * - `auto-content.js`: mengisi formulir memakai `fillRoblox` + `ensureBirthday` 2x stabilitas dropdown,
+ *   mengambil kandidat aktif dari RAGE (`manual-autofill-json`) dengan fallback generator lokal.
+ * - `result-tracker.js`: auto-regenerasi username jika ditolak Roblox (sync ke RAGE), pause saat CAPTCHA,
+ *   auto-klik `#signup-button`, polling hasil akun baru, lalu kembali ke `/CreateAccount` TANPA menutup browser!
+ * - `background.js`: verifikasi akun baru (`users.roblox.com/v1/users/authenticated`), ambil `.ROBLOSECURITY`,
+ *   kirim ke RAGE (`manual-cookie-signal` + `manual-home-signal`), bersihkan sesi lokal TANPA logout server
+ *   (`clearLocalSession` agar cookie ekspor tetap valid), dan tunggu target kandidat berikutnya sebelum reload.
+ */
+export function ensureChromeMainAutofillExtension(
+  apiBaseUrl = 'http://127.0.0.1:4000',
+  workerId?: number,
+  options?: { stripDecorativeMedia?: boolean }
+): string {
+  const validWorkerId =
+    workerId && Number.isInteger(workerId) && workerId > 0 ? workerId : null;
+  const addonDir = getChromeMainAutofillExtensionDir(validWorkerId ?? undefined);
+  const cleanBase = apiBaseUrl.replace(/\/+$/, '');
+  const stripDecorativeMedia = options?.stripDecorativeMedia ?? true;
+  const rulesJson = stripDecorativeMedia ? buildChromeMainDataSaverRulesJson() : '';
+
+  const manifestObj: Record<string, unknown> = {
+    manifest_version: 3,
+    name: validWorkerId
+      ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
+      : 'Roblox Form Autofill — RAGE Chrome Utama',
+    version: '2.0.4',
+    description:
+      'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy setara Camoufox (DNR + /home 0-byte short-circuit).',
+    permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
+    minimum_chrome_version: '102',
+    host_permissions: ['<all_urls>'],
+    background: {
+      service_worker: 'background.js',
+    },
+    content_scripts: [
+      {
+        matches: [
+          'http://127.0.0.1/api/v1/registration/chrome-main-boot*',
+          'http://localhost/api/v1/registration/chrome-main-boot*',
+          'http://127.0.0.1:*/api/v1/registration/chrome-main-boot*',
+          'http://localhost:*/api/v1/registration/chrome-main-boot*',
+        ],
+        js: ['boot-capture.js'],
+        run_at: 'document_start',
+      },
+      ...(stripDecorativeMedia
+        ? [
+            {
+              matches: [
+                'https://www.roblox.com/*',
+                'https://roblox.com/*',
+                'https://web.roblox.com/*',
+              ],
+              js: ['strip-bg.js'],
+              run_at: 'document_start',
+            },
+          ]
+        : []),
+      {
+        matches: [
+          'https://www.roblox.com/*',
+          'https://roblox.com/*',
+        ],
+        js: ['signup-home.js'],
+        run_at: 'document_idle',
+      },
+      {
+        matches: [
+          'https://www.roblox.com/*',
+          'https://roblox.com/*',
+          'https://web.roblox.com/*',
+          'https://www.roblox.cn/*',
+          'https://roblox.cn/*',
+        ],
+        js: ['auto-content.js', 'result-tracker.js'],
+        run_at: 'document_idle',
+      },
+      {
+        matches: [
+          'https://www.roblox.com/*',
+          'https://roblox.com/*',
+          'https://web.roblox.com/*',
+          'https://*.px-cdn.net/*',
+          'https://*.px-cloud.net/*',
+          'https://*.perimeterx.net/*',
+          'https://*.humansecurity.com/*',
+          'https://*.hsprotect.net/*',
+        ],
+        js: ['error-watcher.js'],
+        run_at: 'document_idle',
+        all_frames: true,
+      },
+    ],
+    action: {
+      default_popup: 'popup.html',
+      default_title: 'RAGE Chrome Utama Autofill',
+    },
+  };
+  if (stripDecorativeMedia) {
+    manifestObj.declarative_net_request = {
+      rule_resources: [
+        {
+          id: 'rage_chrome_main_saver',
+          enabled: true,
+          path: 'rules.json',
+        },
+      ],
+    };
+  }
+  const manifestJson = JSON.stringify(manifestObj, null, 2);
+
+  const bootCaptureJs = `(() => {
+  'use strict';
+  try {
+    const params = new URLSearchParams(location.search);
+    const wid = Number(params.get('workerId') || 0);
+    if (Number.isInteger(wid) && wid > 0) {
+      try {
+        chrome.runtime.sendMessage({ type: 'rage-bind-worker', workerId: wid });
+      } catch {}
+    }
+    // Bersihkan HANYA cookie sesi lokal Roblox di worker ini (tanpa logout server & tanpa hapus History),
+    // supaya jika Chrome Utama sedang login akun pribadi, worker tetap mulai dari halaman Sign Up yang bersih
+    // dan akun pribadi di Chrome Utama tidak terganggu sama sekali.
+    try {
+      chrome.runtime.sendMessage({ type: 'rage-clear-session' });
+    } catch {}
+  } catch {}
+})();
+`;
+
+  const signupHomeJs = `(() => {
+  'use strict';
+  // JANGAN pernah me-redirect /CreateAccount kembali ke / (mencegah stuck di roblox.com/).
+  // Sebaliknya, bila browser mendarat di root landing page https://www.roblox.com/ tanpa form signup,
+  // arahkan otomatis ke https://www.roblox.com/CreateAccount (dengan proteksi anti-loop 15 detik).
+  if (!/^\\/(?:[a-z]{2}(?:-[a-z0-9]{2,6})?\\/)?$/i.test(location.pathname)) return;
+  const key = 'rage-chrome-autofill:last-createaccount-redirect';
+  const lastRedirect = Number(sessionStorage.getItem(key) || 0);
+  if (Date.now() - lastRedirect < 15000) return;
+
+  setTimeout(() => {
+    try {
+      if (!/^\\/(?:[a-z]{2}(?:-[a-z0-9]{2,6})?\\/)?$/i.test(location.pathname)) return;
+      if (
+        document.getElementById('signup-username') ||
+        document.getElementById('YearDropdown') ||
+        document.querySelector('input[name="signupUsername"], form[data-testid="signup-form-v2"]')
+      ) {
+        return;
+      }
+      sessionStorage.setItem(key, String(Date.now()));
+      location.replace('https://www.roblox.com/CreateAccount');
+    } catch {}
+  }, 2200);
+})();
+`;
+
+  const errorWatcherJs = `(() => {
+  'use strict';
+  let reported = false;
+  let hits = 0;
+
+  function collectVisibleText(root, depth = 0) {
+    if (!root || depth > 5) return '';
+    let out = '';
+    try {
+      if (root.innerText) out += ' ' + root.innerText;
+      else if (root.textContent) out += ' ' + root.textContent;
+      const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (let i = 0; i < all.length && i < 250; i++) {
+        const sr = all[i].shadowRoot;
+        if (sr) out += ' ' + collectVisibleText(sr, depth + 1);
+      }
+    } catch {}
+    return out;
+  }
+
+  function hasPleaseTryAgainError() {
+    if (/\\/home/i.test(location.pathname)) return false;
+    const txt = collectVisibleText(document.body || document.documentElement).slice(0, 6000);
+    if (!txt) return false;
+    const hasTryAgain = /please\\s+try\\s+again|tente\\s+novamente|coba\\s+lagi/i.test(txt);
+    const hasContext =
+      /reference\\s*id|verify\\s+you['’]?re\\s+human|hold\\s+the\\s+button|something\\s+went\\s+wrong|unable\\s+to\\s+verify|verification\\s+failed/i.test(
+        txt
+      );
+    if (hasTryAgain && hasContext) return true;
+    if (/an\\s+unknown\\s+error\\s+occurred|too\\s+many\\s+attempts/i.test(txt)) return true;
+    return false;
+  }
+
+  setInterval(() => {
+    if (reported) return;
+    if (hasPleaseTryAgainError()) {
+      hits++;
+      if (hits >= 2) {
+        reported = true;
+        try {
+          void chrome.runtime.sendMessage({
+            type: 'rage-report-error',
+            reason: 'Please try again (Reference ID) — tutup browser & ganti IP!',
+          });
+        } catch {}
+      }
+    } else {
+      hits = 0;
+    }
+  }, 800);
+})();
+`;
+
+  const stripBgJs = `(() => {
+  'use strict';
+  try {
+    const s = document.createElement('style');
+    s.id = 'rage-chrome-strip-bg';
+    s.textContent =
+      '.rollercoaster-background,.signup-bg-container,[class*="rollercoaster" i],[class*="background-collage" i],[class*="app-store" i],[class*="download-banner" i]{background-image:none!important;background-color:#111216!important;}';
+    (document.head || document.documentElement).appendChild(s);
+  } catch {}
+})();
+`;
+
+  const homeRedirectRegex =
+    '^https?://(?:www|web)\\.roblox\\.com/(?:[a-z]{2}(?:-[a-z0-9]{2,6})?/)?home(?:[/?#]|$)';
+
+  const backgroundJs = `'use strict';
+const API_BASE_URL = ${JSON.stringify(cleanBase)};
+const PINNED_WORKER_ID = ${validWorkerId !== null ? String(validWorkerId) : 'null'};
+const HOME_REDIRECT_REGEX = ${JSON.stringify(homeRedirectRegex)};
+const queues = new Map();
+const pendingKey = (tabId) => 'pending:' + tabId;
+const ageLimit = 30 * 60 * 1000;
+let lastPushedCookie = '';
+let instantCaptureInFlight = false;
+
+async function activateHomeShortCircuitRule() {
+  if (!chrome.declarativeNetRequest || !chrome.declarativeNetRequest.updateSessionRules) return;
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: [9001],
+      addRules: [{
+        id: 9001,
+        priority: 100,
+        action: { type: 'redirect', redirect: { url: 'about:blank' } },
+        condition: { regexFilter: HOME_REDIRECT_REGEX, resourceTypes: ['main_frame'] },
+      }],
+    });
+  } catch {}
+}
+
+async function clearHomeShortCircuitRule() {
+  if (!chrome.declarativeNetRequest || !chrome.declarativeNetRequest.updateSessionRules) return;
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [9001] });
+  } catch {}
+}
+
+void clearHomeShortCircuitRule();
+
+async function resolveWorkerId() {
+  if (PINNED_WORKER_ID) return PINNED_WORKER_ID;
+  try {
+    const stored = await chrome.storage.local.get('rageWorkerId');
+    const n = Number(stored && stored.rageWorkerId);
+    if (Number.isInteger(n) && n > 0) return n;
+  } catch {}
+  try {
+    const ck =
+      (await chrome.cookies.get({ url: API_BASE_URL + '/', name: 'rage_worker_id' })) ||
+      (await chrome.cookies.get({ url: 'http://127.0.0.1/', name: 'rage_worker_id' })) ||
+      (await chrome.cookies.get({ url: 'http://localhost/', name: 'rage_worker_id' }));
+    const n = ck && Number(ck.value);
+    if (Number.isInteger(n) && n > 0) {
+      await chrome.storage.local.set({ rageWorkerId: n }).catch(() => {});
+      return n;
+    }
+  } catch {}
+  return 1;
+}
+
+async function fetchJson(url, options = {}, timeoutMs = 9000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, cache: 'no-store', signal: controller.signal });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch {}
+    return { ok: res.ok, status: res.status, json, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchRobloxApi(url, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    return await fetch(url, {
+      ...options,
+      credentials: 'include',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function currentUser() {
+  const response = await fetchRobloxApi('https://users.roblox.com/v1/users/authenticated');
+  if (response.status === 401) return null;
+  if (!response.ok) throw new Error('Tidak dapat memverifikasi akun Roblox.');
+  const user = await response.json();
+  if (!Number.isSafeInteger(user.id) || user.id <= 0 || typeof user.name !== 'string') {
+    throw new Error('Respons akun tidak valid.');
+  }
+  return user;
+}
+
+async function grabRoblosecurityCookie() {
+  try {
+    const list = await chrome.cookies.getAll({ name: '.ROBLOSECURITY' });
+    for (const c of list || []) {
+      if (c && c.value && c.value.length > 20 && /roblox\\.com$/i.test(String(c.domain || ''))) {
+        return c.value;
+      }
+    }
+  } catch {}
+  try {
+    const cookie = await chrome.cookies.get({ url: 'https://www.roblox.com/', name: '.ROBLOSECURITY' });
+    if (cookie && cookie.value && cookie.value.length > 20) return cookie.value;
+  } catch {}
+  return null;
+}
+
+async function clearLocalSession() {
+  // Hapus HANYA cookie .ROBLOSECURITY secara lokal di browser ini (TANPA logout server!),
+  // sehingga cookie hasil ekspor tetap 100% valid di tempat lain & seluruh cookie/History lain tetap utuh.
+  try {
+    const list = await chrome.cookies.getAll({ name: '.ROBLOSECURITY' });
+    for (const c of list || []) {
+      const dom = String(c.domain || '').toLowerCase();
+      if (dom.endsWith('roblox.com') || dom.endsWith('roblox.cn')) {
+        const host = dom.replace(/^\\./, '');
+        const proto = c.secure ? 'https://' : 'http://';
+        const url = proto + host + (c.path || '/');
+        try {
+          await chrome.cookies.remove({ url, name: '.ROBLOSECURITY', storeId: c.storeId });
+        } catch {}
+      }
+    }
+  } catch {}
+  for (const url of ['https://www.roblox.com/', 'https://roblox.com/']) {
+    try { await chrome.cookies.remove({ url, name: '.ROBLOSECURITY' }); } catch {}
+  }
+}
+
+async function fetchActiveRageTarget() {
+  const wid = await resolveWorkerId();
+  const res = await fetchJson(
+    API_BASE_URL + '/api/v1/registration/manual-autofill-json?workerId=' + encodeURIComponent(String(wid)) + '&v=chrome-main-1.9'
+  );
+  if (!res.ok || !res.json || !res.json.data) {
+    return { workerId: wid, target: null };
+  }
+  return { workerId: wid, target: res.json.data };
+}
+
+async function pushCookieToRage(payload) {
+  const wid = await resolveWorkerId();
+  const body = {
+    workerId: wid,
+    cookie: payload.cookie,
+    candidateId: payload.candidateId || '',
+    robloxUserId: payload.robloxUserId || null,
+    robloxUsername: payload.robloxUsername || null,
+    password: payload.password || null,
+    source: payload.source || 'chrome_main_autofill',
+  };
+  await fetchJson(API_BASE_URL + '/api/v1/registration/manual-cookie-signal', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  await fetchJson(API_BASE_URL + '/api/v1/registration/manual-home-signal', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      workerId: wid,
+      url: payload.url || 'https://www.roblox.com/home',
+      cookie: payload.cookie,
+    }),
+  }).catch(() => {});
+}
+
+async function waitForNextRageCandidate(previousCandidateId, maxWaitMs = 9000) {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    try {
+      const { target } = await fetchActiveRageTarget();
+      if (target && target.candidateId && target.candidateId !== previousCandidateId) {
+        return { hasNext: true, nextTarget: target };
+      }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 350));
+  }
+  try {
+    const { target } = await fetchActiveRageTarget();
+    return {
+      hasNext: Boolean(target && target.candidateId && target.candidateId !== previousCandidateId),
+      nextTarget: target || null,
+    };
+  } catch {
+    return { hasNext: false, nextTarget: null };
+  }
+}
+
+async function captureSubmit(message, sender) {
+  const { username, password, candidateId } = message;
+  if (
+    typeof username !== 'string' ||
+    !/^[A-Za-z0-9_]{3,20}$/.test(username) ||
+    typeof password !== 'string' ||
+    password.length < 8
+  ) {
+    throw new Error('Data pendaftaran belum lengkap.');
+  }
+  const key = pendingKey(sender.tab.id);
+  const previous = (await chrome.storage.session.get(key))[key];
+  const id =
+    previous && previous.username === username && previous.password === password
+      ? previous.id
+      : crypto.randomUUID();
+  await chrome.storage.session.set({
+    [key]: {
+      id,
+      candidateId: candidateId || (previous && previous.candidateId) || '',
+      username,
+      password,
+      submittedAt: Date.now(),
+    },
+  });
+  return { state: 'pending' };
+}
+
+async function finalizeSignup(sender) {
+  const key = pendingKey(sender.tab.id);
+  const pending = (await chrome.storage.session.get(key))[key];
+  const liveCookie = await grabRoblosecurityCookie();
+
+  if (!pending) {
+    if (!liveCookie) return { state: 'idle' };
+    // Fallback bila tab langsung redirect setelah cookie terbit
+    let user = null;
+    try { user = await currentUser(); } catch {}
+    const { target } = await fetchActiveRageTarget().catch(() => ({ target: null }));
+    const prevCand = (target && target.candidateId) || '';
+    await pushCookieToRage({
+      cookie: liveCookie,
+      candidateId: prevCand,
+      robloxUserId: user ? String(user.id) : null,
+      robloxUsername: user ? user.name : (target && target.username) || null,
+      password: (target && target.password) || null,
+      url: sender.url || 'https://www.roblox.com/home',
+      source: 'chrome_main_cookie_fallback',
+    });
+    await clearLocalSession();
+    const nextInfo = await waitForNextRageCandidate(prevCand, 8500);
+    await chrome.storage.local.set({
+      lastSaved: {
+        username: (user && user.name) || (target && target.username) || 'unknown',
+        savedAt: new Date().toISOString(),
+      },
+    }).catch(() => {});
+    return {
+      state: 'saved',
+      username: (user && user.name) || (target && target.username) || '',
+      cookie: 'cookie-grabbed',
+      continueLoop: nextInfo.hasNext,
+    };
+  }
+
+  if (Date.now() - pending.submittedAt > ageLimit) {
+    await chrome.storage.session.remove(key);
+    return { state: 'error', message: 'Waktu verifikasi habis.' };
+  }
+
+  if (!liveCookie) {
+    return { state: 'waiting' };
+  }
+
+  let verifiedUser = null;
+  try {
+    verifiedUser = await currentUser();
+  } catch {
+    verifiedUser = null;
+  }
+
+  if (verifiedUser) {
+    try {
+      const detailsResponse = await fetchRobloxApi('https://users.roblox.com/v1/users/' + verifiedUser.id);
+      if (detailsResponse.ok) {
+        const details = await detailsResponse.json();
+        const createdAt = Date.parse(details.created);
+        if (Number.isFinite(createdAt) && createdAt < pending.submittedAt - 180000) {
+          return { state: 'error', message: 'Akun aktif bukan akun yang baru dibuat.' };
+        }
+      }
+    } catch {}
+  }
+
+  const finalUsername = (verifiedUser && verifiedUser.name) || pending.username;
+  const finalUserId = verifiedUser ? String(verifiedUser.id) : null;
+
+  await pushCookieToRage({
+    cookie: liveCookie,
+    candidateId: pending.candidateId || '',
+    robloxUserId: finalUserId,
+    robloxUsername: finalUsername,
+    password: pending.password,
+    url: sender.url || 'https://www.roblox.com/home',
+    source: 'chrome_main_autofill',
+  });
+
+  // Bersihkan sesi lokal TANPA logout server, lalu tunggu RAGE memutar proxy sticky & menyiapkan kandidat berikut
+  await clearLocalSession();
+  await chrome.storage.session.remove(key);
+  await chrome.storage.local.set({
+    lastSaved: { username: finalUsername, savedAt: new Date().toISOString() },
+  }).catch(() => {});
+
+  const nextInfo = await waitForNextRageCandidate(pending.candidateId || '', 9000);
+  return {
+    state: 'saved',
+    username: finalUsername,
+    cookie: 'cookie-grabbed',
+    continueLoop: nextInfo.hasNext,
+  };
+}
+
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (!message || typeof message.type !== 'string') return false;
+
+  if (message.type === 'rage-bind-worker') {
+    const wid = Number(message.workerId || 0);
+    if (Number.isInteger(wid) && wid > 0) {
+      chrome.storage.local.set({ rageWorkerId: wid }).then(
+        () => reply({ ok: true, workerId: wid }),
+        () => reply({ ok: false })
+      );
+      return true;
+    }
+    reply({ ok: false });
+    return false;
+  }
+
+  if (message.type === 'rage-get-status') {
+    (async () => {
+      const wid = await resolveWorkerId();
+      const st = await chrome.storage.local.get('lastSaved').catch(() => ({}));
+      const { target } = await fetchActiveRageTarget().catch(() => ({ target: null }));
+      reply({ ok: true, workerId: wid, lastSaved: st.lastSaved || null, activeTarget: target });
+    })();
+    return true;
+  }
+
+  if (message.type === 'rage-get-target') {
+    fetchActiveRageTarget()
+      .then((res) => reply({ ok: true, ...res }))
+      .catch(() => reply({ ok: false, target: null }));
+    return true;
+  }
+
+  if (message.type === 'rage-username-mutated') {
+    (async () => {
+      try {
+        const wid = await resolveWorkerId();
+        await fetchJson(API_BASE_URL + '/api/v1/registration/manual-username-update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workerId: wid,
+            candidateId: message.candidateId || '',
+            username: String(message.username || ''),
+          }),
+        });
+        reply({ ok: true });
+      } catch {
+        reply({ ok: false });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'rage-report-error') {
+    (async () => {
+      try {
+        const wid = await resolveWorkerId();
+        await fetchJson(API_BASE_URL + '/api/v1/registration/manual-error-signal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workerId: wid,
+            reason: String(message.reason || 'Error di halaman Roblox'),
+          }),
+        });
+        await clearLocalSession();
+        reply({ ok: true });
+      } catch {
+        reply({ ok: false });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'rage-clear-session') {
+    Promise.all([clearLocalSession(), clearHomeShortCircuitRule()])
+      .then(() => reply({ ok: true }))
+      .catch(() => reply({ ok: false }));
+    return true;
+  }
+
+  if (['signup-submit', 'finish-signup'].includes(message.type)) {
+    const tabId = sender && sender.tab && sender.tab.id;
+    if (!Number.isInteger(tabId)) return false;
+    const previous = queues.get(tabId) || Promise.resolve();
+    const task = previous
+      .catch(() => {})
+      .then(() => (message.type === 'signup-submit' ? captureSubmit(message, sender) : finalizeSignup(sender)));
+    queues.set(tabId, task);
+    task
+      .then(reply, (err) =>
+        reply({
+          state: 'error',
+          message: (err && err.message) || 'Penyimpanan atau verifikasi belum berhasil.',
+        })
+      )
+      .finally(() => {
+        if (queues.get(tabId) === task) queues.delete(tabId);
+      });
+    return true;
+  }
+
+  return false;
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void chrome.storage.session.remove(pendingKey(tabId));
+});
+
+// TANGKAP INSTAN + SHORT-CIRCUIT /home (0 BYTE PROXY!) SETARA CAMOUFOX:
+// Begitu cookie .ROBLOSECURITY baru terbit setelah CAPTCHA lolos, langsung blokir navigasi /home
+// (hemat ~1,2–1,5 MB/akun!), kirim cookie ke RAGE, bersihkan sesi lokal tanpa logout server,
+// lalu bila browser tetap terbuka (Mode A) lanjut otomatis ke /CreateAccount untuk akun berikutnya!
+if (chrome.cookies && chrome.cookies.onChanged) {
+  chrome.cookies.onChanged.addListener((info) => {
+    try {
+      if (!info || info.removed || !info.cookie) return;
+      const c = info.cookie;
+      if (
+        c.name !== '.ROBLOSECURITY' ||
+        !c.value ||
+        c.value.length <= 20 ||
+        !/roblox\\.com$/i.test(String(c.domain || ''))
+      ) {
+        return;
+      }
+      if (c.value === lastPushedCookie || instantCaptureInFlight) return;
+      instantCaptureInFlight = true;
+      lastPushedCookie = c.value;
+
+      (async () => {
+        try {
+          // 1) Pasang DNR rule 9001 SECEPAT MUNGKIN sebelum browser mendownload /home (~1.5 MB)
+          await activateHomeShortCircuitRule();
+
+          // 2) Cari data submit aktif (username, password, candidateId) dari chrome.storage.session
+          let pendingRec = null;
+          let pendingKeyName = null;
+          try {
+            const allSess = await chrome.storage.session.get(null);
+            for (const [k, v] of Object.entries(allSess || {})) {
+              if (k.startsWith('pending:') && v && v.username) {
+                pendingRec = v;
+                pendingKeyName = k;
+                break;
+              }
+            }
+          } catch {}
+
+          const { target } = await fetchActiveRageTarget().catch(() => ({ target: null }));
+          const candidateId = (pendingRec && pendingRec.candidateId) || (target && target.candidateId) || '';
+          const username = (pendingRec && pendingRec.username) || (target && target.username) || null;
+          const password = (pendingRec && pendingRec.password) || (target && target.password) || null;
+
+          // 3) Kirim .ROBLOSECURITY langsung ke RAGE (di Mode C, Node.js langsung simpan & tutup Chrome!)
+          await pushCookieToRage({
+            cookie: c.value,
+            candidateId,
+            robloxUserId: null,
+            robloxUsername: username,
+            password,
+            url: 'https://www.roblox.com/home',
+            source: 'chrome_main_cookies_onChanged_0byte_home',
+          });
+
+          // 4) Bersihkan sesi lokal TANPA logout server + catat lastSaved
+          await clearLocalSession();
+          if (pendingKeyName) {
+            await chrome.storage.session.remove(pendingKeyName).catch(() => {});
+          }
+          await chrome.storage.local.set({
+            lastSaved: { username: username || 'saved', savedAt: new Date().toISOString() },
+          }).catch(() => {});
+
+          // 5) Untuk Mode A (browser tetap terbuka): tunggu RAGE rotasi proxy & kandidat baru, lalu buka /CreateAccount lagi
+          const nextInfo = await waitForNextRageCandidate(candidateId, 9000);
+          await clearHomeShortCircuitRule();
+          if (nextInfo && nextInfo.hasNext && chrome.tabs && chrome.tabs.query) {
+            try {
+              const tabs = await chrome.tabs.query({ currentWindow: true });
+              const targetTab =
+                tabs.find((t) => /roblox\\.com|about:blank/i.test(String(t.url || ''))) || tabs[0];
+              if (targetTab && targetTab.id) {
+                await chrome.tabs.update(targetTab.id, { url: 'https://www.roblox.com/CreateAccount' });
+              }
+            } catch {}
+          }
+        } catch {
+          lastPushedCookie = '';
+          await clearHomeShortCircuitRule();
+        } finally {
+          instantCaptureInFlight = false;
+        }
+      })();
+    } catch {}
+  });
+}
+`;
+
+  const autoContentJs = `(() => {
+  'use strict';
+
+  // Fast-abort jika proxy terkena IP China (roblox.cn)
+  if (/(?:^|\\.)roblox\\.cn$/i.test(location.hostname)) {
+    try {
+      chrome.runtime.sendMessage({
+        type: 'rage-report-error',
+        reason: 'IP China terdeteksi (redirect ke ' + location.hostname + location.pathname + ')',
+      });
+    } catch {}
+    try { window.stop(); } catch {}
+    return;
+  }
+
+  function randomIndex(length) {
+    const limit = 4294967296 - (4294967296 % length);
+    let value;
+    do { value = crypto.getRandomValues(new Uint32Array(1))[0]; } while (value >= limit);
+    return value % length;
+  }
+  const pick = (values) => values[randomIndex(values.length)];
+
+  function generateGender() {
+    return pick(['female', 'male']);
+  }
+
+  function generateBirthday(now = new Date()) {
+    const year = now.getFullYear(), month = now.getMonth(), day = now.getDate();
+    const candidates = [];
+    const end = Date.UTC(year - 18, 11, 31);
+    for (let time = Date.UTC(year - 22, 0, 1); time <= end; time += 86400000) {
+      const birth = new Date(time);
+      const birthdayPending =
+        month < birth.getUTCMonth() ||
+        (month === birth.getUTCMonth() && day < birth.getUTCDate());
+      const age = year - birth.getUTCFullYear() - Number(birthdayPending);
+      if (age >= 18 && age <= 21) candidates.push(birth.toISOString().slice(0, 10));
+    }
+    return pick(candidates);
+  }
+
+  function generateUsername() {
+    const first = ['Ardi','Dimas','Raka','Bima','Fajar','Rizki','Nanda','Bayu','Dian','Maya','Nadia','Rani','Tara','Laras','Sinta','Alya','Andi','Budi','Candra','Dedi','Eko','Fikri','Galang','Hadi','Ilham','Joko','Kurnia','Luthfi','Miftah','Naufal','Okta','Putra','Qori','Reza','Satria','Taufik','Umar','Vino','Wawan','Yogi','Zaki','Agus','Bambang','Cahyo','Dewi','Eka','Fitri','Gita','Hana','Intan','Jelita','Kartika','Melati','Novi','Rina','Sari','Tiara','Wulan','Yasmin','Zahra','Aldi','Bintang','Cakra','Damar','Elang','Farhan','Gilang','Hendra','Iqbal','Jamal','Krisna','Leo','Malik','Nabil','Oscar','Pandu','Rafiq','Surya','Teguh','Wira','Yusuf','Zidan'];
+    const last = ['Pratama','Saputra','Wijaya','Putra','Putri','Kusuma','Permana','Lestari','Wibowo','Santoso','Utama','Ananda','Nugraha','Ramadhan','Syahputra','Hidayat','Setiawan','Kurniawan','Firmansyah','Maulana','Rahayu','Anggraini','Puspita','Handayani','Wulandari','Saraswati','Damayanti','Safitri','Maharani','Pangestu','Gunawan','Prasetyo','Hermawan','Susanto','Wahyudi','Purnomo','Kusnadi','Halim','Salim','Nugroho','Santika','Wardhana','Prayoga','Setyadi','Hartono'];
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const firstPick = pick(first), lastPick = pick(last);
+      const room = 20 - (firstPick.length + lastPick.length);
+      if (room < 1) continue;
+      const digits = Math.min(4, room);
+      const suffix = Array.from({ length: digits }, () => pick('0123456789')).join('');
+      const name = firstPick + lastPick + suffix;
+      if (name.length >= 3 && name.length <= 20) return name;
+    }
+    return 'Rbx' + Math.floor(crypto.getRandomValues(new Uint32Array(1))[0] % 100000).toString().padStart(5, '0').slice(0, 5);
+  }
+
+  function generatePassword() {
+    const groups = ['ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789', '!@#$%'];
+    const chars = groups.map(pick);
+    const alphabet = groups.join('');
+    while (chars.length < 18) chars.push(pick(alphabet));
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = randomIndex(i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('');
+  }
+
+  async function fillRoblox(data, shouldStop = () => false) {
+    if (location.protocol !== 'https:' || !/(?:^|\\.)roblox\\.com$/i.test(location.hostname)) {
+      throw new Error('Buka halaman pendaftaran di https://www.roblox.com terlebih dahulu.');
+    }
+    const pause = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms));
+    const specs = [
+      ['YearDropdown', data.year, 'Tahun', 'SELECT'],
+      ['MonthDropdown', data.month, 'Bulan', 'SELECT'],
+      ['DayDropdown', data.day, 'Tanggal', 'SELECT'],
+      ['signup-username', data.username, 'Username', 'INPUT'],
+      ['signup-password', data.password, 'Password', 'INPUT'],
+    ];
+    function field(id, tag) {
+      const el = document.getElementById(id);
+      if (!el || el.tagName !== tag || el.disabled || el.readOnly || !el.getClientRects().length) {
+        throw new Error('Formulir belum siap atau strukturnya berubah.');
+      }
+      return el;
+    }
+    for (const [id, value, label, tag] of specs) {
+      const el = field(id, tag);
+      if (tag === 'SELECT' && !Array.from(el.options).some((o) => o.value === value && !o.disabled)) {
+        throw new Error(label + ' tidak tersedia pada formulir Roblox.');
+      }
+    }
+    const genderId = data.gender === 'female' ? 'FemaleButton' : data.gender === 'male' ? 'MaleButton' : null;
+    const hasGenderButton =
+      Boolean(genderId) &&
+      (() => {
+        const gEl = document.getElementById(genderId);
+        return Boolean(gEl && gEl.tagName === 'BUTTON' && !gEl.disabled && gEl.getClientRects().length);
+      })();
+
+    function checkCancelled() {
+      if (shouldStop()) throw new Error('Pengisian otomatis dihentikan karena user mengedit formulir.');
+    }
+    async function write(spec) {
+      checkCancelled();
+      const [id, value, , tag] = spec;
+      const el = field(id, tag);
+      const proto = tag === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      if (tag === 'INPUT') el.dispatchEvent(new Event('focusout', { bubbles: true }));
+      await pause();
+    }
+    const birthday = specs.slice(0, 3);
+    const birthdayMatches = () =>
+      birthday.every(([id, value]) => {
+        const el = document.getElementById(id);
+        return el && el.value === value;
+      });
+    async function ensureBirthday() {
+      let repaired = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        checkCancelled();
+        for (const spec of birthday) {
+          const cur = document.getElementById(spec[0]);
+          if (!cur || cur.value !== spec[1]) {
+            await write(spec);
+            repaired = true;
+          }
+        }
+        await pause(400);
+        checkCancelled();
+        if (birthdayMatches()) {
+          await pause(300);
+          checkCancelled();
+          if (birthdayMatches()) return repaired;
+        }
+      }
+      throw new Error('Tanggal lahir belum lengkap atau berubah kembali.');
+    }
+
+    await ensureBirthday();
+    for (const spec of specs.slice(3)) await write(spec);
+    if (hasGenderButton && genderId) {
+      checkCancelled();
+      const button = field(genderId, 'BUTTON');
+      const selected =
+        button.getAttribute('aria-pressed') === 'true' ||
+        Array.from(button.classList).some((c) => /(^|[-_])(selected|active|checked)($|[-_])/.test(c));
+      if (!selected) button.click();
+      await pause();
+    }
+    // Cek ulang tanggal lahir bila React late-hydration sempat me-reset dropdown
+    if (await ensureBirthday()) {
+      await write(['signup-username', '', 'Username', 'INPUT']);
+      await write(specs[3]);
+    }
+    const failed = specs
+      .filter(([id, value]) => {
+        const el = document.getElementById(id);
+        return !el || el.value !== value;
+      })
+      .map(([, , label]) => label);
+    if (failed.length) throw new Error('Belum terisi: ' + failed.join(', '));
+    return { filled: 5, gender: Boolean(genderId) };
+  }
+
+  // ===== DUKUNGAN FORM ROBLOX V2 MULTI-STEP (Month/Day/Year + Username + Gender -> Continue -> Password -> Add password / Sign up) =====
+  const monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const fullMonthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+
+  function setNativeSelectValue(sel, val) {
+    if (!sel) return false;
+    try { if (typeof sel.focus === 'function') sel.focus(); } catch {}
+    const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+    if (desc && desc.set) desc.set.call(sel, val);
+    else sel.value = val;
+    sel.dispatchEvent(new Event('input', { bubbles: true }));
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    try { if (typeof sel.blur === 'function') sel.blur(); } catch {}
+    return sel.value === val;
+  }
+
+  function setNativeInputValue(el, val) {
+    if (!el) return false;
+    try { if (typeof el.focus === 'function') el.focus(); } catch {}
+    const tracker = el._valueTracker;
+    if (tracker && typeof tracker.setValue === 'function') {
+      tracker.setValue(el.value === val ? '' : el.value);
+    }
+    const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    if (desc && desc.set) desc.set.call(el, val);
+    else el.value = val;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('focusout', { bubbles: true }));
+    try {
+      const lastChar = val && val.length > 0 ? val.slice(-1) : 'Backspace';
+      el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: lastChar }));
+    } catch {}
+    return el.value === val;
+  }
+
+  function isElementVisible(el) {
+    if (!el || el.isConnected === false) return false;
+    const cs = window.getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || cs.opacity === '0') return false;
+    return el.getClientRects().length > 0;
+  }
+
+  function resolveBirthdaySelects() {
+    const selects = Array.from(document.querySelectorAll('select'));
+    const findByOpt = (val, exclude) =>
+      selects.find((s) => {
+        if (exclude && exclude.indexOf(s) !== -1) return false;
+        return Array.from(s.options || []).some((o) => o.value === val);
+      });
+    const ySel =
+      findByOpt('2000') ||
+      findByOpt('2001') ||
+      document.querySelector('select#YearDropdown, #YearDropdown select') ||
+      selects.find((s) => (s.options || []).length >= 50) ||
+      null;
+    let mSel =
+      findByOpt('Jan', [ySel]) ||
+      document.querySelector('select#MonthDropdown, #MonthDropdown select') ||
+      null;
+    const dSel =
+      findByOpt('28', [ySel, mSel]) ||
+      findByOpt('01', [ySel, mSel]) ||
+      document.querySelector('select#DayDropdown, #DayDropdown select') ||
+      selects.find((s) => s !== ySel && s !== mSel && (s.options || []).length >= 28 && (s.options || []).length <= 32) ||
+      null;
+    if (!mSel) {
+      mSel =
+        selects.find((s) => s !== ySel && s !== dSel && (s.options || []).length >= 12 && (s.options || []).length <= 13) ||
+        null;
+    }
+    return { mSel, dSel, ySel };
+  }
+
+  function selectMonthVal(sel, monthCode) {
+    if (!sel) return false;
+    if (setNativeSelectValue(sel, monthCode)) return true;
+    const mIdx = monthNames.indexOf(monthCode);
+    if (mIdx >= 0) {
+      const mNum = String(mIdx + 1);
+      const mPad = (mIdx + 1 < 10 ? '0' : '') + mNum;
+      if (setNativeSelectValue(sel, mPad) || setNativeSelectValue(sel, mNum)) return true;
+      const opts = Array.from(sel.options || []);
+      const offset = opts.length === 13 ? 1 : 0;
+      const targetOpt = opts[mIdx + offset];
+      if (targetOpt && targetOpt.value !== '') {
+        return setNativeSelectValue(sel, targetOpt.value);
+      }
+    }
+    return false;
+  }
+
+  function selectDayVal(sel, dayCode) {
+    if (!sel) return false;
+    if (setNativeSelectValue(sel, dayCode)) return true;
+    const parsedDay = parseInt(dayCode, 10);
+    if (!isNaN(parsedDay)) {
+      const dNum = String(parsedDay);
+      const dPad = (parsedDay < 10 ? '0' : '') + dNum;
+      if (setNativeSelectValue(sel, dPad) || setNativeSelectValue(sel, dNum)) return true;
+    }
+    return false;
+  }
+
+  async function selectComboboxByText(triggerEl, candidates) {
+    if (!triggerEl) return false;
+    try { triggerEl.click(); } catch { return false; }
+    await new Promise((r) => setTimeout(r, 140));
+    const options = Array.from(document.querySelectorAll('[role="option"], [data-radix-collection-item]'));
+    const lowerTargets = candidates.map((c) => String(c).toLowerCase());
+    const match = options.find((opt) => {
+      const txt = (opt.textContent || '').trim().toLowerCase();
+      return lowerTargets.some((t) => txt === t || txt.startsWith(t));
+    });
+    if (match) {
+      match.click();
+      await new Promise((r) => setTimeout(r, 120));
+      return true;
+    }
+    try { triggerEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch {}
+    return false;
+  }
+
+  async function applyBirthdayV2(data) {
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    const sels = resolveBirthdaySelects();
+    if (sels.mSel && sels.dSel && sels.ySel) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const cur = resolveBirthdaySelects();
+        const mOk = selectMonthVal(cur.mSel, data.month);
+        await pause(120);
+        const dOk = selectDayVal(cur.dSel, data.day);
+        await pause(120);
+        const yOk = setNativeSelectValue(cur.ySel, data.year);
+        await pause(300);
+        if (mOk && dOk && yOk && cur.mSel.value && cur.dSel.value && cur.ySel.value === data.year) {
+          await pause(220);
+          if (cur.mSel.value && cur.dSel.value && cur.ySel.value === data.year) return true;
+        }
+      }
+    }
+    // Fallback jika Radix hanya merender button[role="combobox"] tanpa <select> native
+    const combos = Array.from(document.querySelectorAll('button[role="combobox"], [role="combobox"]')).filter(isElementVisible);
+    if (combos.length >= 3) {
+      const mIdx = Math.max(0, monthNames.indexOf(data.month));
+      const mOk = await selectComboboxByText(combos[0], [fullMonthNames[mIdx], monthNames[mIdx], String(mIdx + 1)]);
+      const dNum = String(parseInt(data.day, 10) || 12);
+      const dOk = await selectComboboxByText(combos[1], [dNum, data.day]);
+      const yOk = await selectComboboxByText(combos[2], [data.year]);
+      return Boolean(mOk && dOk && yOk);
+    }
+    return false;
+  }
+
+  function findV2UsernameInput() {
+    const el = document.querySelector('#signup-username, input[name="signupUsername"]');
+    if (el && !el.disabled && !el.readOnly && isElementVisible(el)) return el;
+    const form = document.querySelector('form[data-testid="signup-form-v2"], [data-testid="signup-v2-form-panel"]');
+    if (form) {
+      const inp = Array.from(form.querySelectorAll('input[type="text"], input:not([type])')).find(
+        (i) => !i.disabled && !i.readOnly && isElementVisible(i)
+      );
+      if (inp) return inp;
+    }
+    return null;
+  }
+
+  function findV2PasswordInput() {
+    const el = document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
+    if (el && !el.disabled && !el.readOnly && isElementVisible(el)) return el;
+    const panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document;
+    const pass = Array.from(panel2.querySelectorAll('input[type="password"]')).find(
+      (i) => !i.disabled && !i.readOnly && isElementVisible(i)
+    );
+    return pass || null;
+  }
+
+  function findV2GenderButton(gender) {
+    const isMale = gender === 'male';
+    const targetRe = isMale
+      ? /^(Male|Pria|Laki-laki|Lelaki|ชาย|เพศชาย|Nam|男性|남성|Masculino|Homme|Männlich|Uomo|Мужской|Mężczyzna|Erkek|Man)$/i
+      : /^(Female|Wanita|Perempuan|หญิง|เพศหญิง|Nữ|女性|여성|Feminino|Femenino|Femme|Weiblich|Donna|Женский|Kobieta|Kadın|Vrouw)$/i;
+    const btn = Array.from(document.querySelectorAll('button')).find((b) => {
+      if (b.disabled || !isElementVisible(b)) return false;
+      const t = (b.textContent || '').trim();
+      const al = (b.getAttribute('aria-label') || '').trim();
+      return targetRe.test(t) || targetRe.test(al);
+    });
+    return btn || document.querySelector(isMale ? '#MaleButton' : '#FemaleButton');
+  }
+
+  function findV2ContinueButton() {
+    const direct = document.querySelector(
+      'button[aria-label="Continue"], button[aria-label="Continuar"], form[data-testid="signup-form-v2"] button[type="submit"]'
+    );
+    if (direct && isElementVisible(direct)) return direct;
+    return (
+      Array.from(document.querySelectorAll('button')).find((b) => {
+        if (!isElementVisible(b)) return false;
+        return /^(Continue|Next|Lanjutkan|Teruskan|ดำเนินการต่อ|ถัดไป|Tiếp tục|Continuar|Avançar|Prosseguir|Próximo|Continuer|Weiter|Continua|次へ|続行|계속|계속하기|继续|繼續|Продолжить|Kontynuuj|Devam|Devam Et|Doorgaan)$/i.test(
+          (b.textContent || '').trim()
+        );
+      }) || null
+    );
+  }
+
+  function isV2Step2Active() {
+    const panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]');
+    if (panel2) {
+      return !panel2.classList.contains('invisible') && panel2.getAttribute('aria-hidden') !== 'true';
+    }
+    const passEl = findV2PasswordInput();
+    if (!passEl) return false;
+    return !findV2ContinueButton();
+  }
+
+  function findV2AddPasswordButton() {
+    const direct = document.querySelector(
+      'button[aria-label="Add password"], button[aria-label="Adicionar senha"], button[aria-label="Adicionar uma senha"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]'
+    );
+    if (direct && isElementVisible(direct)) return direct;
+    const panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document;
+    return (
+      Array.from(panel2.querySelectorAll('button')).find((b) => {
+        if (!isElementVisible(b)) return false;
+        return /^(Add password|Sign Up|Create Account|Tambahkan kata sandi|Tambah kata sandi|Daftar|เพิ่มรหัสผ่าน|ลงทะเบียน|สมัครสมาชิก|Thêm mật khẩu|Đăng ký|Adicionar senha|Adicionar uma senha|Definir senha|Cadastrar-se|Cadastre-se|Criar conta|Criar uma conta|Añadir contraseña|Agregar contraseña|Regístrate|Registrarse|Ajouter un mot de passe|S'inscrire|Passwort hinzufügen|Registrieren|Aggiungi password|Registrati|パスワードを追加|新規登録|비밀번호 추가|회원가입|添加密码|注册|註冊|Добавить пароль|Регистрация|Dodaj hasło|Zarejestruj się|Şifre ekle|Kaydol)$/i.test(
+          (b.textContent || '').trim()
+        );
+      }) || null
+    );
+  }
+
+  function hasV2BirthdayError() {
+    const u = findV2UsernameInput();
+    const scope =
+      document.querySelector('[data-testid="signup-v2-form-panel"]') ||
+      (u && u.closest && u.closest('form')) ||
+      document.body;
+    const txt = (scope && scope.textContent) || '';
+    return /Birthday must be set first|Tanggal lahir harus diisi|ต้องตั้งค่าวันเกิด|กรุณาระบุวันเกิด/i.test(txt);
+  }
+
+  function hasV2UsernameError() {
+    const u = findV2UsernameInput();
+    if (!u) return false;
+    if (u.getAttribute('aria-invalid') === 'true') return true;
+    const scope =
+      document.querySelector('[data-testid="signup-v2-form-panel"]') ||
+      (u.closest && u.closest('form')) ||
+      (u.parentElement && u.parentElement.parentElement) ||
+      document;
+    const txt = (scope && scope.textContent) || '';
+    return /already (been )?(taken|in use)|not appropriate|not available|username (is )?invalid|3 to 20 characters|may only contain|sudah digunakan|sudah dipakai|tidak sesuai/i.test(
+      txt
+    );
+  }
+
+  function isChallengeVisibleQuick() {
+    const frame = document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"], iframe[title*="verification" i], iframe[title*="challenge" i]');
+    return Boolean(frame && isElementVisible(frame));
+  }
+
+  async function runV2MultiStepFlow(data, shouldStop, notice) {
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    let activeUsername = data.username;
+    let mutations = 0;
+
+    if (document.documentElement && document.documentElement.dataset) {
+      document.documentElement.dataset.rageV2Mode = '1';
+      document.documentElement.dataset.rageActiveUsername = activeUsername;
+    }
+
+    // Step 1: Birthday + Username + Gender -> Continue
+    if (!isV2Step2Active()) {
+      const bdayOk = await applyBirthdayV2(data);
+      if (shouldStop()) return;
+      const uEl = findV2UsernameInput();
+      if (!uEl) throw new Error('Input Username V2 tidak ditemukan.');
+      setNativeInputValue(uEl, activeUsername);
+      await pause(180);
+
+      const gBtn = findV2GenderButton(data.gender);
+      if (gBtn) {
+        const selected =
+          gBtn.getAttribute('aria-pressed') === 'true' ||
+          Array.from(gBtn.classList).some((c) => /(^|[-_])(selected|active|checked)($|[-_])/.test(c));
+        if (!selected) gBtn.click();
+        await pause(150);
+      }
+      notice('RAGE Autofill V2 Step 1 terisi (' + activeUsername + '). Menunggu tombol Continue...');
+
+      // Tunggu tombol Continue aktif, regenerasi username jika ditolak, lalu klik Continue
+      let contClicked = false;
+      for (let tick = 0; tick < 80; tick++) {
+        if (shouldStop()) return;
+        if (isV2Step2Active()) break;
+
+        if (hasV2BirthdayError() || (!bdayOk && tick === 4)) {
+          await applyBirthdayV2(data);
+        }
+        if (hasV2UsernameError() && mutations < 12) {
+          mutations++;
+          activeUsername = generateUsername();
+          if (document.documentElement && document.documentElement.dataset) {
+            document.documentElement.dataset.rageActiveUsername = activeUsername;
+          }
+          const curU = findV2UsernameInput();
+          if (curU) {
+            setNativeInputValue(curU, '');
+            await pause(100);
+            setNativeInputValue(curU, activeUsername);
+          }
+          try {
+            void chrome.runtime.sendMessage({
+              type: 'rage-username-mutated',
+              candidateId: (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.rageCandidateId) || '',
+              username: activeUsername,
+            });
+          } catch {}
+          await pause(550);
+          continue;
+        }
+
+        const contBtn = findV2ContinueButton();
+        if (contBtn && !contBtn.disabled && !contClicked) {
+          contClicked = true;
+          await pause(220);
+          const latestCont = findV2ContinueButton();
+          if (latestCont && !latestCont.disabled) {
+            latestCont.click();
+          }
+          // Tunggu transisi Step 2 maksimal 3 detik sebelum izinkan klik ulang bila belum pindah
+          for (let w = 0; w < 15; w++) {
+            await pause(200);
+            if (isV2Step2Active()) break;
+          }
+          if (isV2Step2Active()) break;
+          contClicked = false;
+          continue;
+        }
+
+        // Jika Continue masih disabled setelah ~4 detik tanpa error, picu ulang validasi React
+        if ((tick === 14 || tick === 32) && contBtn && contBtn.disabled && !hasV2UsernameError()) {
+          const curU = findV2UsernameInput();
+          if (curU) {
+            const nudge = activeUsername.length >= 20 ? activeUsername.slice(0, 19) + '1' : activeUsername + '1';
+            setNativeInputValue(curU, nudge);
+            await pause(140);
+            setNativeInputValue(curU, activeUsername);
+          }
+        }
+        await pause(250);
+      }
+    }
+
+    // Step 2: Password -> signup-submit -> Add password / Sign up
+    for (let w = 0; w < 40; w++) {
+      if (shouldStop()) return;
+      if (isV2Step2Active() && findV2PasswordInput()) break;
+      await pause(200);
+    }
+    const passEl = findV2PasswordInput();
+    if (!passEl) {
+      throw new Error('Step 2 Password V2 belum muncul.');
+    }
+    setNativeInputValue(passEl, data.password);
+    await pause(220);
+    if (passEl.value !== data.password) {
+      setNativeInputValue(passEl, data.password);
+      await pause(180);
+    }
+    notice('RAGE Autofill V2 Step 2 terisi (' + activeUsername + '). Menunggu tombol Sign Up...');
+
+    for (let tick = 0; tick < 80; tick++) {
+      if (shouldStop()) return;
+      if (isChallengeVisibleQuick()) {
+        await pause(500);
+        continue;
+      }
+      const addBtn = findV2AddPasswordButton();
+      if (addBtn && !addBtn.disabled) {
+        const cid =
+          (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.rageCandidateId) || '';
+        try {
+          await chrome.runtime.sendMessage({
+            type: 'signup-submit',
+            candidateId: cid,
+            username: activeUsername,
+            password: data.password,
+          });
+        } catch {}
+        if (document.documentElement && document.documentElement.dataset) {
+          document.documentElement.dataset.rageV2Submitted = '1';
+        }
+        await pause(220);
+        const latestBtn = findV2AddPasswordButton();
+        if (latestBtn && !latestBtn.disabled && !isChallengeVisibleQuick()) {
+          latestBtn.click();
+          notice('Sign Up V2 diklik otomatis (' + activeUsername + '). Menunggu verifikasi / CAPTCHA...');
+          return;
+        }
+      }
+      if ((tick === 16 || tick === 36) && addBtn && addBtn.disabled) {
+        const curP = findV2PasswordInput();
+        if (curP) {
+          setNativeInputValue(curP, data.password + 'x');
+          await pause(140);
+          setNativeInputValue(curP, data.password);
+        }
+      }
+      await pause(250);
+    }
+  }
+
+  function startAutofill() {
+    if (location.protocol !== 'https:' || !/(?:^|\\.)roblox\\.com$/i.test(location.hostname)) return;
+    const isSignupPage =
+      /^\\/(?:[a-z]{2}(?:-[a-z0-9]{2,6})?\\/?)?$/i.test(location.pathname) ||
+      /CreateAccount|signup/i.test(location.pathname);
+    if (!isSignupPage) return;
+
+    const ids = ['YearDropdown', 'MonthDropdown', 'DayDropdown', 'signup-username', 'signup-password'];
+    let done = false, busy = false, edited = false;
+    let observer, poll, timeout;
+
+    const interaction = (event) => {
+      if (
+        event.isTrusted &&
+        event.target &&
+        (ids.includes(event.target.id) ||
+          event.target.id === 'signup-v2-password' ||
+          event.target.name === 'signupUsername' ||
+          event.target.name === 'signupPassword' ||
+          (event.target.closest && event.target.closest('.gender-button')))
+      ) {
+        edited = true;
+        if (!busy) stop();
+      }
+    };
+    function stop() {
+      done = true;
+      if (observer) observer.disconnect();
+      clearInterval(poll);
+      clearTimeout(timeout);
+      document.removeEventListener('input', interaction, true);
+      document.removeEventListener('change', interaction, true);
+      document.removeEventListener('click', interaction, true);
+    }
+    function notice(message) {
+      let el = document.getElementById('roblox-autofill-notice');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'roblox-autofill-notice';
+        el.setAttribute('role', 'status');
+        el.style.cssText =
+          'position:fixed;bottom:16px;right:16px;z-index:2147483647;max-width:340px;padding:12px 16px;background:#172237;color:#e3ecff;border:1px solid #5b78a9;border-radius:10px;font:13px/1.5 system-ui;box-shadow:0 4px 20px #0005;pointer-events:none';
+        document.body.appendChild(el);
+      }
+      el.textContent = message;
+      setTimeout(() => { try { el.remove(); } catch {} }, 10000);
+    }
+    function fieldsReadyV1() {
+      const fields = ids.map((id) => document.getElementById(id));
+      if (!fields.every((el) => el && !el.disabled && !el.readOnly && el.getClientRects().length)) return null;
+      if (!fields.slice(0, 3).every((el) => el.tagName === 'SELECT' && el.options.length > 1)) return null;
+      return fields;
+    }
+    function isV2Ready() {
+      if (isV2Step2Active() && findV2PasswordInput()) return true;
+      const uEl = findV2UsernameInput();
+      const contBtn = findV2ContinueButton();
+      if (!uEl || !contBtn) return false;
+      const sels = resolveBirthdaySelects();
+      const hasSelects = Boolean(sels.mSel && sels.dSel && sels.ySel);
+      const hasCombos =
+        Array.from(document.querySelectorAll('button[role="combobox"], [role="combobox"]')).filter(isElementVisible).length >= 3;
+      return hasSelects || hasCombos;
+    }
+
+    async function loadSignupData() {
+      const rageResp = await chrome.runtime.sendMessage({ type: 'rage-get-target' }).catch(() => null);
+      const t = rageResp && rageResp.target;
+      if (t && t.username && t.password) {
+        const dayNum = String(t.birthDay || '12').padStart(2, '0');
+        const genderVal =
+          String(t.gender || '').toUpperCase() === 'FEMALE'
+            ? 'female'
+            : String(t.gender || '').toUpperCase() === 'MALE'
+              ? 'male'
+              : generateGender();
+        if (document.documentElement && document.documentElement.dataset) {
+          document.documentElement.dataset.rageCandidateId = String(t.candidateId || '');
+        }
+        return {
+          year: String(t.birthYear || '2000'),
+          month: String(t.birthMonth || 'Jan'),
+          day: dayNum,
+          username: String(t.username),
+          password: String(t.password),
+          gender: genderVal,
+        };
+      }
+      const [year, month, day] = generateBirthday().split('-');
+      return {
+        year,
+        month: monthNames[Number(month) - 1],
+        day,
+        username: generateUsername(),
+        password: generatePassword(),
+        gender: generateGender(),
+      };
+    }
+
+    async function attempt() {
+      if (done || busy || edited) return;
+      const v1Fields = fieldsReadyV1();
+      const v2Ready = !v1Fields && isV2Ready();
+      if (!v1Fields && !v2Ready) return;
+
+      if (v1Fields && v1Fields.some((el) => el.value !== '')) {
+        stop();
+        return;
+      }
+      if (v2Ready) {
+        const uEl = findV2UsernameInput();
+        const pEl = findV2PasswordInput();
+        if (!isV2Step2Active() && uEl && uEl.value !== '') {
+          stop();
+          return;
+        }
+        if (isV2Step2Active() && pEl && pEl.value !== '') {
+          stop();
+          return;
+        }
+      }
+
+      busy = true;
+      let data;
+      try {
+        data = await loadSignupData();
+        if (edited) return;
+        if (v1Fields) {
+          const current = fieldsReadyV1();
+          if (!current || current.some((el) => el.value !== '')) return;
+          await fillRoblox(data, () => edited);
+          notice('RAGE Autofill V1 terisi (' + data.username + '). Menunggu Sign Up otomatis...');
+        } else {
+          await runV2MultiStepFlow(data, () => edited, notice);
+        }
+      } catch {
+        if (!edited) notice('Pengisian otomatis belum lengkap. Mencoba ulang...');
+      } finally {
+        if (data) data.password = '';
+        stop();
+      }
+    }
+
+    document.addEventListener('input', interaction, true);
+    document.addEventListener('change', interaction, true);
+    document.addEventListener('click', interaction, true);
+    observer = new MutationObserver(() => { void attempt(); });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+    poll = setInterval(() => { void attempt(); }, 500);
+    timeout = setTimeout(stop, 45000);
+    void attempt();
+  }
+
+  startAutofill();
+})();
+`;
+
+  const resultTrackerJs = `(() => {
+  'use strict';
+  if (/(?:^|\\.)roblox\\.cn$/i.test(location.hostname)) return;
+
+  let checking = false, stopped = false, polls = 0, timer, clicked = false, clickPoll = null, watchUntil = 0, retries = 0;
+  let modalTryAgainHits = 0;
+  const firstNames = ['Ardi','Dimas','Raka','Bima','Fajar','Rizki','Nanda','Bayu','Dian','Maya','Nadia','Rani','Tara','Laras','Sinta','Alya','Andi','Budi','Candra','Dedi','Eko','Fikri','Galang','Hadi','Ilham','Joko','Kurnia','Luthfi','Miftah','Naufal','Okta','Putra','Qori','Reza','Satria','Taufik','Umar','Vino','Wawan','Yogi','Zaki','Agus','Cahyo','Dewi','Fitri','Gita','Hana','Intan','Kartika','Melati','Novi','Rina','Sari','Tiara','Wulan','Yasmin','Zahra','Aldi','Bintang','Damar','Elang','Farhan','Gilang','Hendra','Iqbal','Krisna','Leo','Malik','Nabil','Oscar','Pandu','Rafiq','Surya','Teguh','Wira','Yusuf','Zidan'];
+  const lastNames = ['Pratama','Saputra','Wijaya','Putra','Putri','Kusuma','Permana','Lestari','Wibowo','Santoso','Utama','Ananda','Nugraha','Ramadhan','Syahputra','Hidayat','Setiawan','Kurniawan','Firmansyah','Maulana','Rahayu','Anggraini','Puspita','Handayani','Wulandari','Saraswati','Damayanti','Safitri','Maharani','Pangestu','Gunawan','Prasetyo','Hermawan','Susanto','Wahyudi','Purnomo','Kusnadi','Halim','Salim','Nugroho','Santika','Wardhana','Prayoga','Setyadi','Hartono'];
+
+  function notice(message) {
+    let node = document.getElementById('roblox-result-notice');
+    if (!node) {
+      node = document.createElement('div');
+      node.id = 'roblox-result-notice';
+      node.setAttribute('role', 'status');
+      node.style.cssText =
+        'position:fixed;bottom:18px;right:18px;z-index:2147483647;max-width:380px;padding:14px 16px;background:#172237;color:#fff;border:1px solid #9dbbff;border-radius:10px;font:13px/1.5 system-ui;box-shadow:0 4px 20px #0006';
+      document.body.appendChild(node);
+    }
+    node.textContent = message;
+  }
+
+  function currentCandidateId() {
+    return (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.rageCandidateId) || '';
+  }
+
+  function isV2Submitted() {
+    return Boolean(document.documentElement && document.documentElement.dataset && document.documentElement.dataset.rageV2Submitted === '1');
+  }
+
+  function isV2Mode() {
+    return Boolean(document.documentElement && document.documentElement.dataset && document.documentElement.dataset.rageV2Mode === '1');
+  }
+
+  function hasVisibleSignupUsername() {
+    const el = document.querySelector('#signup-username, input[name="signupUsername"]');
+    if (!el) return false;
+    const cs = window.getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none' && el.getClientRects().length > 0;
+  }
+
+  async function check() {
+    if (checking || stopped || watchChallenge()) return;
+    if (!clicked && !isV2Submitted() && hasVisibleSignupUsername()) return;
+    checking = true;
+    try {
+      const result = await chrome.runtime.sendMessage({ type: 'finish-signup' });
+      if (result && result.state === 'saved') {
+        stopped = true;
+        clearInterval(timer);
+        if (result.continueLoop) {
+          notice('Akun ' + (result.username || '') + ' tersimpan ke RAGE! Sesi lokal dibersihkan (tanpa logout server), lanjut akun berikutnya...');
+          setTimeout(() => location.assign('https://www.roblox.com/CreateAccount'), 600);
+        } else {
+          notice('Akun ' + (result.username || '') + ' tersimpan ke RAGE! Sesi lokal dibersihkan. Batch selesai / menunggu target baru.');
+        }
+      } else if (result && result.state === 'error') {
+        stopped = true;
+        clearInterval(timer);
+        notice(result.message || 'Gagal verifikasi akun.');
+      } else if (result && result.state === 'idle') {
+        stopped = true;
+        clearInterval(timer);
+      } else if (++polls >= 60) {
+        stopped = true;
+        clearInterval(timer);
+        notice('Login belum terkonfirmasi dalam batas waktu.');
+      }
+    } catch {
+      stopped = true;
+      clearInterval(timer);
+    } finally {
+      checking = false;
+    }
+  }
+
+  function start() {
+    stopped = false;
+    polls = 0;
+    clearInterval(timer);
+    timer = setInterval(check, 1200);
+    void check();
+  }
+
+  function pick(values) {
+    const limit = 4294967296 - (4294967296 % values.length);
+    let value;
+    do { value = crypto.getRandomValues(new Uint32Array(1))[0]; } while (value >= limit);
+    return values[value % values.length];
+  }
+  function generateUsername() {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const first = pick(firstNames), last = pick(lastNames);
+      const room = 20 - (first.length + last.length);
+      if (room < 1) continue;
+      const digits = Math.min(4, room);
+      const suffix = Array.from({ length: digits }, () => pick('0123456789'.split(''))).join('');
+      const name = first + last + suffix;
+      if (name.length >= 3 && name.length <= 20) return name;
+    }
+    return 'Rbx' + Math.floor(crypto.getRandomValues(new Uint32Array(1))[0] % 100000).toString().padStart(5, '0').slice(0, 5);
+  }
+
+  function usernameError() {
+    const input = document.getElementById('signup-username');
+    if (!input) return false;
+    if (input.getAttribute('aria-invalid') === 'true') return true;
+    const scope = (input.closest('div') && input.closest('div').parentElement) || document;
+    const nodes = scope.querySelectorAll('p,span,label,small,[role="alert"],[class*="error" i],[class*="invalid" i]');
+    for (const node of nodes) {
+      const text = (node.textContent || '').trim();
+      if (text.length > 120) continue;
+      if (/not appropriate|not available|already (been )?taken|already in use|in use|username (is )?invalid|3 to 20 characters|characters long|may only contain|tidak sesuai|sudah digunakan|sudah dipakai|terlalu panjang/i.test(text)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function replaceUsername() {
+    const input = document.getElementById('signup-username');
+    if (!input) return false;
+    const nextName = generateUsername();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(input, '');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    setter.call(input, nextName);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    input.dispatchEvent(new Event('focusout', { bubbles: true }));
+    try {
+      void chrome.runtime.sendMessage({
+        type: 'rage-username-mutated',
+        candidateId: currentCandidateId(),
+        username: nextName,
+      });
+    } catch {}
+    return true;
+  }
+
+  function autoClickSignup() {
+    if (stopped || clicked) return;
+    if (watchChallenge()) return;
+    const button = document.getElementById('signup-button');
+    const uEl = document.getElementById('signup-username');
+    const pEl = document.getElementById('signup-password');
+    const username = uEl ? uEl.value.trim() : '';
+    const password = pEl ? pEl.value : '';
+    if (!username || !password) return;
+    if (usernameError()) {
+      if (++retries > 15) {
+        notice('Username terus ditolak Roblox. Mengganti kandidat...');
+        return;
+      }
+      void replaceUsername().then(() => { watchUntil = Date.now() + 30000; });
+      return;
+    }
+    if (!button || button.disabled) return;
+    clicked = true;
+    if (clickPoll) { clearInterval(clickPoll); clickPoll = null; }
+    void chrome.runtime.sendMessage({
+      type: 'signup-submit',
+      candidateId: currentCandidateId(),
+      username,
+      password,
+    }).then((result) => {
+      if (result && result.state === 'pending') start();
+      if (watchChallenge()) { clicked = false; return; }
+      button.click();
+      if (!watchChallenge()) notice('Sign Up diklik otomatis (' + username + '). Menunggu verifikasi RAGE...');
+    }).catch(() => {
+      clicked = false;
+    });
+  }
+
+  function armAutoClick() {
+    if (clickPoll || clicked) return;
+    watchUntil = Date.now() + 30000;
+    clickPoll = setInterval(autoClickSignup, 500);
+    void autoClickSignup();
+  }
+
+  let waitingForChallenge = false;
+  const challengeText = /verifying\\s+browser|verify you[’']?re human|press and hold|hold the button|\\bstart\\s+puzzle\\b|please\\s+solve\\s+this\\s+challenge/i;
+  const challengeFrame = /(?:^|[\\s_-])(?:captcha|arkose|verification|challenge)(?:$|[\\s_-])/i;
+  function visible(el) {
+    if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    const rect = el.getBoundingClientRect();
+    const style = el.ownerDocument.defaultView.getComputedStyle(el);
+    return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+  }
+  function documentHasChallenge(doc, depth = 0) {
+    for (const el of doc.querySelectorAll('div,section,span,p,h1,h2,h3,button,a,[role="button"]')) {
+      if (el.id === 'roblox-result-notice' || el.closest('#roblox-result-notice')) continue;
+      const text = (el.innerText || '').trim();
+      if (text.length <= 200 && challengeText.test(text) && visible(el)) return true;
+    }
+    if (depth < 4) {
+      for (const frame of doc.querySelectorAll('iframe')) {
+        if (!visible(frame)) continue;
+        if (challengeText.test(frame.title || '')) return true;
+        const rect = frame.getBoundingClientRect();
+        const label = [frame.title, frame.id, frame.name, frame.getAttribute('aria-label')].filter(Boolean).join(' ');
+        if (rect.width >= 160 && rect.height >= 100 && challengeFrame.test(label)) return true;
+        try {
+          if (frame.contentDocument && documentHasChallenge(frame.contentDocument, depth + 1)) return true;
+        } catch {}
+      }
+    }
+    return false;
+  }
+  function challengeVisible() {
+    const isSignup =
+      /^\\/(?:[a-z]{2}(?:-[a-z0-9]{2,6})?\\/?)?$/i.test(location.pathname) ||
+      /CreateAccount/i.test(location.pathname);
+    if (!isSignup) return false;
+    return documentHasChallenge(document);
+  }
+  function watchChallenge() {
+    if (!challengeVisible()) {
+      if (waitingForChallenge) {
+        waitingForChallenge = false;
+        watchUntil = Date.now() + 30000;
+        const n = document.getElementById('roblox-result-notice');
+        if (n) n.remove();
+      }
+      return false;
+    }
+    if (!waitingForChallenge) {
+      waitingForChallenge = true;
+      polls = 0;
+      notice('Menunggu penyelesaian CAPTCHA Roblox...');
+    }
+    return true;
+  }
+
+  // Deteksi modal fatal server error -> lapor RAGE & reload dengan IP baru tanpa tutup Chrome
+  // PENTING: JANGAN pernah memicu reset / clearLocalSession saat dialog verifikasi manusia sedang tampil!
+  setInterval(() => {
+    if (stopped || /\\/home/i.test(location.pathname)) return;
+    if (watchChallenge()) {
+      modalTryAgainHits = 0;
+      return;
+    }
+    try {
+      const modals = document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="alert"], [id*="modal"], [class*="modal"]');
+      let txt = '';
+      for (let i = 0; i < modals.length && i < 15; i++) {
+        txt += ' ' + (modals[i].textContent || '');
+      }
+      if (challengeText.test(txt)) {
+        modalTryAgainHits = 0;
+        return;
+      }
+      const isFatal =
+        (/please\\s+try\\s+again|tente\\s+novamente|coba\\s+lagi/i.test(txt) &&
+          /something\\s+went\\s+wrong|unable\\s+to\\s+verify|verification\\s+failed/i.test(txt)) ||
+        /an\\s+unknown\\s+error\\s+occurred|too\\s+many\\s+attempts/i.test(txt);
+      if (isFatal) {
+        modalTryAgainHits++;
+        if (modalTryAgainHits >= 2) {
+          stopped = true;
+          void chrome.runtime.sendMessage({
+            type: 'rage-report-error',
+            reason: 'Modal error: Please try again — ganti IP & muat ulang tanpa tutup Chrome',
+          });
+        }
+      } else {
+        modalTryAgainHits = 0;
+      }
+    } catch {}
+  }, 1500);
+
+  // Sinkronisasi pergantian kandidat dari RAGE (mis. saat timeout / error) agar tab otomatis reload tanpa menutup browser!
+  setInterval(async () => {
+    const activeCid = currentCandidateId();
+    if (!activeCid) return;
+    try {
+      const resp = await chrome.runtime.sendMessage({ type: 'rage-get-target' });
+      const nextCid = resp && resp.target && resp.target.candidateId;
+      if (nextCid && nextCid !== activeCid) {
+        stopped = true;
+        await chrome.runtime.sendMessage({ type: 'rage-clear-session' }).catch(() => {});
+        location.assign('https://www.roblox.com/CreateAccount');
+      }
+    } catch {}
+  }, 2200);
+
+  setInterval(watchChallenge, 1000);
+  new MutationObserver(watchChallenge).observe(document.documentElement, { childList: true, subtree: true });
+
+  const armWhenFormFilled = () => {
+    if (stopped) return;
+    if (isV2Submitted()) {
+      if (!clicked) {
+        clicked = true;
+        if (clickPoll) { clearInterval(clickPoll); clickPoll = null; }
+        start();
+      }
+      return;
+    }
+    if (clicked || isV2Mode()) return;
+    if (watchChallenge()) return;
+    if (clickPoll && Date.now() > watchUntil) { clearInterval(clickPoll); clickPoll = null; return; }
+    const uEl = document.getElementById('signup-username');
+    const pEl = document.getElementById('signup-password');
+    const username = uEl ? uEl.value.trim() : '';
+    const password = pEl ? pEl.value : '';
+    if (username && password) armAutoClick();
+  };
+  new MutationObserver(armWhenFormFilled).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-rage-v2-submitted'] });
+  setInterval(armWhenFormFilled, 500);
+  void armWhenFormFilled();
+
+  if (!hasVisibleSignupUsername()) start();
+})();
+`;
+
+  const popupHtml = `<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<title>RAGE Chrome Utama Autofill</title>
+<style>
+  body { margin: 0; padding: 14px; width: 300px; font: 12px/1.5 system-ui, sans-serif; background: #0f172a; color: #e2e8f0; }
+  h1 { margin: 0 0 8px; font-size: 14px; color: #34d399; }
+  .box { border: 1px solid #334155; border-radius: 8px; padding: 10px; background: #1e293b; margin-bottom: 10px; }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: #93c5fd; word-break: break-all; }
+  button { width: 100%; padding: 8px; border: 0; border-radius: 8px; background: #10b981; color: #052e16; font-weight: 700; cursor: pointer; }
+  button:hover { background: #34d399; }
+</style>
+</head>
+<body>
+  <h1>RAGE Chrome Utama (Persistent)</h1>
+  <div class="box">
+    <div>Worker ID: <strong id="wid" class="mono">...</strong></div>
+    <div>Target aktif: <strong id="target" class="mono">-</strong></div>
+    <div>Terakhir tersimpan: <strong id="saved" class="mono">-</strong></div>
+  </div>
+  <button id="reload-signup" type="button">Bersihkan Sesi Lokal &amp; Buka Sign Up</button>
+  <script src="popup.js"></script>
+</body>
+</html>
+`;
+
+  const popupJs = `chrome.runtime.sendMessage({ type: 'rage-get-status' }, (res) => {
+  if (!res) return;
+  document.getElementById('wid').textContent = '#' + (res.workerId || 1);
+  document.getElementById('target').textContent = (res.activeTarget && res.activeTarget.username) || '(menunggu batch)';
+  document.getElementById('saved').textContent = (res.lastSaved && res.lastSaved.username) || '-';
+});
+document.getElementById('reload-signup').addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'rage-clear-session' }).catch(() => {});
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab && tab.id) {
+    chrome.tabs.update(tab.id, { url: 'https://www.roblox.com/CreateAccount' });
+  }
+});
+`;
+
+  const sig = crypto
+    .createHash('sha256')
+    .update(manifestJson)
+    .update(bootCaptureJs)
+    .update(errorWatcherJs)
+    .update(stripBgJs)
+    .update(signupHomeJs)
+    .update(backgroundJs)
+    .update(autoContentJs)
+    .update(resultTrackerJs)
+    .update(popupHtml)
+    .update(popupJs)
+    .update(rulesJson)
+    .digest('hex');
+
+  const stampPath = path.join(addonDir, '.rage-chrome-main-sig');
+  const rulesPath = path.join(addonDir, 'rules.json');
+  const stripBgPath = path.join(addonDir, 'strip-bg.js');
+  const requiredFiles = [
+    'manifest.json',
+    'boot-capture.js',
+    'error-watcher.js',
+    'signup-home.js',
+    'background.js',
+    'auto-content.js',
+    'result-tracker.js',
+    'popup.html',
+    'popup.js',
+  ];
+  if (
+    fs.existsSync(stampPath) &&
+    requiredFiles.every((f) => fs.existsSync(path.join(addonDir, f))) &&
+    (!stripDecorativeMedia || (fs.existsSync(rulesPath) && fs.existsSync(stripBgPath)))
+  ) {
+    try {
+      if (fs.readFileSync(stampPath, 'utf8').trim() === sig) {
+        return addonDir;
+      }
+    } catch {
+      // rewrite below
+    }
+  }
+
+  fs.mkdirSync(addonDir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(addonDir, 'manifest.json'), manifestJson, 'utf8');
+  fs.writeFileSync(path.join(addonDir, 'boot-capture.js'), bootCaptureJs, 'utf8');
+  fs.writeFileSync(path.join(addonDir, 'error-watcher.js'), errorWatcherJs, 'utf8');
+  fs.writeFileSync(path.join(addonDir, 'signup-home.js'), signupHomeJs, 'utf8');
+  fs.writeFileSync(path.join(addonDir, 'background.js'), backgroundJs, 'utf8');
+  fs.writeFileSync(path.join(addonDir, 'auto-content.js'), autoContentJs, 'utf8');
+  fs.writeFileSync(path.join(addonDir, 'result-tracker.js'), resultTrackerJs, 'utf8');
+  fs.writeFileSync(path.join(addonDir, 'popup.html'), popupHtml, 'utf8');
+  fs.writeFileSync(path.join(addonDir, 'popup.js'), popupJs, 'utf8');
+  if (stripDecorativeMedia) {
+    fs.writeFileSync(rulesPath, rulesJson, 'utf8');
+    fs.writeFileSync(stripBgPath, stripBgJs, 'utf8');
+  } else {
+    for (const optPath of [rulesPath, stripBgPath]) {
+      if (fs.existsSync(optPath)) {
+        try {
+          fs.rmSync(optPath, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  fs.writeFileSync(stampPath, sig, 'utf8');
+  return addonDir;
+}
+
+/**
+ * Membuka Google Chrome Utama secara BIASA (NON-Playwright / NON-WebDriver / tanpa attach CDP ke tab)
+ * dan membiarkannya tetap terbuka antar-akun (Persistent Loop) untuk mode `CHROME_MANUAL`.
+ * Khusus Google Chrome 137–158+ yang mengabaikan `--load-extension`, ekstensi unpacked dimuat
+ * otomatis via `Extensions.loadUnpacked` pada WebSocket browser lalu langsung diputus (detach),
+ * dengan `--disable-blink-features=AutomationControlled` agar `navigator.webdriver === false`.
+ */
+export async function openChromeMainNormally(params: {
+  profileDir: string;
+  url: string;
+  workerId: number;
+  proxyServer?: string | null;
+  dataSaver?: boolean;
+  tileRect?: WindowRect | null;
+  loadExtensionPaths?: string[];
+  bootToken?: string | null;
+  noDebugPort?: boolean;
+  onBeforeNavigateToRoblox?: () => void;
+}): Promise<OpenedChromeManualHandle> {
+  const chromeDet = detectInstalledChromeExecutable();
+  const fallbackDet = chromeDet.executablePath ? null : detectChromiumFamilyExecutable();
+  const executablePath = chromeDet.executablePath || fallbackDet?.executablePath || null;
+  if (!executablePath) {
+    throw new Error(
+      'Google Chrome (atau Edge/Chromium) tidak ditemukan di mesin ini. Pasang Google Chrome terlebih dahulu.'
+    );
+  }
+  const processName: 'chrome.exe' | 'msedge.exe' | 'chromium.exe' = chromeDet.executablePath
+    ? 'chrome.exe'
+    : fallbackDet?.processName || 'chrome.exe';
+  const executableLabel = chromeDet.executablePath
+    ? `Google Chrome Utama${chromeDet.version ? ` v${chromeDet.version}` : ''}`
+    : fallbackDet?.label || 'Chrome Utama';
+
+  fs.mkdirSync(params.profileDir, { recursive: true, mode: 0o700 });
+  sanitizeChromeWorkerProfileBeforeLaunch(params.profileDir);
+
+  // Hapus HANYA file daftar tab lama (`Sessions` / `Sessions_Encrypted` / `Current Tabs` / `Last Tabs`)
+  // agar Chrome selalu buka tepat 1 tab bersih (tidak menumpuk tab dari akun/Chrome Utama sebelumnya).
+  // History, Bookmarks, Cookies, & Ekstensi worker tetap 100% utuh!
+  const defaultDir = path.join(params.profileDir, 'Default');
+  for (const sessEntry of [
+    'Sessions',
+    'Sessions_Encrypted',
+    'Current Session',
+    'Current Tabs',
+    'Last Session',
+    'Last Tabs',
+  ]) {
+    const sp = path.join(defaultDir, sessEntry);
+    if (fs.existsSync(sp)) {
+      try {
+        fs.rmSync(sp, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const dataSaver = params.dataSaver ?? true;
+  const disableFeatures = [
+    'WebAuthentication',
+    'WebAuthn',
+    'Translate',
+    'MediaRouter',
+    'OptimizationHints',
+    'DialMediaRouteProvider',
+    ...(dataSaver
+      ? [
+          'AutofillServerCommunication',
+          'CertificateTransparencyComponentUpdater',
+          'InterestFeedContentSuggestions',
+        ]
+      : []),
+  ];
+
+  const validExtPaths = (params.loadExtensionPaths || [])
+    .map((p) => path.resolve(p))
+    .filter((p) => fs.existsSync(path.join(p, 'manifest.json')));
+
+  const args: string[] = [
+    `--user-data-dir=${params.profileDir}`,
+    '--new-window',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--hide-crash-restore-bubble',
+    '--disable-session-crashed-bubble',
+    '--disable-notifications',
+    '--mute-audio',
+    '--disable-dev-shm-usage',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
+    `--disable-features=${disableFeatures.join(',')}`,
+    '--webrtc-ip-handling-policy=disable_non_proxied_udp',
+    '--enforce-webrtc-ip-permission-check',
+    '--disable-quic',
+  ];
+
+  if (params.proxyServer) {
+    args.push(
+      `--proxy-server=${params.proxyServer}`,
+      `--proxy-bypass-list=${getChromeProxyBypassList(dataSaver)}`
+    );
+  }
+  if (dataSaver) {
+    args.push(
+      '--disk-cache-size=134217728',
+      '--disable-background-networking',
+      '--safebrowsing-disable-auto-update',
+      '--disable-component-update',
+      '--disable-domain-reliability',
+      '--metrics-recording-only',
+      '--disable-sync',
+      '--no-pings'
+    );
+  }
+  const useDebugExtensionLoader = !params.noDebugPort && validExtPaths.length > 0;
+  if (useDebugExtensionLoader) {
+    // Chrome 137–158+ mengabaikan --load-extension di build Google Chrome resmi.
+    // Aktifkan DevToolsActivePort + --enable-unsafe-extension-debugging untuk Extensions.loadUnpacked.
+    args.push(
+      '--remote-debugging-port=0',
+      '--enable-unsafe-extension-debugging',
+      '--disable-blink-features=AutomationControlled',
+      `--load-extension=${validExtPaths.join(',')}`
+    );
+  }
+
+  const wx = params.tileRect
+    ? Math.max(0, Math.round(params.tileRect.x))
+    : 40 + (params.workerId - 1) * 28;
+  const wy = params.tileRect
+    ? Math.max(0, Math.round(params.tileRect.y))
+    : 32 + (params.workerId - 1) * 22;
+  const ww = params.tileRect ? Math.max(420, Math.round(params.tileRect.width)) : 780;
+  const wh = params.tileRect ? Math.max(360, Math.round(params.tileRect.height)) : 660;
+  args.push(`--window-position=${wx},${wy}`, `--window-size=${ww},${wh}`, params.url);
+
+  const child = spawn(executablePath, args, {
+    detached: process.platform !== 'win32',
+    stdio: 'ignore',
+    windowsHide: false,
+  });
+
+  const handle: OpenedChromeManualHandle = {
+    pid: child.pid ?? null,
+    exited: false,
+    processName,
+    executableLabel,
+    loadedExtensionIds: [],
+  };
+  child.once('exit', () => {
+    handle.exited = true;
+  });
+  child.unref();
+
+  try {
+    if (useDebugExtensionLoader) {
+      handle.loadedExtensionIds = await loadUnpackedExtensionsViaDevToolsPort(
+        params.profileDir,
+        validExtPaths,
+        10_000,
+        params.tileRect ?? null
+      );
+    }
+  } finally {
+    try {
+      params.onBeforeNavigateToRoblox?.();
+    } catch {
+      // ignore
+    }
+    if (params.bootToken) {
+      markChromeMainBootTokenReady(params.bootToken);
+    }
+  }
+
+  if (params.tileRect) {
+    void applyWin32WindowRect({
+      processName,
+      matchToken: path.basename(params.profileDir),
+      spawnedPid: child.pid ?? null,
+      rect: params.tileRect,
+    });
+  }
+
+  return handle;
+}
+
+export async function closeChromeMainProcess(
+  handle: OpenedChromeManualHandle | null | undefined,
+  profileDir?: string
+): Promise<void> {
+  if (handle?.pid && handle.pid > 0) {
+    if (process.platform === 'win32') {
+      await new Promise<void>((resolve) => {
+        execFile(
+          'taskkill.exe',
+          ['/T', '/F', '/PID', String(handle.pid)],
+          { windowsHide: true, timeout: 4000 },
+          () => resolve()
+        );
+      });
+    } else {
+      try {
+        process.kill(-handle.pid, 'SIGKILL');
+      } catch {
+        try {
+          process.kill(handle.pid, 'SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+    }
+    handle.exited = true;
+  }
+
+  if (process.platform === 'win32' && profileDir) {
+    await win32HelperDaemon
+      .send(
+        {
+          cmd: 'close_by_token',
+          procName: handle?.processName || 'chrome.exe',
+          token: path.basename(profileDir),
+          rootPid: handle?.pid ?? null,
+          force: true,
+        },
+        3500
+      )
+      .catch(() => {});
+    await new Promise((r) => setTimeout(r, 150));
+  }
+
+  if (profileDir && fs.existsSync(profileDir)) {
+    for (const lockName of [
+      'DevToolsActivePort',
+      'SingletonLock',
+      'SingletonSocket',
+      'SingletonCookie',
+      'lockfile',
+    ]) {
+      const lp = path.join(profileDir, lockName);
+      if (fs.existsSync(lp)) {
+        try {
+          fs.rmSync(lp, { force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Membuka jendela Google Chrome Utama langsung ke `chrome://extensions` (mode Setup Ekstensi)
+ * agar pengguna Chrome 137+ dapat klik "Load unpacked" sekali saja ke folder ekstensi RAGE
+ * (`data/chrome_main_autofill_ext/rage-chrome-autofill`), lalu seluruh worker otomatis mewarisinya.
+ */
+export function openChromeMainExtensionSetupWindow(apiBaseUrl = 'http://127.0.0.1:4000'): {
+  extensionDir: string;
+  executableLabel: string;
+} {
+  const extensionDir = ensureChromeMainAutofillExtension(apiBaseUrl, undefined, {
+    stripDecorativeMedia: true,
+  });
+  const chromeDet = detectInstalledChromeExecutable();
+  const fallbackDet = chromeDet.executablePath ? null : detectChromiumFamilyExecutable();
+  const executablePath = chromeDet.executablePath || fallbackDet?.executablePath || null;
+  if (!executablePath) {
+    throw new Error('Google Chrome belum ditemukan di mesin ini.');
+  }
+
+  const child = spawn(executablePath, ['chrome://extensions/'], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: false,
+  });
+  child.unref();
+
+  return {
+    extensionDir,
+    executableLabel: chromeDet.executablePath
+      ? `Google Chrome Utama${chromeDet.version ? ` v${chromeDet.version}` : ''}`
+      : fallbackDet?.label || 'Chrome Utama',
+  };
+}

@@ -21,7 +21,7 @@ export const CHROME_APP_IDLE_DARK_URL =
   'data:text/html,<html><body style=background:%230b0b12></body></html>';
 
 export const CHROME_PROXY_BYPASS_LIST =
-  'localhost;127.0.0.1;*.omocaptcha.com;*.omocaptcha.net;*.yescaptcha.com;*.cloudemulator.net;*.2captcha.com;*.capsolver.com;*.capmonster.cloud;*.anti-captcha.com;*.ez-captcha.com';
+  'localhost;127.0.0.1;omocaptcha.com;*.omocaptcha.com;omocaptcha.net;*.omocaptcha.net;yescaptcha.com;*.yescaptcha.com;*.cloudemulator.net;2captcha.com;*.2captcha.com;capsolver.com;*.capsolver.com;capmonster.cloud;*.capmonster.cloud;anti-captcha.com;*.anti-captcha.com;ez-captcha.com;*.ez-captcha.com';
 
 export const CHROME_PROXY_LOCAL_ONLY_BYPASS = 'localhost;127.0.0.1';
 
