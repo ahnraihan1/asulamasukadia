@@ -10,9 +10,13 @@ import { chromium, type Browser, type BrowserContext, type CDPSession, type Page
 
 import { resolveProxyExitIp } from './camoufoxService.js';
 import {
+  handlePlaywrightStaticMediaRoute,
   isBlockedByDataSaver,
   isDecorativeRobloxMediaUrl,
+  isStaticMediaPolicyActive,
+  normalizeProxyStaticBypassMode,
   TRANSPARENT_1X1_GIF_BUFFER,
+  type ProxyStaticBypassMode,
 } from './localProxyBridge.js';
 import { buildStripDecorativeBgInitScript } from './robloxFormFiller.js';
 import type { WindowRect } from './windowTiling.js';
@@ -952,6 +956,9 @@ export interface PersistentChromeAppWorker {
   proxyServer: string | null;
   dataSaver: boolean;
   blockHeavyMedia: boolean;
+  staticBypassMode: ProxyStaticBypassMode;
+  staticBypassRules: string;
+  disableImages: boolean;
   lastFpScriptId: string | null;
   lastBgScriptId: string | null;
   routeInstalled: boolean;
@@ -1051,6 +1058,9 @@ export async function launchChromeFingerprintAppCdp(params: {
   tileRect?: WindowRect | null;
   dataSaver?: boolean;
   blockHeavyMedia?: boolean;
+  staticBypassMode?: ProxyStaticBypassMode;
+  staticBypassRules?: string;
+  disableImages?: boolean;
   loadExtensionPaths?: string[];
   initialLocale?: string;
   customExecutablePath?: string | null;
@@ -1254,6 +1264,9 @@ export async function launchChromeFingerprintAppCdp(params: {
       proxyServer: params.proxyServer ?? null,
       dataSaver,
       blockHeavyMedia,
+      staticBypassMode: normalizeProxyStaticBypassMode(params.staticBypassMode),
+      staticBypassRules: (params.staticBypassRules ?? '').trim().slice(0, 1024),
+      disableImages: Boolean(params.disableImages),
       lastFpScriptId: null,
       lastBgScriptId: null,
       routeInstalled: false,
@@ -1306,6 +1319,9 @@ export async function applyChromeFingerprintAndResetSession(
     profile: ChromeFingerprintProfile;
     dataSaver?: boolean;
     blockHeavyMedia?: boolean;
+    staticBypassMode?: ProxyStaticBypassMode;
+    staticBypassRules?: string;
+    disableImages?: boolean;
     skipJsFingerprintSpoof?: boolean;
   }
 ): Promise<void> {
@@ -1319,6 +1335,15 @@ export async function applyChromeFingerprintAndResetSession(
     : false;
   session.dataSaver = dataSaver;
   session.blockHeavyMedia = blockHeavyMedia;
+  if (params.staticBypassMode !== undefined) {
+    session.staticBypassMode = normalizeProxyStaticBypassMode(params.staticBypassMode);
+  }
+  if (params.staticBypassRules !== undefined) {
+    session.staticBypassRules = params.staticBypassRules.trim().slice(0, 1024);
+  }
+  if (params.disableImages !== undefined) {
+    session.disableImages = Boolean(params.disableImages);
+  }
 
   // Tutup popup/tab liar jika ada, lalu parkirkan jendela di layar gelap 0-byte
   for (const p of session.context.pages()) {
@@ -1401,12 +1426,19 @@ export async function applyChromeFingerprintAndResetSession(
       session.lastBgScriptId = bgRes.identifier;
     }
   }
-  if (dataSaver && !session.routeInstalled) {
+  const hasStaticPolicy = isStaticMediaPolicyActive(session);
+  if ((dataSaver || hasStaticPolicy) && !session.routeInstalled) {
     session.routeInstalled = true;
     await session.context
       .route('**/*', async (route) => {
         try {
-          if (!session.dataSaver) {
+          const activePolicy = {
+            staticBypassMode: session.staticBypassMode,
+            staticBypassRules: session.staticBypassRules,
+            disableImages: session.disableImages,
+          };
+          const policyActive = isStaticMediaPolicyActive(activePolicy);
+          if (!session.dataSaver && !policyActive) {
             return route.continue();
           }
           const req = route.request();
@@ -1429,7 +1461,7 @@ export async function applyChromeFingerprintAndResetSession(
               });
             }
           }
-          if (isDecorativeRobloxMediaUrl(reqUrl, resType)) {
+          if (session.dataSaver && isDecorativeRobloxMediaUrl(reqUrl, resType)) {
             return route.fulfill({
               status: 200,
               contentType: 'image/gif',
@@ -1438,6 +1470,7 @@ export async function applyChromeFingerprintAndResetSession(
           }
           const host = new URL(reqUrl).hostname;
           if (
+            session.dataSaver &&
             isBlockedByDataSaver(host, {
               dataSaver: session.dataSaver,
               blockHeavyMedia: session.blockHeavyMedia,
@@ -1445,7 +1478,11 @@ export async function applyChromeFingerprintAndResetSession(
           ) {
             return route.abort();
           }
+          if (policyActive && (await handlePlaywrightStaticMediaRoute(route, activePolicy))) {
+            return;
+          }
           if (
+            session.dataSaver &&
             /(?:^|\.)(?:roblox\.com|arkoselabs\.com|funcaptcha\.com|px-cloud\.net|px-cdn\.net|px-client\.net|perimeterx\.net|humansecurity\.com|hsprotect\.net)$/i.test(
               host
             ) &&

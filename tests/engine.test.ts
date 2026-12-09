@@ -83,10 +83,14 @@ import {
   wipeAllBrowserHistoryAndSiteDataKeepExtensions,
 } from '../src/server/services/firefoxManualCapture.js';
 import {
+  handlePlaywrightStaticMediaRoute,
   isBlockedByDataSaver,
   isDecorativeRobloxMediaUrl,
+  isMediaRequestUrl,
   LocalProxyBridge,
+  parseStaticBypassRules,
   resolveHProxyStickyPort,
+  shouldDirectBypassStaticHost,
   TRANSPARENT_1X1_GIF_BUFFER,
 } from '../src/server/services/localProxyBridge.js';
 import {
@@ -6625,6 +6629,138 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       } finally {
         await new Promise<void>((resolve) => mockServer.close(() => resolve()));
       }
+    });
+  });
+
+  describe('Static File Proxy Bypass & Disable Images Policy', () => {
+    it('parses extensions and host patterns accurately and enforces protected host exclusions', () => {
+      const parsed = parseStaticBypassRules('.png; *.jpg, webp .mp4; js.rbxcdn.com; *.cdn.example.com');
+      expect(parsed.extensions).toEqual(['.png', '.jpg', '.webp', '.mp4']);
+      expect(parsed.hosts).toEqual(['js.rbxcdn.com', '*.cdn.example.com']);
+
+      expect(shouldDirectBypassStaticHost('js.rbxcdn.com', 'OFF', '*.rbxcdn.com')).toBe(false);
+      expect(shouldDirectBypassStaticHost('js.rbxcdn.com', 'DATA_SAVER', '*.rbxcdn.com')).toBe(false);
+
+      expect(shouldDirectBypassStaticHost('js.rbxcdn.com', 'AUTO')).toBe(true);
+      expect(shouldDirectBypassStaticHost('images.rbxcdn.com', 'AUTO')).toBe(true);
+      expect(shouldDirectBypassStaticHost('cdn.foundation.roblox.com', 'AUTO')).toBe(true);
+      expect(shouldDirectBypassStaticHost('www.roblox.com', 'AUTO')).toBe(false);
+      expect(shouldDirectBypassStaticHost('auth.roblox.com', 'AUTO')).toBe(false);
+      expect(shouldDirectBypassStaticHost('client-api.arkoselabs.com', 'AUTO')).toBe(false);
+      expect(shouldDirectBypassStaticHost('captcha.px-cdn.net', 'AUTO')).toBe(false);
+      expect(shouldDirectBypassStaticHost('www.roblox.cn', 'AUTO')).toBe(false);
+
+      const manualRules = '*.rbxcdn.com;*.roblox.com;*.arkoselabs.com;assets.example.org';
+      expect(shouldDirectBypassStaticHost('tr.rbxcdn.com', 'MANUAL', manualRules)).toBe(true);
+      expect(shouldDirectBypassStaticHost('assets.example.org', 'MANUAL', manualRules)).toBe(true);
+      expect(shouldDirectBypassStaticHost('other.example.org', 'MANUAL', manualRules)).toBe(false);
+      expect(shouldDirectBypassStaticHost('www.roblox.com', 'MANUAL', manualRules)).toBe(false);
+      expect(shouldDirectBypassStaticHost('auth.roblox.com', 'MANUAL', manualRules)).toBe(false);
+      expect(shouldDirectBypassStaticHost('client-api.arkoselabs.com', 'MANUAL', manualRules)).toBe(false);
+
+      expect(isMediaRequestUrl('https://cdn.example.com/intro.mp4?v=1')).toBe(true);
+      expect(isMediaRequestUrl('https://cdn.example.com/stream', 'media')).toBe(true);
+      expect(isMediaRequestUrl('https://js.rbxcdn.com/app.js', 'script')).toBe(false);
+    });
+
+    it('handles Playwright disableImages and DATA_SAVER media blocking while preserving verification hosts', async () => {
+      const makeRoute = (url: string, resourceType: string) => {
+        let action: string | null = null;
+        let fulfilledBody: Buffer | string | undefined;
+        const route = {
+          request: () => ({
+            url: () => url,
+            resourceType: () => resourceType,
+            method: () => 'GET',
+            headers: () => ({}),
+          }),
+          fulfill: async (resp: { body?: Buffer | string }) => {
+            action = 'fulfill';
+            fulfilledBody = resp.body;
+          },
+          abort: async () => {
+            action = 'abort';
+          },
+        };
+        return { route, getAction: () => action, getBody: () => fulfilledBody };
+      };
+
+      const imgNormal = makeRoute('https://cdn.example.com/hero.png', 'image');
+      expect(
+        await handlePlaywrightStaticMediaRoute(imgNormal.route, {
+          staticBypassMode: 'OFF',
+          staticBypassRules: '',
+          disableImages: true,
+        })
+      ).toBe(true);
+      expect(imgNormal.getAction()).toBe('fulfill');
+      expect(imgNormal.getBody()).toEqual(TRANSPARENT_1X1_GIF_BUFFER);
+
+      const imgVerify = makeRoute('https://client-api.arkoselabs.com/fc/img.jpg', 'image');
+      expect(
+        await handlePlaywrightStaticMediaRoute(imgVerify.route, {
+          staticBypassMode: 'OFF',
+          staticBypassRules: '',
+          disableImages: true,
+        })
+      ).toBe(false);
+      expect(imgVerify.getAction()).toBeNull();
+
+      const videoReq = makeRoute('https://cdn.example.com/clip.webm', 'media');
+      expect(
+        await handlePlaywrightStaticMediaRoute(videoReq.route, {
+          staticBypassMode: 'DATA_SAVER',
+          staticBypassRules: '',
+          disableImages: false,
+        })
+      ).toBe(true);
+      expect(videoReq.getAction()).toBe('abort');
+
+      const imgUnderDataSaver = makeRoute('https://cdn.example.com/photo.jpg', 'image');
+      expect(
+        await handlePlaywrightStaticMediaRoute(imgUnderDataSaver.route, {
+          staticBypassMode: 'DATA_SAVER',
+          staticBypassRules: '',
+          disableImages: false,
+        })
+      ).toBe(false);
+    });
+
+    it('embeds static media policy sync cleanly in Chrome Manual, Fingerprint Chromium, and Camoufox extensions', async () => {
+      const { ensureChromeMainAutofillExtension } = await import(
+        '../src/server/services/chromeMainManualService.js'
+      );
+      const chromeDir = ensureChromeMainAutofillExtension('http://127.0.0.1:4000', undefined, {
+        stripDecorativeMedia: true,
+        staticBypassMode: 'OFF',
+        staticBypassRules: '',
+        disableImages: false,
+      });
+      const chromeManifest = JSON.parse(fs.readFileSync(path.join(chromeDir, 'manifest.json'), 'utf8'));
+      const chromeBg = fs.readFileSync(path.join(chromeDir, 'background.js'), 'utf8');
+      const chromeBoot = fs.readFileSync(path.join(chromeDir, 'boot-capture.js'), 'utf8');
+      expect(chromeManifest.version).toBe('2.1.0');
+      expect(chromeBg).toContain('syncStaticMediaRules');
+      expect(chromeBg).toContain('rage-set-media-policy');
+      expect(chromeBoot).toContain("params.get('noimg')");
+
+      const fpDir = ensureChromiumRageAutofillAddon('http://127.0.0.1:4000', 1, true, {
+        staticBypassMode: 'DATA_SAVER',
+        staticBypassRules: '',
+        disableImages: true,
+      });
+      const fpRules = JSON.parse(fs.readFileSync(path.join(fpDir, 'rules.json'), 'utf8'));
+      const fpBg = fs.readFileSync(path.join(fpDir, 'background.js'), 'utf8');
+      expect(fpRules.length).toBe(2);
+      expect(fpBg).toContain('syncStaticMediaRulesBg');
+
+      const cfDir = ensureCamoufoxRageAutofillAddon('http://127.0.0.1:4000', 1, true, {
+        staticBypassMode: 'DATA_SAVER',
+        staticBypassRules: '',
+        disableImages: true,
+      });
+      const cfBg = fs.readFileSync(path.join(cfDir, 'background.js'), 'utf8');
+      expect(cfBg).toContain('updateStaticPolicyFx');
     });
   });
 });

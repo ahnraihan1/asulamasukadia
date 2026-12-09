@@ -71,14 +71,19 @@ import {
   allocateEvomiStickyToken,
   allocateFreshStickyToken,
   extractEmbeddedStickyToken,
+  fetchDirectStaticAsset,
+  handlePlaywrightStaticMediaRoute,
   hasEmbeddedStickySession,
   isBlockedByDataSaver,
   isDataImpulseProxy,
   isDecorativeRobloxMediaUrl,
   isEvomiGatewayHost,
   isHProxyGatewayHost,
+  isStaticMediaPolicyActive,
   LocalProxyBridge,
+  normalizeStaticMediaPolicy,
   ProxyBridgeOptions,
+  ProxyStaticBypassMode,
   replaceEmbeddedStickySession,
   resolveHProxyStickyPort,
   TRANSPARENT_1X1_GIF_BUFFER,
@@ -282,6 +287,9 @@ export interface BatchRegistrationConfig {
   proxyList: string[];
   proxyDataSaver?: boolean;
   proxyBlockHeavyMedia?: boolean;
+  proxyStaticBypassMode?: ProxyStaticBypassMode;
+  proxyStaticBypassRules?: string;
+  proxyDisableImages?: boolean;
   autoSplitWindow?: boolean;
   windowSplitMode?: WindowSplitMode;
   workerTimeoutSeconds?: number;
@@ -385,6 +393,9 @@ export class BrowserAssistService {
       noDebugPort: boolean;
       browserEngine: ChromiumManualEngine;
       dataSaver: boolean;
+      staticBypassMode: ProxyStaticBypassMode;
+      staticBypassRules: string;
+      disableImages: boolean;
     }
   >();
   private static manualHomeRedirectSignals = new Map<number, number>();
@@ -408,7 +419,14 @@ export class BrowserAssistService {
   private static exportFileQueue: Promise<void> = Promise.resolve();
   private static activeAutofillTargets = new Map<
     number,
-    RobloxSignupFormPayload & { workerId: number; candidateId: string; proxyDataSaver?: boolean }
+    RobloxSignupFormPayload & {
+      workerId: number;
+      candidateId: string;
+      proxyDataSaver?: boolean;
+      proxyStaticBypassMode?: ProxyStaticBypassMode;
+      proxyStaticBypassRules?: string;
+      proxyDisableImages?: boolean;
+    }
   >();
   private static workerMutatedUsernames = new Map<
     number,
@@ -2631,6 +2649,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy?: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    proxyStaticBypassMode?: ProxyStaticBypassMode;
+    proxyStaticBypassRules?: string;
+    proxyDisableImages?: boolean;
     tileRect?: WindowRect | null;
     chromeFingerprintUseGeoIp?: boolean;
     chromeFingerprintHeadless?: boolean;
@@ -2647,6 +2668,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
   }> {
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const staticPolicy = normalizeStaticMediaPolicy({
+      staticBypassMode: params.proxyStaticBypassMode,
+      staticBypassRules: params.proxyStaticBypassRules,
+      disableImages: params.proxyDisableImages,
+    });
     const isFingerprintChromium = params.variant === 'FINGERPRINT_CHROMIUM';
     const isChromeFingerprint = params.variant === 'CHROME_FINGERPRINT';
     const useHeadless = isFingerprintChromium
@@ -2664,6 +2690,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       bridge = await this.getOrStartWorkerBridge(params.workerId, params.proxy, {
         dataSaver,
         blockHeavyMedia,
+        staticBypassMode: staticPolicy.staticBypassMode,
+        staticBypassRules: staticPolicy.staticBypassRules,
       });
       if ((isChromeFingerprint || isFingerprintChromium) && bridge && !this.stopRequested) {
         const wantGeo = isFingerprintChromium
@@ -2778,6 +2806,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           profile: fingerprintProfile,
           dataSaver,
           blockHeavyMedia,
+          staticBypassMode: staticPolicy.staticBypassMode,
+          staticBypassRules: staticPolicy.staticBypassRules,
+          disableImages: staticPolicy.disableImages,
           skipJsFingerprintSpoof: true,
         });
 
@@ -2819,6 +2850,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             profile: fingerprintProfile,
             dataSaver,
             blockHeavyMedia,
+            staticBypassMode: staticPolicy.staticBypassMode,
+            staticBypassRules: staticPolicy.staticBypassRules,
+            disableImages: staticPolicy.disableImages,
           });
           return {
             context: existingApp.context,
@@ -2881,6 +2915,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           profile: fingerprintProfile,
           dataSaver,
           blockHeavyMedia,
+          staticBypassMode: staticPolicy.staticBypassMode,
+          staticBypassRules: staticPolicy.staticBypassRules,
+          disableImages: staticPolicy.disableImages,
         });
         this.persistentChromeAppWorkers.set(params.workerId, appSession);
 
@@ -3310,10 +3347,18 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     if (browserVariant === 'CHROME_FINGERPRINT') {
       ensureBundledChromiumExtensionsPrepared(this.getSavedCamoufoxOmoKeyRaw());
     }
+    const batchStaticPolicy = normalizeStaticMediaPolicy({
+      staticBypassMode: config.proxyStaticBypassMode,
+      staticBypassRules: config.proxyStaticBypassRules,
+      disableImages: config.proxyDisableImages,
+    });
     if (browserVariant === 'CHROME_MANUAL' || browserVariant === 'EDGE_MANUAL') {
       const apiBase = `http://127.0.0.1:${env.PORT || 4000}`;
       ensureChromeMainAutofillExtension(apiBase, undefined, {
         stripDecorativeMedia: config.proxyDataSaver ?? true,
+        staticBypassMode: batchStaticPolicy.staticBypassMode,
+        staticBypassRules: batchStaticPolicy.staticBypassRules,
+        disableImages: batchStaticPolicy.disableImages,
       });
     }
     const isFirefoxMainOrManual =
@@ -3466,6 +3511,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         proxyDataSaver: config.proxyDataSaver ?? true,
         proxyBlockHeavyMedia:
           (config.proxyDataSaver ?? true) ? (config.proxyBlockHeavyMedia ?? false) : false,
+        proxyStaticBypassMode: batchStaticPolicy.staticBypassMode,
+        proxyStaticBypassRules: batchStaticPolicy.staticBypassRules,
+        proxyDisableImages: batchStaticPolicy.disableImages,
         autoSplitWindow,
         windowSplitMode,
         workerTimeoutSeconds,
@@ -3678,6 +3726,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           proxyDataSaver: config.proxyDataSaver ?? true,
           proxyBlockHeavyMedia:
             (config.proxyDataSaver ?? true) ? (config.proxyBlockHeavyMedia ?? false) : false,
+          proxyStaticBypassMode: batchStaticPolicy.staticBypassMode,
+          proxyStaticBypassRules: batchStaticPolicy.staticBypassRules,
+          proxyDisableImages: batchStaticPolicy.disableImages,
           timeoutSeconds: workerTimeoutSeconds,
           onDeadline: (deadlineAt) => {
             workerSlot.deadlineAt = deadlineAt;
@@ -4018,6 +4069,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    proxyStaticBypassMode?: ProxyStaticBypassMode;
+    proxyStaticBypassRules?: string;
+    proxyDisableImages?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -4066,6 +4120,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     let reusableChromeApp: PersistentChromeAppWorker | null = null;
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const staticPolicy = normalizeStaticMediaPolicy({
+      staticBypassMode: params.proxyStaticBypassMode,
+      staticBypassRules: params.proxyStaticBypassRules,
+      disableImages: params.proxyDisableImages,
+    });
+    const staticPolicyActive = isStaticMediaPolicyActive(staticPolicy);
 
     const releaseOrParkSession = async (keepAliveForReuse: boolean): Promise<void> => {
       if (reusableChromeApp) {
@@ -4110,6 +4170,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         proxy,
         proxyDataSaver: dataSaver,
         proxyBlockHeavyMedia: blockHeavyMedia,
+        proxyStaticBypassMode: staticPolicy.staticBypassMode,
+        proxyStaticBypassRules: staticPolicy.staticBypassRules,
+        proxyDisableImages: staticPolicy.disableImages,
         tileRect: params.tileRect ?? null,
         chromeFingerprintUseGeoIp: params.chromeFingerprintUseGeoIp,
         chromeFingerprintHeadless: params.chromeFingerprintHeadless,
@@ -4123,8 +4186,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         this.activeContexts.set(candidate.id, context);
       }
 
-      if (!reusableChromeApp && (dataSaver || blockHeavyMedia)) {
-        await context.addInitScript(buildStripDecorativeBgInitScript());
+      if (!reusableChromeApp && (dataSaver || blockHeavyMedia || staticPolicyActive)) {
+        if (dataSaver || blockHeavyMedia) {
+          await context.addInitScript(buildStripDecorativeBgInitScript());
+        }
         await context.route('**/*', async (route) => {
           try {
             const reqUrl = route.request().url();
@@ -4146,7 +4211,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
                 });
               }
             }
-            if (isDecorativeRobloxMediaUrl(reqUrl, resType)) {
+            if ((dataSaver || blockHeavyMedia) && isDecorativeRobloxMediaUrl(reqUrl, resType)) {
               return route.fulfill({
                 status: 200,
                 contentType: 'image/gif',
@@ -4154,8 +4219,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               });
             }
             const host = new URL(reqUrl).hostname;
-            if (isBlockedByDataSaver(host, { dataSaver, blockHeavyMedia })) {
+            if ((dataSaver || blockHeavyMedia) && isBlockedByDataSaver(host, { dataSaver, blockHeavyMedia })) {
               return route.abort();
+            }
+            if (staticPolicyActive && (await handlePlaywrightStaticMediaRoute(route, staticPolicy))) {
+              return;
             }
           } catch {
             // ignore non-standard URLs
@@ -4571,6 +4639,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    proxyStaticBypassMode?: ProxyStaticBypassMode;
+    proxyStaticBypassRules?: string;
+    proxyDisableImages?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -4588,12 +4659,20 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const fixedProfileQuery = (params.purBrowserProfileId || '').trim();
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const staticPolicy = normalizeStaticMediaPolicy({
+      staticBypassMode: params.proxyStaticBypassMode,
+      staticBypassRules: params.proxyStaticBypassRules,
+      disableImages: params.proxyDisableImages,
+    });
+    const staticPolicyActive = isStaticMediaPolicyActive(staticPolicy);
 
     let localBridge: LocalProxyBridge | null = null;
     if (proxy) {
       localBridge = await this.getOrStartWorkerBridge(workerId, proxy, {
         dataSaver,
         blockHeavyMedia,
+        staticBypassMode: staticPolicy.staticBypassMode,
+        staticBypassRules: staticPolicy.staticBypassRules,
       });
     }
 
@@ -4700,8 +4779,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         await context.clearCookies({ name: '.ROBLOSECURITY' }).catch(() => {});
       }
 
-      if (dataSaver) {
-        await context.addInitScript(buildStripDecorativeBgInitScript()).catch(() => {});
+      if (dataSaver || staticPolicyActive) {
+        if (dataSaver) {
+          await context.addInitScript(buildStripDecorativeBgInitScript()).catch(() => {});
+        }
         await context
           .route('**/*', async (route) => {
             try {
@@ -4725,7 +4806,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
                   });
                 }
               }
-              if (isDecorativeRobloxMediaUrl(reqUrl, resType)) {
+              if (dataSaver && isDecorativeRobloxMediaUrl(reqUrl, resType)) {
                 return route.fulfill({
                   status: 200,
                   contentType: 'image/gif',
@@ -4733,16 +4814,19 @@ akan otomatis memuat semua ekstensi yang ada di sini.
                 });
               }
               const host = new URL(reqUrl).hostname.toLowerCase();
-              if (isBlockedByDataSaver(host, { dataSaver: true, blockHeavyMedia })) {
+              if (dataSaver && isBlockedByDataSaver(host, { dataSaver: true, blockHeavyMedia })) {
                 return route.abort();
               }
+              const isImmutableStaticHost =
+                host === 'js.rbxcdn.com' ||
+                host === 'css.rbxcdn.com' ||
+                host === 'cdn.foundation.roblox.com';
               // Cache lokal bersama khusus bundle aset statis publik ber-hash (js/css/font)
               // agar profil PUR baru tidak mengunduh ulang ~5 MB JS/CSS lewat proxy di setiap akun!
               if (
                 req.method() === 'GET' &&
-                (host === 'js.rbxcdn.com' ||
-                  host === 'css.rbxcdn.com' ||
-                  host === 'cdn.foundation.roblox.com')
+                isImmutableStaticHost &&
+                (dataSaver || staticPolicy.staticBypassMode === 'AUTO')
               ) {
                 const cached = this.immutableStaticAssetCache.get(reqUrl);
                 if (cached) {
@@ -4757,9 +4841,23 @@ akan otomatis memuat semua ekstensi yang ada di sini.
                   });
                 }
                 try {
-                  const resp = await route.fetch();
-                  const status = resp.status();
-                  const respHeaders = resp.headers();
+                  let status = 200;
+                  let respHeaders: Record<string, string> = {};
+                  let body: Buffer;
+                  const directAsset =
+                    staticPolicy.staticBypassMode === 'AUTO'
+                      ? await fetchDirectStaticAsset(reqUrl, req.headers())
+                      : null;
+                  if (directAsset) {
+                    status = directAsset.status;
+                    respHeaders = directAsset.headers;
+                    body = directAsset.body;
+                  } else {
+                    const resp = await route.fetch();
+                    status = resp.status();
+                    respHeaders = resp.headers();
+                    body = await resp.body();
+                  }
                   const contentType =
                     respHeaders['content-type'] ||
                     (host === 'css.rbxcdn.com'
@@ -4768,7 +4866,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
                         ? 'font/woff2'
                         : 'application/javascript; charset=utf-8');
                   const acao = respHeaders['access-control-allow-origin'] || '*';
-                  const body = await resp.body();
                   if (
                     status === 200 &&
                     body.length > 0 &&
@@ -4792,6 +4889,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
                 } catch {
                   return route.continue();
                 }
+              }
+              if (staticPolicyActive && (await handlePlaywrightStaticMediaRoute(route, staticPolicy))) {
+                return;
               }
             } catch {
               // ignore non-standard URL
@@ -4981,6 +5081,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    proxyStaticBypassMode?: ProxyStaticBypassMode;
+    proxyStaticBypassRules?: string;
+    proxyDisableImages?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -5005,6 +5108,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const noDebugPort = Boolean(params.chromeManualNoDebugPort);
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const staticPolicy = normalizeStaticMediaPolicy({
+      staticBypassMode: params.proxyStaticBypassMode,
+      staticBypassRules: params.proxyStaticBypassRules,
+      disableImages: params.proxyDisableImages,
+    });
     const apiBase = `http://127.0.0.1:${env.PORT || 4000}`;
     const chromeProfileDir = path.join(
       this.getProfilesRootDir(),
@@ -5019,6 +5127,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       localBridge = await this.getOrStartWorkerBridge(workerId, proxy, {
         dataSaver,
         blockHeavyMedia,
+        staticBypassMode: staticPolicy.staticBypassMode,
+        staticBypassRules: staticPolicy.staticBypassRules,
       });
       if (localBridge && !this.stopRequested) {
         this.updateStatus(candidate.id, {
@@ -5065,7 +5175,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         existing.autofillMode === autofillMode &&
         existing.noDebugPort === noDebugPort &&
         existing.browserEngine === browserEngine &&
-        existing.dataSaver === dataSaver
+        existing.dataSaver === dataSaver &&
+        existing.staticBypassMode === staticPolicy.staticBypassMode &&
+        existing.staticBypassRules === staticPolicy.staticBypassRules &&
+        existing.disableImages === staticPolicy.disableImages
     );
 
     if (existing && !canReuseOpenChrome) {
@@ -5095,6 +5208,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       workerId,
       candidateId: candidate.id,
       proxyDataSaver: dataSaver,
+      proxyStaticBypassMode: staticPolicy.staticBypassMode,
+      proxyStaticBypassRules: staticPolicy.staticBypassRules,
+      proxyDisableImages: staticPolicy.disableImages,
     });
 
     let activeHandle: OpenedChromeManualHandle;
@@ -5146,9 +5262,15 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           // Mode A: Muat ekstensi adaptasi RAGE (V1 + V2 + Vault/Proxy sync) + semua ekstensi Chrome Utama lainnya
           const workerExtDir = ensureChromeMainAutofillExtension(apiBase, workerId, {
             stripDecorativeMedia: dataSaver,
+            staticBypassMode: staticPolicy.staticBypassMode,
+            staticBypassRules: staticPolicy.staticBypassRules,
+            disableImages: staticPolicy.disableImages,
           });
           ensureChromeMainAutofillExtension(apiBase, undefined, {
             stripDecorativeMedia: dataSaver,
+            staticBypassMode: staticPolicy.staticBypassMode,
+            staticBypassRules: staticPolicy.staticBypassRules,
+            disableImages: staticPolicy.disableImages,
           });
           loadExtensionPaths = Array.from(
             new Set([
@@ -5161,7 +5283,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         }
 
         const bootToken = noDebugPort ? null : registerChromeMainBootToken();
-        const dsQuery = `&dataSaver=${dataSaver ? '1' : '0'}`;
+        const dsQuery =
+          `&dataSaver=${dataSaver ? '1' : '0'}` +
+          `&sbm=${encodeURIComponent(staticPolicy.staticBypassMode)}` +
+          `&sbr=${encodeURIComponent(staticPolicy.staticBypassRules)}` +
+          `&noimg=${staticPolicy.disableImages ? '1' : '0'}`;
         const bootUrl =
           noDebugPort && autofillMode === 'MAIN_CHROME_RAW'
             ? 'https://www.roblox.com/CreateAccount'
@@ -5203,6 +5329,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           noDebugPort,
           browserEngine,
           dataSaver,
+          staticBypassMode: staticPolicy.staticBypassMode,
+          staticBypassRules: staticPolicy.staticBypassRules,
+          disableImages: staticPolicy.disableImages,
         });
         if ((params.totalWorkers ?? 1) >= 6) {
           await new Promise((r) => setTimeout(r, 150));
@@ -5397,6 +5526,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    proxyStaticBypassMode?: ProxyStaticBypassMode;
+    proxyStaticBypassRules?: string;
+    proxyDisableImages?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -5409,6 +5541,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
     const useGeoIp = params.fingerprintChromiumUseGeoIp ?? true;
     const useHeadless = Boolean(params.fingerprintChromiumHeadless);
+    const staticPolicy = normalizeStaticMediaPolicy({
+      staticBypassMode: params.proxyStaticBypassMode,
+      staticBypassRules: params.proxyStaticBypassRules,
+      disableImages: params.proxyDisableImages,
+    });
     const fpDet = FingerprintChromiumService.detectExecutable();
 
     if (!fpDet.installed || !fpDet.executablePath) {
@@ -5439,6 +5576,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       localBridge = await this.getOrStartWorkerBridge(workerId, proxy, {
         dataSaver,
         blockHeavyMedia,
+        staticBypassMode: staticPolicy.staticBypassMode,
+        staticBypassRules: staticPolicy.staticBypassRules,
       });
       if (localBridge && !this.stopRequested) {
         this.updateStatus(candidate.id, {
@@ -5488,7 +5627,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const rageAutofillDir = ensureChromiumRageAutofillAddon(
       `http://127.0.0.1:${env.PORT || 4000}`,
       workerId,
-      dataSaver
+      dataSaver,
+      staticPolicy
     );
     const fpExtInfo = this.syncChromeExtensionsToWorkerProfile(fpProfileDir);
     const loadExtensionPaths = Array.from(
@@ -5525,6 +5665,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         workerId,
         candidateId: candidate.id,
         proxyDataSaver: dataSaver,
+        proxyStaticBypassMode: staticPolicy.staticBypassMode,
+        proxyStaticBypassRules: staticPolicy.staticBypassRules,
+        proxyDisableImages: staticPolicy.disableImages,
       });
 
       const sessionStart = Date.now();
@@ -5788,6 +5931,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    proxyStaticBypassMode?: ProxyStaticBypassMode;
+    proxyStaticBypassRules?: string;
+    proxyDisableImages?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -5807,6 +5953,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       : 'FIREFOX UTAMA (Manual, tanpa otomasi)';
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const staticPolicy = normalizeStaticMediaPolicy({
+      staticBypassMode: params.proxyStaticBypassMode,
+      staticBypassRules: params.proxyStaticBypassRules,
+      disableImages: params.proxyDisableImages,
+    });
     const preferMaster = params.useMasterWarmProfile ?? true;
 
     const info = params.cachedFirefoxInfo ?? detectFirefoxProfiles(params.customFirefoxProfilePath);
@@ -5945,6 +6096,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       localBridge = await this.getOrStartWorkerBridge(workerId, params.proxy, {
         dataSaver,
         blockHeavyMedia,
+        staticBypassMode: staticPolicy.staticBypassMode,
+        staticBypassRules: staticPolicy.staticBypassRules,
       });
       if (localBridge && !this.stopRequested) {
         this.updateStatus(candidate.id, {
@@ -6015,6 +6168,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             screenArea: params.screenArea ?? null,
             prefetchedExitIp,
             stripDecorativeMedia: dataSaver || blockHeavyMedia,
+            staticBypassMode: staticPolicy.staticBypassMode,
+            staticBypassRules: staticPolicy.staticBypassRules,
+            disableImages: staticPolicy.disableImages,
           }),
         ]);
         initBaselineCookie = baseline;
@@ -6050,6 +6206,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         workerId,
         candidateId: candidate.id,
         proxyDataSaver: dataSaver,
+        proxyStaticBypassMode: staticPolicy.staticBypassMode,
+        proxyStaticBypassRules: staticPolicy.staticBypassRules,
+        proxyDisableImages: staticPolicy.disableImages,
       });
 
       this.updateStatus(candidate.id, {
@@ -6076,6 +6235,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         proxyServer: effectiveProxyUrl,
         forceIsolatedInstance: useSyncWorkerProfile,
         dataSaver,
+        staticBypassMode: staticPolicy.staticBypassMode,
+        disableImages: staticPolicy.disableImages,
         tileRect: camoufoxHeadless ? null : (params.tileRect ?? null),
         headless: camoufoxHeadless,
         isCamoufox,
@@ -6470,6 +6631,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
+    proxyStaticBypassMode?: ProxyStaticBypassMode;
+    proxyStaticBypassRules?: string;
+    proxyDisableImages?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -6480,6 +6644,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const { candidate, password, performedById, workerId, variant, clearProfile, proxy } = params;
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const staticPolicy = normalizeStaticMediaPolicy({
+      staticBypassMode: params.proxyStaticBypassMode,
+      staticBypassRules: params.proxyStaticBypassRules,
+      disableImages: params.proxyDisableImages,
+    });
     let session: FirefoxMarionetteSession | null = null;
 
     const executablePath = detectInstalledFirefoxExecutable();
@@ -6527,6 +6696,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         bridge = await this.getOrStartWorkerBridge(workerId, proxy, {
           dataSaver,
           blockHeavyMedia,
+          staticBypassMode: staticPolicy.staticBypassMode,
+          staticBypassRules: staticPolicy.staticBypassRules,
         });
         if (bridge) {
           effectiveProxy = {

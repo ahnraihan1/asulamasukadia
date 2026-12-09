@@ -10,6 +10,12 @@ import {
   sanitizeChromeWorkerProfileBeforeLaunch,
   type ChromeGeoIpInfo,
 } from './chromeFingerprintService.js';
+import {
+  isStaticMediaPolicyActive,
+  normalizeStaticMediaPolicy,
+  VERIFICATION_EXCLUDED_DOMAINS,
+  type StaticMediaPolicy,
+} from './localProxyBridge.js';
 import { buildManualUserscriptSource } from './robloxFormFiller.js';
 import { applyWin32WindowRect, type WindowRect } from './windowTiling.js';
 
@@ -821,7 +827,8 @@ export function syncWorkerOmoExtensionSettingsState(profileDir: string, omoKeyHa
 export function ensureChromiumRageAutofillAddon(
   apiBaseUrl = 'http://127.0.0.1:4000',
   workerId?: number,
-  stripDecorativeMedia = true
+  stripDecorativeMedia = true,
+  staticMediaPolicy?: Partial<StaticMediaPolicy>
 ): string {
   const validWorkerId =
     workerId && Number.isInteger(workerId) && workerId > 0 ? workerId : null;
@@ -830,6 +837,8 @@ export function ensureChromiumRageAutofillAddon(
     validWorkerId !== null ? `rage-autofill-w${validWorkerId}` : 'rage-autofill'
   );
   const cleanBase = apiBaseUrl.replace(/\/+$/, '');
+  const initialStaticPolicy = normalizeStaticMediaPolicy(staticMediaPolicy);
+  const hasStaticPolicy = isStaticMediaPolicyActive(initialStaticPolicy);
   const userscriptBody = buildManualUserscriptSource(cleanBase, {
     stripDecorativeBg: stripDecorativeMedia,
   });
@@ -903,10 +912,10 @@ export function ensureChromiumRageAutofillAddon(
     name: validWorkerId
       ? `RAGE Autofill Worker #${validWorkerId} (Chromium Built-in)`
       : 'RAGE Autofill (Chromium Built-in)',
-    version: '1.6.0',
+    version: '1.7.0',
     description:
       'Autofill 0-Klik, tangkap cookie .ROBLOSECURITY instan, & kontrol worker Roblox untuk Fingerprint Chromium (Non-CDP)',
-    permissions: stripDecorativeMedia ? ['cookies', 'declarativeNetRequest'] : ['cookies'],
+    permissions: stripDecorativeMedia || hasStaticPolicy ? ['cookies', 'declarativeNetRequest'] : ['cookies'],
     host_permissions: ['<all_urls>'],
     background: {
       service_worker: 'background.js',
@@ -966,6 +975,52 @@ export function ensureChromiumRageAutofillAddon(
     `const PINNED_WORKER_ID = ${validWorkerId !== null ? String(validWorkerId) : 'null'};`,
     `const STRIP_DECORATIVE_MEDIA = ${stripDecorativeMedia ? 'true' : 'false'};`,
     `const HOME_REDIRECT_REGEX = ${JSON.stringify(homeRedirectRegex)};`,
+    `const INITIAL_STATIC_MEDIA_POLICY = ${JSON.stringify(initialStaticPolicy)};`,
+    `const VERIFICATION_EXCLUDED_DOMAINS = ${JSON.stringify(['localhost', '127.0.0.1', ...VERIFICATION_EXCLUDED_DOMAINS])};`,
+    "const TRANSPARENT_1X1_GIF_URL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';",
+    'const STATIC_MEDIA_RULE_IDS = Array.from({ length: 40 }, (_, i) => 9010 + i);',
+    "let lastSyncedStaticPolicyKey = '';",
+    'function parseManualExtensionsBg(raw) {',
+    "  if (!raw || typeof raw !== 'string') return [];",
+    '  const out = [];',
+    '  const seen = new Set();',
+    '  const tokens = raw.split(/[;,\\s]+/).map((t) => t.trim().toLowerCase()).filter(Boolean);',
+    '  for (const tok of tokens) {',
+    "    let ext = '';",
+    '    if (/^\\*\\.[a-z0-9]{1,10}$/.test(tok)) ext = tok.slice(1);',
+    '    else if (/^\\.[a-z0-9]{1,10}$/.test(tok)) ext = tok;',
+    "    else if (/^[a-z0-9]{1,8}$/.test(tok)) ext = '.' + tok;",
+    '    if (ext && !seen.has(ext) && out.length < 35) { seen.add(ext); out.push(ext); }',
+    '  }',
+    '  return out;',
+    '}',
+    'async function syncStaticMediaRulesBg(policy) {',
+    '  if (!chrome.declarativeNetRequest || !chrome.declarativeNetRequest.updateSessionRules) return;',
+    '  const modeRaw = policy && policy.staticBypassMode;',
+    "  const mode = (modeRaw === 'AUTO' || modeRaw === 'MANUAL' || modeRaw === 'DATA_SAVER') ? modeRaw : 'OFF';",
+    "  const rules = (policy && typeof policy.staticBypassRules === 'string') ? policy.staticBypassRules.trim().slice(0, 1024) : '';",
+    '  const disableImages = Boolean(policy && policy.disableImages);',
+    "  const key = mode + '|' + rules + '|' + (disableImages ? '1' : '0');",
+    '  if (lastSyncedStaticPolicyKey === key) return;',
+    '  lastSyncedStaticPolicyKey = key;',
+    '  const addRules = [];',
+    "  if (mode === 'DATA_SAVER') {",
+    "    addRules.push({ id: 9010, priority: 40, action: { type: 'block' }, condition: { resourceTypes: ['media'], excludedRequestDomains: ['localhost', '127.0.0.1'] } });",
+    '  }',
+    '  if (disableImages) {',
+    "    addRules.push({ id: 9011, priority: 40, action: { type: 'redirect', redirect: { url: TRANSPARENT_1X1_GIF_URL } }, condition: { resourceTypes: ['image'], excludedRequestDomains: VERIFICATION_EXCLUDED_DOMAINS } });",
+    '  }',
+    "  if (mode === 'MANUAL') {",
+    '    const exts = parseManualExtensionsBg(rules);',
+    '    for (let i = 0; i < exts.length && i < 35; i++) {',
+    "      addRules.push({ id: 9012 + i, priority: 35, action: { type: 'block' }, condition: { urlFilter: '*' + exts[i] + '^', resourceTypes: ['image', 'media', 'font', 'stylesheet', 'script', 'other'], excludedRequestDomains: VERIFICATION_EXCLUDED_DOMAINS } });",
+    '    }',
+    '  }',
+    '  try {',
+    '    await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: STATIC_MEDIA_RULE_IDS, addRules }).catch(() => {});',
+    '  } catch (_e) {}',
+    '}',
+    'void syncStaticMediaRulesBg(INITIAL_STATIC_MEDIA_POLICY);',
     'if (STRIP_DECORATIVE_MEDIA && chrome.declarativeNetRequest && chrome.declarativeNetRequest.updateSessionRules) {',
     '  try {',
     '    void chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [9001] }).catch(() => {});',
@@ -1064,7 +1119,20 @@ export function ensureChromiumRageAutofillAddon(
     '      } finally {',
     '        if (fetchTimer) clearTimeout(fetchTimer);',
     '      }',
-    '      sendResponse({ ok: true, status: r.status, responseText: await r.text() });',
+    '      const responseText = await r.text();',
+    "      if (targetUrl.includes('/manual-autofill-json') && responseText && responseText.startsWith('{')) {",
+    '        try {',
+    '          const parsed = JSON.parse(responseText);',
+    '          if (parsed && parsed.data) {',
+    '            void syncStaticMediaRulesBg({',
+    '              staticBypassMode: parsed.data.proxyStaticBypassMode,',
+    '              staticBypassRules: parsed.data.proxyStaticBypassRules,',
+    '              disableImages: parsed.data.proxyDisableImages,',
+    '            });',
+    '          }',
+    '        } catch (_e) {}',
+    '      }',
+    '      sendResponse({ ok: true, status: r.status, responseText });',
     '    } catch (err) {',
     '      sendResponse({ ok: false, status: 0, error: String(err) });',
     '    }',

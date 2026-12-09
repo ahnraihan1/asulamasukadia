@@ -655,6 +655,12 @@ const batchStartSchema = z.object({
   proxyList: z.array(z.string()).optional().default([]),
   proxyDataSaver: z.boolean().optional().default(true),
   proxyBlockHeavyMedia: z.boolean().optional().default(false),
+  proxyStaticBypassMode: z
+    .enum(['OFF', 'AUTO', 'MANUAL', 'DATA_SAVER'])
+    .optional()
+    .default('OFF'),
+  proxyStaticBypassRules: z.string().max(1024).optional().default(''),
+  proxyDisableImages: z.boolean().optional().default(false),
   autoSplitWindow: z.boolean().optional().default(true),
   windowSplitMode: z.enum(['AUTO', 'COLUMNS', 'GRID']).optional().default('AUTO'),
   workerTimeoutSeconds: z.coerce.number().int().min(0).max(3600).optional().default(120),

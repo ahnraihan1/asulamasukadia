@@ -35,6 +35,7 @@ import {
   GeneratedCandidate,
   PaginatedMeta,
   ProxyDistributionMode,
+  ProxyStaticBypassMode,
   ProxyStickyMode,
   PurBrowserStatusInfo,
   RemoteWorkerNode,
@@ -145,6 +146,12 @@ interface GeneratorWorkspaceProps {
   setProxyDataSaver: (v: boolean) => void;
   proxyBlockHeavyMedia: boolean;
   setProxyBlockHeavyMedia: (v: boolean) => void;
+  proxyStaticBypassMode: ProxyStaticBypassMode;
+  setProxyStaticBypassMode: (v: ProxyStaticBypassMode) => void;
+  proxyStaticBypassRules: string;
+  setProxyStaticBypassRules: (v: string) => void;
+  proxyDisableImages: boolean;
+  setProxyDisableImages: (v: boolean) => void;
   proxyOneAccountOneSticky: boolean;
   setProxyOneAccountOneSticky: (v: boolean) => void;
   proxyStickyMode: ProxyStickyMode;
@@ -284,6 +291,12 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setProxyDataSaver,
     proxyBlockHeavyMedia,
     setProxyBlockHeavyMedia,
+    proxyStaticBypassMode,
+    setProxyStaticBypassMode,
+    proxyStaticBypassRules,
+    setProxyStaticBypassRules,
+    proxyDisableImages,
+    setProxyDisableImages,
     proxyOneAccountOneSticky,
     setProxyOneAccountOneSticky,
     proxyStickyMode,
@@ -2012,6 +2025,100 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     />
                     <span>Hemat Ekstra (Aman CAPTCHA): Blokir Thumbnail Game &amp; Avatar (`/home`)</span>
                   </label>
+
+                  {/* Static File Proxy Bypass & Disable Images (Berlaku di Semua Mode Browser) */}
+                  <div className="mt-2 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3.5 space-y-3">
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-zinc-100">
+                          Allow static file requests to bypass the proxy
+                        </span>
+                        <span className="rounded-full border border-zinc-700/80 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-400">
+                          SEMUA MODE BROWSER
+                        </span>
+                      </div>
+                      <div
+                        role="radiogroup"
+                        aria-label="Allow static file requests to bypass the proxy"
+                        className="inline-flex flex-wrap rounded-xl border border-zinc-800 bg-zinc-900/90 p-1 gap-0.5"
+                      >
+                        {(
+                          [
+                            { id: 'OFF', label: 'Off' },
+                            { id: 'AUTO', label: 'Auto' },
+                            { id: 'MANUAL', label: 'Manual' },
+                            { id: 'DATA_SAVER', label: 'Data saver' },
+                          ] as const
+                        ).map((opt) => {
+                          const active = proxyStaticBypassMode === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              onClick={() => setProxyStaticBypassMode(opt.id)}
+                              className={`rounded-lg px-3.5 py-1.5 text-xs transition cursor-pointer ${
+                                active
+                                  ? 'bg-emerald-500 text-zinc-950 font-semibold shadow-sm'
+                                  : 'text-zinc-300 hover:text-white hover:bg-zinc-800/70'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] text-zinc-400 leading-relaxed">
+                        {proxyStaticBypassMode === 'DATA_SAVER'
+                          ? 'Melewati/memblokir video & audio langsung di dalam browser (tidak ada request keluar) — hemat kuota proxy tanpa mengekspos IP asli. Gambar, teks, sign-in, dan frame verifikasi tetap aman.'
+                          : proxyStaticBypassMode === 'AUTO'
+                            ? 'Meneruskan aset statis CDN publik aman (js/css/images rbxcdn & cdn.foundation) langsung tanpa proxy (0 byte proxy, muat lebih cepat). Domain inti roblox.com & frame verifikasi tetap 100% lewat proxy.'
+                            : proxyStaticBypassMode === 'MANUAL'
+                              ? 'Atur ekstensi file atau hostname statis kustom dipisahkan titik koma (;). Hostname aman di-bypass langsung di semua browser; ekstensi file di-bypass langsung pada Playwright dan diblokir lokal di ekstensi Chromium/Camoufox.'
+                              : 'Semua request aset statis tetap melewati proxy (perilaku standar). Dapat diaktifkan kapan saja meskipun Mode Hemat Kuota Proxy OFF.'}
+                      </p>
+                      {proxyStaticBypassMode === 'MANUAL' && (
+                        <input
+                          type="text"
+                          value={proxyStaticBypassRules}
+                          onChange={(e) => setProxyStaticBypassRules(e.target.value)}
+                          placeholder=".png;.jpg;.webp;.mp4;js.rbxcdn.com;*.rbxcdn.com"
+                          className="w-full rounded-lg border border-zinc-700/90 bg-zinc-900/90 px-3 py-2 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500/70 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                        />
+                      )}
+                      {proxyStaticBypassMode === 'AUTO' || proxyStaticBypassMode === 'MANUAL' ? (
+                        <p className="text-[10px] text-amber-300/80 leading-relaxed">
+                          Catatan: Mode {proxyStaticBypassMode === 'AUTO' ? 'Auto' : 'Manual'} mengunduh aset statis CDN lewat koneksi VPS langsung (bukan proxy). Gunakan <strong>Data saver</strong> jika VPS memblokir akses Roblox CDN (mis. VPS Vietnam) atau ingin 0 koneksi keluar dari IP asli.
+                        </p>
+                      ) : null}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 pt-1">
+                      <div>
+                        <div className="text-xs font-semibold text-zinc-100">Disable images</div>
+                        <div className="text-[11px] text-zinc-400">
+                          Don&apos;t show images — lighter page, loads faster. Frame verifikasi tetap dikecualikan.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={proxyDisableImages}
+                        aria-label="Disable images"
+                        onClick={() => setProxyDisableImages(!proxyDisableImages)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          proxyDisableImages ? 'bg-emerald-500' : 'bg-zinc-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                            proxyDisableImages ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
 
                   <label className="flex items-center gap-2 pl-5 text-xs text-emerald-200 cursor-pointer">
                     <input

@@ -2,9 +2,13 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
 
+export type ProxyStaticBypassMode = 'OFF' | 'AUTO' | 'MANUAL' | 'DATA_SAVER';
+
 export interface ProxyBridgeOptions {
   dataSaver?: boolean;
   blockHeavyMedia?: boolean;
+  staticBypassMode?: ProxyStaticBypassMode;
+  staticBypassRules?: string;
   onChinaRedirect?: (host: string) => void;
 }
 
@@ -294,6 +298,409 @@ export function isRobloxChinaHost(hostname: string): boolean {
   return h === 'roblox.cn' || h.endsWith('.roblox.cn');
 }
 
+export const DEFAULT_MANUAL_STATIC_BYPASS_RULES = '.png;.jpg;.webp;.mp4';
+
+export const VERIFICATION_EXCLUDED_DOMAINS = [
+  'arkoselabs.com',
+  'arkoselabs.cn',
+  'arkose.com',
+  'funcaptcha.com',
+  'funcaptcha.co',
+  'px-cdn.net',
+  'px-cloud.net',
+  'px-client.net',
+  'pxchk.net',
+  'perimeterx.net',
+  'humansecurity.com',
+  'hsprotect.net',
+  'hcaptcha.com',
+  'recaptcha.net',
+  'gstatic.com',
+] as const;
+
+export const SAFE_AUTO_STATIC_BYPASS_HOSTS = [
+  'js.rbxcdn.com',
+  'css.rbxcdn.com',
+  'cdn.foundation.roblox.com',
+  'images.rbxcdn.com',
+  'static.rbxcdn.com',
+  'tr.rbxcdn.com',
+  't0.rbxcdn.com',
+  't1.rbxcdn.com',
+  't2.rbxcdn.com',
+  't3.rbxcdn.com',
+  't4.rbxcdn.com',
+  't5.rbxcdn.com',
+  't6.rbxcdn.com',
+  't7.rbxcdn.com',
+  't8.rbxcdn.com',
+  't9.rbxcdn.com',
+] as const;
+
+const SAFE_AUTO_STATIC_BYPASS_HOSTS_SET = new Set<string>(SAFE_AUTO_STATIC_BYPASS_HOSTS);
+
+export const MEDIA_FILE_EXTENSIONS = [
+  '.mp4',
+  '.webm',
+  '.m3u8',
+  '.m4s',
+  '.m4v',
+  '.ts',
+  '.mov',
+  '.avi',
+  '.mkv',
+  '.flv',
+  '.mp3',
+  '.ogg',
+  '.oga',
+  '.wav',
+  '.m4a',
+  '.aac',
+  '.flac',
+  '.opus',
+] as const;
+
+export function normalizeProxyStaticBypassMode(raw?: unknown): ProxyStaticBypassMode {
+  if (raw === 'AUTO' || raw === 'MANUAL' || raw === 'DATA_SAVER' || raw === 'OFF') {
+    return raw;
+  }
+  return 'OFF';
+}
+
+export function isVerificationExcludedHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/\.+$/, '');
+  if (!h) return false;
+  for (const dom of VERIFICATION_EXCLUDED_DOMAINS) {
+    if (h === dom || h.endsWith(`.${dom}`)) return true;
+  }
+  return false;
+}
+
+export function isProtectedCoreRobloxHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/\.+$/, '');
+  if (!h || h === 'localhost' || h === '127.0.0.1' || h === '::1') return true;
+  if (h === 'cdn.foundation.roblox.com') return false;
+  if (
+    h === 'roblox.com' ||
+    h.endsWith('.roblox.com') ||
+    h === 'roblox.cn' ||
+    h.endsWith('.roblox.cn') ||
+    h === 'roblox.qq.com' ||
+    h.endsWith('.roblox.qq.com')
+  ) {
+    return true;
+  }
+  return isVerificationExcludedHost(h);
+}
+
+export function isSafeAutoStaticHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/\.+$/, '');
+  return Boolean(h) && SAFE_AUTO_STATIC_BYPASS_HOSTS_SET.has(h);
+}
+
+export function parseStaticBypassRules(raw?: string): { extensions: string[]; hosts: string[] } {
+  const extensions: string[] = [];
+  const hosts: string[] = [];
+  if (!raw || typeof raw !== 'string') {
+    return { extensions, hosts };
+  }
+  const seenExt = new Set<string>();
+  const seenHost = new Set<string>();
+  const tokens = raw
+    .split(/[;,\s]+/)
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+
+  for (const rawTok of tokens) {
+    if (/^\*\.[a-z0-9]{1,10}$/.test(rawTok)) {
+      const ext = rawTok.slice(1);
+      if (!seenExt.has(ext) && extensions.length < 32) {
+        seenExt.add(ext);
+        extensions.push(ext);
+      }
+      continue;
+    }
+    if (rawTok.startsWith('*.')) {
+      const base = rawTok.slice(2).split('/')[0]?.split(':')[0]?.replace(/\.+$/, '') || '';
+      if (base.includes('.') && /^[a-z0-9.-]+$/.test(base)) {
+        const pat = `*.${base}`;
+        if (!seenHost.has(pat) && hosts.length < 64) {
+          seenHost.add(pat);
+          hosts.push(pat);
+        }
+      }
+      continue;
+    }
+    if (/^\.[a-z0-9]{1,10}$/.test(rawTok)) {
+      if (!seenExt.has(rawTok) && extensions.length < 32) {
+        seenExt.add(rawTok);
+        extensions.push(rawTok);
+      }
+      continue;
+    }
+    if (/^[a-z0-9]{1,8}$/.test(rawTok)) {
+      const ext = `.${rawTok}`;
+      if (!seenExt.has(ext) && extensions.length < 32) {
+        seenExt.add(ext);
+        extensions.push(ext);
+      }
+      continue;
+    }
+    let hostCandidate = rawTok;
+    if (/^https?:\/\//i.test(hostCandidate)) {
+      try {
+        hostCandidate = new URL(hostCandidate).hostname.toLowerCase();
+      } catch {
+        continue;
+      }
+    } else {
+      hostCandidate = hostCandidate.split('/')[0]?.split(':')[0]?.replace(/^\.+|\.+$/g, '') || '';
+    }
+    if (hostCandidate.includes('.') && /^[a-z0-9.-]+$/.test(hostCandidate)) {
+      if (!seenHost.has(hostCandidate) && hosts.length < 64) {
+        seenHost.add(hostCandidate);
+        hosts.push(hostCandidate);
+      }
+    }
+  }
+
+  return { extensions, hosts };
+}
+
+export function matchesHostPattern(hostname: string, pattern: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/\.+$/, '');
+  const p = pattern.trim().toLowerCase().replace(/\.+$/, '');
+  if (!h || !p) return false;
+  if (p.startsWith('*.')) {
+    const base = p.slice(2);
+    return Boolean(base) && (h === base || h.endsWith(`.${base}`));
+  }
+  return h === p;
+}
+
+export function matchesStaticExtension(urlStr: string, extensions: readonly string[]): boolean {
+  if (!urlStr || extensions.length === 0) return false;
+  try {
+    const pathname = new URL(urlStr).pathname.toLowerCase();
+    for (const ext of extensions) {
+      if (ext && pathname.endsWith(ext)) return true;
+    }
+  } catch {
+    const clean = urlStr.split(/[?#]/)[0]?.toLowerCase() || '';
+    for (const ext of extensions) {
+      if (ext && clean.endsWith(ext)) return true;
+    }
+  }
+  return false;
+}
+
+export function isMediaRequestUrl(urlStr: string, resourceType?: string): boolean {
+  if (resourceType === 'media') return true;
+  return matchesStaticExtension(urlStr, MEDIA_FILE_EXTENSIONS);
+}
+
+export function shouldDirectBypassStaticHost(
+  hostname: string,
+  mode?: ProxyStaticBypassMode,
+  rawRules?: string
+): boolean {
+  const normalizedMode = normalizeProxyStaticBypassMode(mode);
+  if (normalizedMode === 'OFF' || normalizedMode === 'DATA_SAVER') {
+    return false;
+  }
+  const h = hostname.trim().toLowerCase().replace(/\.+$/, '');
+  if (!h || isProtectedCoreRobloxHost(h)) {
+    return false;
+  }
+  if (normalizedMode === 'AUTO') {
+    return isSafeAutoStaticHost(h);
+  }
+  const { hosts } = parseStaticBypassRules(rawRules);
+  return hosts.some((pat) => matchesHostPattern(h, pat));
+}
+
+export interface StaticMediaPolicy {
+  staticBypassMode: ProxyStaticBypassMode;
+  staticBypassRules: string;
+  disableImages: boolean;
+}
+
+export function normalizeStaticMediaPolicy(input?: Partial<StaticMediaPolicy> | null): StaticMediaPolicy {
+  return {
+    staticBypassMode: normalizeProxyStaticBypassMode(input?.staticBypassMode),
+    staticBypassRules: typeof input?.staticBypassRules === 'string' ? input.staticBypassRules.trim().slice(0, 1024) : '',
+    disableImages: Boolean(input?.disableImages),
+  };
+}
+
+export function isStaticMediaPolicyActive(policy?: Partial<StaticMediaPolicy> | null): boolean {
+  if (!policy) return false;
+  return normalizeProxyStaticBypassMode(policy.staticBypassMode) !== 'OFF' || Boolean(policy.disableImages);
+}
+
+const DIRECT_FETCH_SAFE_REQ_HEADERS = ['accept', 'accept-language', 'user-agent', 'origin', 'referer'];
+const DIRECT_FETCH_SKIP_RES_HEADERS = new Set([
+  'content-encoding',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'set-cookie',
+]);
+const MAX_DIRECT_STATIC_FETCH_BYTES = 15 * 1024 * 1024;
+
+export async function fetchDirectStaticAsset(
+  urlStr: string,
+  requestHeaders?: Record<string, string>,
+  timeoutMs = 15_000
+): Promise<{ status: number; contentType?: string; headers: Record<string, string>; body: Buffer } | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref();
+  try {
+    const forwardHeaders: Record<string, string> = {};
+    if (requestHeaders) {
+      for (const [k, v] of Object.entries(requestHeaders)) {
+        const lower = k.toLowerCase();
+        if (DIRECT_FETCH_SAFE_REQ_HEADERS.includes(lower) && v) {
+          forwardHeaders[lower] = v;
+        }
+      }
+    }
+    const resp = await fetch(urlStr, {
+      method: 'GET',
+      headers: forwardHeaders,
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    const declaredLen = Number(resp.headers.get('content-length') || 0);
+    if (declaredLen > MAX_DIRECT_STATIC_FETCH_BYTES) {
+      resp.body?.cancel().catch(() => {});
+      return null;
+    }
+    const arrayBuf = await resp.arrayBuffer();
+    const body = Buffer.from(arrayBuf);
+    if (body.length > MAX_DIRECT_STATIC_FETCH_BYTES) {
+      return null;
+    }
+    const headers: Record<string, string> = {};
+    resp.headers.forEach((value, key) => {
+      const lower = key.toLowerCase();
+      if (!DIRECT_FETCH_SKIP_RES_HEADERS.has(lower)) {
+        headers[lower] = value;
+      }
+    });
+    return {
+      status: resp.status,
+      contentType: headers['content-type'],
+      headers,
+      body,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface MinimalPlaywrightRoute {
+  request(): {
+    url(): string;
+    resourceType(): string;
+    method(): string;
+    headers(): Record<string, string>;
+  };
+  fulfill(response: {
+    status?: number;
+    contentType?: string;
+    headers?: Record<string, string>;
+    body?: string | Buffer;
+  }): Promise<void>;
+  abort(errorCode?: string): Promise<void>;
+}
+
+/**
+ * Menangani kebijakan `Allow static file requests to bypass the proxy` (`OFF`/`AUTO`/`MANUAL`/`DATA_SAVER`)
+ * serta toggle `Disable images` pada route Playwright tanpa menyentuh endpoint inti Roblox atau frame verifikasi.
+ * Mengembalikan `true` jika request sudah dipenuhi/diblokir.
+ */
+export async function handlePlaywrightStaticMediaRoute(
+  route: MinimalPlaywrightRoute,
+  rawPolicy: Partial<StaticMediaPolicy> | null | undefined,
+  options?: { skipAutoHosts?: boolean }
+): Promise<boolean> {
+  const policy = normalizeStaticMediaPolicy(rawPolicy);
+  if (!isStaticMediaPolicyActive(policy)) {
+    return false;
+  }
+  const req = route.request();
+  const reqUrl = req.url();
+  if (!/^https?:\/\//i.test(reqUrl)) {
+    return false;
+  }
+  let host = '';
+  try {
+    host = new URL(reqUrl).hostname.trim().toLowerCase().replace(/\.+$/, '');
+  } catch {
+    return false;
+  }
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+    return false;
+  }
+  const resType = req.resourceType();
+
+  if (policy.disableImages && resType === 'image' && !isVerificationExcludedHost(host)) {
+    await route.fulfill({
+      status: 200,
+      contentType: 'image/gif',
+      body: TRANSPARENT_1X1_GIF_BUFFER,
+    });
+    return true;
+  }
+
+  if (policy.staticBypassMode === 'DATA_SAVER') {
+    if (isMediaRequestUrl(reqUrl, resType)) {
+      await route.abort();
+      return true;
+    }
+    return false;
+  }
+
+  if (req.method().toUpperCase() !== 'GET' || isProtectedCoreRobloxHost(host)) {
+    return false;
+  }
+
+  let shouldFetchDirect = false;
+  if (policy.staticBypassMode === 'AUTO') {
+    shouldFetchDirect =
+      (!options?.skipAutoHosts && isSafeAutoStaticHost(host)) ||
+      resType === 'image' ||
+      resType === 'media' ||
+      isMediaRequestUrl(reqUrl, resType);
+  } else if (policy.staticBypassMode === 'MANUAL') {
+    const { extensions, hosts } = parseStaticBypassRules(policy.staticBypassRules);
+    shouldFetchDirect =
+      hosts.some((pat) => matchesHostPattern(host, pat)) ||
+      matchesStaticExtension(reqUrl, extensions);
+  }
+
+  if (!shouldFetchDirect) {
+    return false;
+  }
+
+  const direct = await fetchDirectStaticAsset(reqUrl, req.headers());
+  if (direct) {
+    await route.fulfill({
+      status: direct.status,
+      contentType: direct.contentType,
+      headers: direct.headers,
+      body: direct.body,
+    });
+    return true;
+  }
+  return false;
+}
+
 /**
  * Memeriksa apakah hostname aman diblokir lokal sebelum membuka koneksi proxy upstream
  * guna menghemat kuota (tanpa menyentuh endpoint auth Roblox, PerimeterX, Arkose/FunCaptcha).
@@ -505,6 +912,8 @@ export class LocalProxyBridge {
   private initialPinPromise: Promise<void> | null = null;
   private dataSaver: boolean;
   private blockHeavyMedia: boolean;
+  private staticBypassMode: ProxyStaticBypassMode;
+  private staticBypassRules: string;
   private onChinaRedirect?: (host: string) => void;
   private bytesTransferred = 0;
   private upstreamPayloadBytes = 0;
@@ -529,6 +938,8 @@ export class LocalProxyBridge {
       : rawPort;
     this.dataSaver = upstream.dataSaver ?? true;
     this.blockHeavyMedia = upstream.blockHeavyMedia ?? false;
+    this.staticBypassMode = normalizeProxyStaticBypassMode(upstream.staticBypassMode);
+    this.staticBypassRules = upstream.staticBypassRules ?? '';
     this.onChinaRedirect = upstream.onChinaRedirect;
     this.setAuth(upstream.username, upstream.password);
     this.server = net.createServer((c) => this.handle(c));
@@ -720,6 +1131,12 @@ export class LocalProxyBridge {
       : rawPort;
     if (upstream.dataSaver !== undefined) this.dataSaver = upstream.dataSaver;
     if (upstream.blockHeavyMedia !== undefined) this.blockHeavyMedia = upstream.blockHeavyMedia;
+    if (upstream.staticBypassMode !== undefined) {
+      this.staticBypassMode = normalizeProxyStaticBypassMode(upstream.staticBypassMode);
+    }
+    if (upstream.staticBypassRules !== undefined) {
+      this.staticBypassRules = upstream.staticBypassRules;
+    }
     if (upstream.onChinaRedirect !== undefined) this.onChinaRedirect = upstream.onChinaRedirect;
     this.sessionPinned = false;
     this.initialPinPromise = null;
@@ -739,6 +1156,12 @@ export class LocalProxyBridge {
   public updateOptions(options: ProxyBridgeOptions): void {
     if (options.dataSaver !== undefined) this.dataSaver = options.dataSaver;
     if (options.blockHeavyMedia !== undefined) this.blockHeavyMedia = options.blockHeavyMedia;
+    if (options.staticBypassMode !== undefined) {
+      this.staticBypassMode = normalizeProxyStaticBypassMode(options.staticBypassMode);
+    }
+    if (options.staticBypassRules !== undefined) {
+      this.staticBypassRules = options.staticBypassRules;
+    }
     if (options.onChinaRedirect !== undefined) this.onChinaRedirect = options.onChinaRedirect;
   }
 
@@ -1086,6 +1509,14 @@ export class LocalProxyBridge {
       }
 
       if (this.directBypassNonRoblox && !this.isRobloxOrAntibotHost(targetHost)) {
+        this.forwardDirect(client, requestLine, rawHeaders, rest, method === 'CONNECT');
+        return;
+      }
+
+      if (
+        targetHost &&
+        shouldDirectBypassStaticHost(targetHost, this.staticBypassMode, this.staticBypassRules)
+      ) {
         this.forwardDirect(client, requestLine, rawHeaders, rest, method === 'CONNECT');
         return;
       }

@@ -16,6 +16,7 @@ import {
   CamoufoxStatus,
   FingerprintChromiumStatus,
   ProxyDistributionMode,
+  ProxyStaticBypassMode,
   ProxyStickyMode,
   PurBrowserStatusInfo,
   ChromeExtensionInfo,
@@ -173,6 +174,22 @@ export function App() {
   );
   const [proxyBlockHeavyMedia, setProxyBlockHeavyMedia] = useState<boolean>(() =>
     savedCfg.proxyBlockHeavyMediaMigrated ? Boolean(savedCfg.proxyBlockHeavyMedia) : false
+  );
+  const [proxyStaticBypassMode, setProxyStaticBypassMode] = useState<ProxyStaticBypassMode>(() =>
+    savedCfg.proxyStaticBypassMode === 'AUTO' ||
+    savedCfg.proxyStaticBypassMode === 'MANUAL' ||
+    savedCfg.proxyStaticBypassMode === 'DATA_SAVER'
+      ? savedCfg.proxyStaticBypassMode
+      : 'OFF'
+  );
+  const [proxyStaticBypassRules, setProxyStaticBypassRules] = useState<string>(
+    () =>
+      typeof savedCfg.proxyStaticBypassRules === 'string'
+        ? savedCfg.proxyStaticBypassRules
+        : '.png;.jpg;.webp;.mp4'
+  );
+  const [proxyDisableImages, setProxyDisableImages] = useState<boolean>(() =>
+    Boolean(savedCfg.proxyDisableImages)
   );
   const [proxyOneAccountOneSticky, setProxyOneAccountOneSticky] = useState<boolean>(
     () => savedCfg.proxyOneAccountOneSticky ?? true
@@ -1518,6 +1535,9 @@ export function App() {
           proxyDataSaver,
           proxyBlockHeavyMedia,
           proxyBlockHeavyMediaMigrated: true,
+          proxyStaticBypassMode,
+          proxyStaticBypassRules,
+          proxyDisableImages,
           proxyOneAccountOneSticky,
           proxyStickyMode,
           proxyDistributionMode,
@@ -1558,6 +1578,9 @@ export function App() {
     proxyText,
     proxyDataSaver,
     proxyBlockHeavyMedia,
+    proxyStaticBypassMode,
+    proxyStaticBypassRules,
+    proxyDisableImages,
     proxyOneAccountOneSticky,
     proxyStickyMode,
     proxyDistributionMode,
@@ -2610,6 +2633,9 @@ export function App() {
             proxyList,
             proxyDataSaver,
             proxyBlockHeavyMedia,
+            proxyStaticBypassMode,
+            proxyStaticBypassRules,
+            proxyDisableImages,
             proxyOneAccountOneSticky,
             proxyStickyMode,
             proxyDistributionMode,
@@ -2674,6 +2700,9 @@ export function App() {
           proxyList,
           proxyDataSaver,
           proxyBlockHeavyMedia,
+          proxyStaticBypassMode,
+          proxyStaticBypassRules,
+          proxyDisableImages,
           proxyOneAccountOneSticky,
           proxyStickyMode,
           proxyDistributionMode,
@@ -3457,6 +3486,12 @@ export function App() {
           setProxyDataSaver={setProxyDataSaver}
           proxyBlockHeavyMedia={proxyBlockHeavyMedia}
           setProxyBlockHeavyMedia={setProxyBlockHeavyMedia}
+          proxyStaticBypassMode={proxyStaticBypassMode}
+          setProxyStaticBypassMode={setProxyStaticBypassMode}
+          proxyStaticBypassRules={proxyStaticBypassRules}
+          setProxyStaticBypassRules={setProxyStaticBypassRules}
+          proxyDisableImages={proxyDisableImages}
+          setProxyDisableImages={setProxyDisableImages}
           proxyOneAccountOneSticky={proxyOneAccountOneSticky}
           setProxyOneAccountOneSticky={setProxyOneAccountOneSticky}
           proxyStickyMode={proxyStickyMode}

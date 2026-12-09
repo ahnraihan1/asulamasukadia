@@ -38,6 +38,7 @@ import {
   buildFirefoxUserContentStripBgCss,
   RAGE_USERCONTENT_BG_MARKER,
 } from './robloxFormFiller.js';
+import type { ProxyStaticBypassMode } from './localProxyBridge.js';
 
 /**
  * Menulis/menghapus `<profileDir>/chrome/userContent.css` native Firefox/Camoufox agar background
@@ -87,6 +88,8 @@ export function openFirefoxNormally(params: {
   proxyServer?: string | null;
   forceIsolatedInstance?: boolean;
   dataSaver?: boolean;
+  staticBypassMode?: ProxyStaticBypassMode;
+  disableImages?: boolean;
   tileRect?: WindowRect | null;
   headless?: boolean;
   isCamoufox?: boolean;
@@ -156,6 +159,13 @@ export function openFirefoxNormally(params: {
       prefsLines.push(...buildCamoufoxPerfPrefs());
     }
     prefsLines.push(...buildFirefoxDataSaverPrefs(dataSaver));
+    if (params.staticBypassMode === 'DATA_SAVER') {
+      prefsLines.push(
+        'user_pref("media.autoplay.default", 5);',
+        'user_pref("media.autoplay.blocking_policy", 2);',
+        'user_pref("media.preload.default", 0);'
+      );
+    }
     // Suntikkan chrome/userContent.css native agar background kolase CreateAccount hilang 0ms di Firefox & Camoufox
     syncFirefoxProfileUserContentCss(params.profileDir, dataSaver);
   }

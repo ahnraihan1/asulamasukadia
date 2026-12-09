@@ -17,6 +17,13 @@ import { env } from '../config/env.js';
 import { buildManualUserscriptSource } from './robloxFormFiller.js';
 import type { MasterCamoufoxProfileStatus } from './firefoxManualCapture.js';
 import { isFirefoxProfileLocked } from './firefoxMarionetteDriver.js';
+import {
+  MEDIA_FILE_EXTENSIONS,
+  normalizeStaticMediaPolicy,
+  VERIFICATION_EXCLUDED_DOMAINS,
+  type ProxyStaticBypassMode,
+  type StaticMediaPolicy,
+} from './localProxyBridge.js';
 import type { WindowRect } from './windowTiling.js';
 
 export interface CamoufoxStatus {
@@ -88,12 +95,14 @@ export function getCamoufoxAutofillAddonDir(workerId?: number): string {
 export function ensureCamoufoxRageAutofillAddon(
   apiBaseUrl = 'http://127.0.0.1:4000',
   workerId?: number,
-  stripDecorativeMedia = true
+  stripDecorativeMedia = true,
+  staticMediaPolicy?: Partial<StaticMediaPolicy>
 ): string {
   const validWorkerId =
     workerId && Number.isInteger(workerId) && workerId > 0 ? workerId : null;
   const addonDir = getCamoufoxAutofillAddonDir(validWorkerId ?? undefined);
   const cleanBase = apiBaseUrl.replace(/\/+$/, '');
+  const initialStaticPolicy = normalizeStaticMediaPolicy(staticMediaPolicy);
   const userscriptBody = buildManualUserscriptSource(cleanBase, {
     stripDecorativeBg: stripDecorativeMedia,
   });
@@ -104,7 +113,7 @@ export function ensureCamoufoxRageAutofillAddon(
       name: validWorkerId
         ? `RAGE Autofill Worker #${validWorkerId} (Camoufox Built-in)`
         : 'RAGE Autofill (Camoufox Built-in)',
-      version: '1.5.9',
+      version: '1.6.0',
       description: 'Autofill & kontrol worker Roblox CreateAccount 0-Klik bawaan RAGE untuk Camoufox',
       browser_specific_settings: {
         gecko: {
@@ -159,6 +168,73 @@ export function ensureCamoufoxRageAutofillAddon(
     `const PINNED_WORKER_ID = ${validWorkerId !== null ? String(validWorkerId) : 'null'};`,
     `const STRIP_DECORATIVE_MEDIA = ${stripDecorativeMedia ? 'true' : 'false'};`,
     "const TRANSPARENT_GIF_URL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';",
+    `const VERIFICATION_EXCLUDED_DOMAINS = ${JSON.stringify(VERIFICATION_EXCLUDED_DOMAINS)};`,
+    `const MEDIA_EXTS = ${JSON.stringify(MEDIA_FILE_EXTENSIONS)};`,
+    'function parseManualExtsFx(raw) {',
+    "  if (!raw || typeof raw !== 'string') return [];",
+    '  const out = [];',
+    '  const seen = new Set();',
+    '  const tokens = raw.split(/[;,\\s]+/).map((t) => t.trim().toLowerCase()).filter(Boolean);',
+    '  for (const tok of tokens) {',
+    "    let ext = '';",
+    '    if (/^\\*\\.[a-z0-9]{1,10}$/.test(tok)) ext = tok.slice(1);',
+    '    else if (/^\\.[a-z0-9]{1,10}$/.test(tok)) ext = tok;',
+    "    else if (/^[a-z0-9]{1,8}$/.test(tok)) ext = '.' + tok;",
+    '    if (ext && !seen.has(ext) && out.length < 32) { seen.add(ext); out.push(ext); }',
+    '  }',
+    '  return out;',
+    '}',
+    'function isVerificationHostFx(h) {',
+    '  for (let i = 0; i < VERIFICATION_EXCLUDED_DOMAINS.length; i++) {',
+    '    const d = VERIFICATION_EXCLUDED_DOMAINS[i];',
+    "    if (h === d || h.endsWith('.' + d)) return true;",
+    '  }',
+    '  return false;',
+    '}',
+    'function endsWithAnyExtFx(urlStr, exts) {',
+    '  if (!exts || exts.length === 0) return false;',
+    '  let p = "";',
+    '  try { p = new URL(urlStr).pathname.toLowerCase(); } catch (_e) { p = String(urlStr || "").split(/[?#]/)[0].toLowerCase(); }',
+    '  for (let i = 0; i < exts.length; i++) {',
+    '    if (p.endsWith(exts[i])) return true;',
+    '  }',
+    '  return false;',
+    '}',
+    `const activeStaticPolicy = { mode: ${JSON.stringify(initialStaticPolicy.staticBypassMode)}, rules: ${JSON.stringify(initialStaticPolicy.staticBypassRules)}, disableImages: ${initialStaticPolicy.disableImages ? 'true' : 'false'}, extensions: parseManualExtsFx(${JSON.stringify(initialStaticPolicy.staticBypassRules)}) };`,
+    'function updateStaticPolicyFx(data) {',
+    '  if (!data) return;',
+    '  const m = data.proxyStaticBypassMode;',
+    "  if (m === 'OFF' || m === 'AUTO' || m === 'MANUAL' || m === 'DATA_SAVER') activeStaticPolicy.mode = m;",
+    "  if (typeof data.proxyStaticBypassRules === 'string') { activeStaticPolicy.rules = data.proxyStaticBypassRules; activeStaticPolicy.extensions = parseManualExtsFx(data.proxyStaticBypassRules); }",
+    "  if (typeof data.proxyDisableImages === 'boolean') activeStaticPolicy.disableImages = data.proxyDisableImages;",
+    '}',
+    'if (browser.webRequest && browser.webRequest.onBeforeRequest) {',
+    '  try {',
+    '    browser.webRequest.onBeforeRequest.addListener(',
+    '      (details) => {',
+    "        if (activeStaticPolicy.mode === 'OFF' && !activeStaticPolicy.disableImages) return {};",
+    '        const reqUrl = String((details && details.url) || "");',
+    "        if (!reqUrl.startsWith('http://') && !reqUrl.startsWith('https://')) return {};",
+    '        let host = "";',
+    '        try { host = new URL(reqUrl).hostname.toLowerCase(); } catch (_e) { return {}; }',
+    "        if (!host || host === '127.0.0.1' || host === 'localhost') return {};",
+    '        const rtype = (details && details.type) || "";',
+    "        if (activeStaticPolicy.disableImages && (rtype === 'image' || rtype === 'imageset') && !isVerificationHostFx(host)) {",
+    '          return { redirectUrl: TRANSPARENT_GIF_URL };',
+    '        }',
+    "        if (activeStaticPolicy.mode === 'DATA_SAVER' && (rtype === 'media' || endsWithAnyExtFx(reqUrl, MEDIA_EXTS))) {",
+    '          return { cancel: true };',
+    '        }',
+    "        if (activeStaticPolicy.mode === 'MANUAL' && !isVerificationHostFx(host) && rtype !== 'main_frame' && rtype !== 'sub_frame' && rtype !== 'xmlhttprequest' && endsWithAnyExtFx(reqUrl, activeStaticPolicy.extensions)) {",
+    '          return { cancel: true };',
+    '        }',
+    '        return {};',
+    '      },',
+    "      { urls: ['<all_urls>'] },",
+    "      ['blocking']",
+    '    );',
+    '  } catch (_e) {}',
+    '}',
     'if (STRIP_DECORATIVE_MEDIA && browser.webRequest && browser.webRequest.onBeforeRequest) {',
     '  try {',
     '    browser.webRequest.onBeforeRequest.addListener(',
@@ -313,7 +389,14 @@ export function ensureCamoufoxRageAutofillAddon(
     '      } finally {',
     '        if (fetchTimer) clearTimeout(fetchTimer);',
     '      }',
-    '      return { ok: true, status: r.status, responseText: await r.text() };',
+    '      const responseText = await r.text();',
+    "      if (targetUrl.includes('/manual-autofill-json') && responseText && responseText.startsWith('{')) {",
+    '        try {',
+    '          const parsed = JSON.parse(responseText);',
+    '          if (parsed && parsed.data) updateStaticPolicyFx(parsed.data);',
+    '        } catch (_e) {}',
+    '      }',
+    '      return { ok: true, status: r.status, responseText };',
     '    } catch (err) {',
     '      return { ok: false, status: 0, error: String(err) };',
     '    }',
@@ -1010,6 +1093,9 @@ export class CamoufoxService {
     screenArea?: { width: number; height: number } | null;
     prefetchedExitIp?: string | null;
     stripDecorativeMedia?: boolean;
+    staticBypassMode?: ProxyStaticBypassMode;
+    staticBypassRules?: string;
+    disableImages?: boolean;
   }): Promise<CamoufoxManualLaunchBundle> {
     const det = this.detectExecutable(params.executablePath);
     if (!det.executablePath) {
@@ -1036,7 +1122,12 @@ export class CamoufoxService {
     const autofillAddonDir = ensureCamoufoxRageAutofillAddon(
       `http://127.0.0.1:${env.PORT || 4000}`,
       params.workerId,
-      params.stripDecorativeMedia ?? true
+      params.stripDecorativeMedia ?? true,
+      {
+        staticBypassMode: params.staticBypassMode,
+        staticBypassRules: params.staticBypassRules,
+        disableImages: params.disableImages,
+      }
     );
 
     await this.installCachedMmdbReader();

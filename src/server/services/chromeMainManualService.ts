@@ -10,6 +10,11 @@ import {
   getChromeProxyBypassList,
   sanitizeChromeWorkerProfileBeforeLaunch,
 } from './chromeFingerprintService.js';
+import {
+  normalizeStaticMediaPolicy,
+  VERIFICATION_EXCLUDED_DOMAINS,
+  type ProxyStaticBypassMode,
+} from './localProxyBridge.js';
 import { applyWin32WindowRect, win32HelperDaemon, type WindowRect } from './windowTiling.js';
 
 export type ChromeManualAutofillMode = 'RAGE_ADAPTED' | 'MAIN_CHROME_RAW' | 'RAGE_ADAPTED_CLOSE';
@@ -892,13 +897,19 @@ function buildChromeMainDataSaverRulesJson(): string {
 export function ensureChromeMainAutofillExtension(
   apiBaseUrl = 'http://127.0.0.1:4000',
   workerId?: number,
-  options?: { stripDecorativeMedia?: boolean }
+  options?: {
+    stripDecorativeMedia?: boolean;
+    staticBypassMode?: ProxyStaticBypassMode;
+    staticBypassRules?: string;
+    disableImages?: boolean;
+  }
 ): string {
   const validWorkerId =
     workerId && Number.isInteger(workerId) && workerId > 0 ? workerId : null;
   const addonDir = getChromeMainAutofillExtensionDir(validWorkerId ?? undefined);
   const cleanBase = apiBaseUrl.replace(/\/+$/, '');
   const stripDecorativeMedia = options?.stripDecorativeMedia ?? true;
+  const initialStaticPolicy = normalizeStaticMediaPolicy(options);
   const rulesJson = stripDecorativeMedia ? buildChromeMainDataSaverRulesJson() : '';
 
   const manifestObj: Record<string, unknown> = {
@@ -906,9 +917,9 @@ export function ensureChromeMainAutofillExtension(
     name: validWorkerId
       ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
       : 'Roblox Form Autofill — RAGE Chrome Utama',
-    version: '2.0.9',
+    version: '2.1.0',
     description:
-      'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Dinamis (0 blokir otomatis saat Mode Hemat OFF).',
+      'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Dinamis, Static Bypass Policy & Disable Images.',
     permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
     minimum_chrome_version: '102',
     host_permissions: ['<all_urls>'],
@@ -1006,6 +1017,19 @@ export function ensureChromeMainAutofillExtension(
     if (dsParam === '0' || dsParam === '1') {
       try {
         chrome.runtime.sendMessage({ type: 'rage-set-data-saver', enabled: dsParam === '1' });
+      } catch {}
+    }
+    const sbmParam = params.get('sbm');
+    const sbrParam = params.get('sbr');
+    const noimgParam = params.get('noimg');
+    if (sbmParam !== null || noimgParam !== null) {
+      try {
+        chrome.runtime.sendMessage({
+          type: 'rage-set-media-policy',
+          staticBypassMode: sbmParam || 'OFF',
+          staticBypassRules: sbrParam || '',
+          disableImages: noimgParam === '1',
+        });
       } catch {}
     }
     // Bersihkan HANYA cookie sesi lokal Roblox di worker ini (tanpa logout server & tanpa hapus History),
@@ -1135,12 +1159,95 @@ export function ensureChromeMainAutofillExtension(
 const API_BASE_URL = ${JSON.stringify(cleanBase)};
 const PINNED_WORKER_ID = ${validWorkerId !== null ? String(validWorkerId) : 'null'};
 const HOME_REDIRECT_REGEX = ${JSON.stringify(homeRedirectRegex)};
+const INITIAL_STATIC_MEDIA_POLICY = ${JSON.stringify(initialStaticPolicy)};
+const VERIFICATION_EXCLUDED_DOMAINS = ${JSON.stringify(['localhost', '127.0.0.1', ...VERIFICATION_EXCLUDED_DOMAINS])};
+const TRANSPARENT_1X1_GIF_URL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+const STATIC_MEDIA_RULE_IDS = Array.from({ length: 40 }, (_, i) => 9010 + i);
 const queues = new Map();
 const pendingKey = (tabId) => 'pending:' + tabId;
 const ageLimit = 30 * 60 * 1000;
 let lastPushedCookie = '';
 let instantCaptureInFlight = false;
 let lastSyncedDataSaver = null;
+let lastSyncedStaticPolicyKey = '';
+
+function parseManualExtensionsBg(raw) {
+  if (!raw || typeof raw !== 'string') return [];
+  const out = [];
+  const seen = new Set();
+  const tokens = raw.split(/[;,\\s]+/).map((t) => t.trim().toLowerCase()).filter(Boolean);
+  for (const tok of tokens) {
+    let ext = '';
+    if (/^\\*\\.[a-z0-9]{1,10}$/.test(tok)) ext = tok.slice(1);
+    else if (/^\\.[a-z0-9]{1,10}$/.test(tok)) ext = tok;
+    else if (/^[a-z0-9]{1,8}$/.test(tok)) ext = '.' + tok;
+    if (ext && !seen.has(ext) && out.length < 35) {
+      seen.add(ext);
+      out.push(ext);
+    }
+  }
+  return out;
+}
+
+async function syncStaticMediaRules(policy) {
+  const modeRaw = policy && policy.staticBypassMode;
+  const mode = (modeRaw === 'AUTO' || modeRaw === 'MANUAL' || modeRaw === 'DATA_SAVER') ? modeRaw : 'OFF';
+  const rules = (policy && typeof policy.staticBypassRules === 'string') ? policy.staticBypassRules.trim().slice(0, 1024) : '';
+  const disableImages = Boolean(policy && policy.disableImages);
+  const key = mode + '|' + rules + '|' + (disableImages ? '1' : '0');
+  if (lastSyncedStaticPolicyKey === key) return;
+  lastSyncedStaticPolicyKey = key;
+  try {
+    await chrome.storage.local.set({ rageStaticMediaPolicy: { staticBypassMode: mode, staticBypassRules: rules, disableImages } });
+  } catch {}
+  if (!chrome.declarativeNetRequest || !chrome.declarativeNetRequest.updateSessionRules) return;
+  const addRules = [];
+  if (mode === 'DATA_SAVER') {
+    addRules.push({
+      id: 9010,
+      priority: 40,
+      action: { type: 'block' },
+      condition: {
+        resourceTypes: ['media'],
+        excludedRequestDomains: ['localhost', '127.0.0.1'],
+      },
+    });
+  }
+  if (disableImages) {
+    addRules.push({
+      id: 9011,
+      priority: 40,
+      action: { type: 'redirect', redirect: { url: TRANSPARENT_1X1_GIF_URL } },
+      condition: {
+        resourceTypes: ['image'],
+        excludedRequestDomains: VERIFICATION_EXCLUDED_DOMAINS,
+      },
+    });
+  }
+  if (mode === 'MANUAL') {
+    const exts = parseManualExtensionsBg(rules);
+    for (let i = 0; i < exts.length && i < 35; i++) {
+      addRules.push({
+        id: 9012 + i,
+        priority: 35,
+        action: { type: 'block' },
+        condition: {
+          urlFilter: '*' + exts[i] + '^',
+          resourceTypes: ['image', 'media', 'font', 'stylesheet', 'script', 'other'],
+          excludedRequestDomains: VERIFICATION_EXCLUDED_DOMAINS,
+        },
+      });
+    }
+  }
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: STATIC_MEDIA_RULE_IDS,
+      addRules,
+    });
+  } catch {}
+}
+
+void syncStaticMediaRules(INITIAL_STATIC_MEDIA_POLICY);
 
 async function syncDataSaverRuleset(enabled) {
   const flag = enabled !== false;
@@ -1293,6 +1400,16 @@ async function fetchActiveRageTarget() {
   }
   if (typeof res.json.data.proxyDataSaver === 'boolean') {
     void syncDataSaverRuleset(res.json.data.proxyDataSaver);
+  }
+  if (
+    typeof res.json.data.proxyStaticBypassMode === 'string' ||
+    typeof res.json.data.proxyDisableImages === 'boolean'
+  ) {
+    void syncStaticMediaRules({
+      staticBypassMode: res.json.data.proxyStaticBypassMode,
+      staticBypassRules: res.json.data.proxyStaticBypassRules,
+      disableImages: res.json.data.proxyDisableImages,
+    });
   }
   return { workerId: wid, target: res.json.data };
 }
@@ -1474,6 +1591,17 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 
   if (message.type === 'rage-set-data-saver') {
     syncDataSaverRuleset(message.enabled !== false)
+      .then(() => reply({ ok: true }))
+      .catch(() => reply({ ok: false }));
+    return true;
+  }
+
+  if (message.type === 'rage-set-media-policy') {
+    syncStaticMediaRules({
+      staticBypassMode: message.staticBypassMode,
+      staticBypassRules: message.staticBypassRules,
+      disableImages: message.disableImages,
+    })
       .then(() => reply({ ok: true }))
       .catch(() => reply({ ok: false }));
     return true;
