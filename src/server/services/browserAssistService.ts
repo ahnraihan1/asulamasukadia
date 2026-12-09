@@ -380,6 +380,7 @@ export class BrowserAssistService {
       autofillMode: ChromeManualAutofillMode;
       noDebugPort: boolean;
       browserEngine: ChromiumManualEngine;
+      dataSaver: boolean;
     }
   >();
   private static manualHomeRedirectSignals = new Map<number, number>();
@@ -4970,7 +4971,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         existing.proxyUrl === effectiveProxyUrl &&
         existing.autofillMode === autofillMode &&
         existing.noDebugPort === noDebugPort &&
-        existing.browserEngine === browserEngine
+        existing.browserEngine === browserEngine &&
+        existing.dataSaver === dataSaver
     );
 
     if (existing && !canReuseOpenChrome) {
@@ -5066,16 +5068,19 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         }
 
         const bootToken = noDebugPort ? null : registerChromeMainBootToken();
+        const dsQuery = `&dataSaver=${dataSaver ? '1' : '0'}`;
         const bootUrl =
           noDebugPort && autofillMode === 'MAIN_CHROME_RAW'
             ? 'https://www.roblox.com/CreateAccount'
             : noDebugPort
-              ? `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}`
-              : `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}&bootToken=${bootToken}`;
-        // Selama fase startup Chrome & persiapan ekstensi, bypass proxy untuk traffic non-Roblox (direct tanpa kuota proxy).
-        // Tepat sebelum boot page redirect ke https://www.roblox.com/CreateAccount, proxy langsung diaktifkan kembali!
-        if (!noDebugPort) {
+              ? `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}${dsQuery}`
+              : `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}&bootToken=${bootToken}${dsQuery}`;
+        // Selama fase startup Chrome & persiapan ekstensi, bypass proxy untuk traffic non-Roblox HANYA jika Mode Hemat Kuota aktif.
+        // Saat Mode Hemat Kuota OFF, 0 request di-bypass & 0 request diblokir!
+        if (!noDebugPort && dataSaver) {
           localBridge?.setDirectBypassNonRoblox(true);
+        } else {
+          localBridge?.setDirectBypassNonRoblox(false);
         }
         let handle: OpenedChromeManualHandle;
         try {
@@ -5104,6 +5109,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           autofillMode,
           noDebugPort,
           browserEngine,
+          dataSaver,
         });
         if ((params.totalWorkers ?? 1) >= 6) {
           await new Promise((r) => setTimeout(r, 150));

@@ -906,9 +906,9 @@ export function ensureChromeMainAutofillExtension(
     name: validWorkerId
       ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
       : 'Roblox Form Autofill — RAGE Chrome Utama',
-    version: '2.0.8',
+    version: '2.0.9',
     description:
-      'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Aman + Multi-Worker ID anti-tabrakan.',
+      'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Dinamis (0 blokir otomatis saat Mode Hemat OFF).',
     permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
     minimum_chrome_version: '102',
     host_permissions: ['<all_urls>'],
@@ -1000,6 +1000,12 @@ export function ensureChromeMainAutofillExtension(
     if (Number.isInteger(wid) && wid > 0) {
       try {
         chrome.runtime.sendMessage({ type: 'rage-bind-worker', workerId: wid });
+      } catch {}
+    }
+    const dsParam = params.get('dataSaver');
+    if (dsParam === '0' || dsParam === '1') {
+      try {
+        chrome.runtime.sendMessage({ type: 'rage-set-data-saver', enabled: dsParam === '1' });
       } catch {}
     }
     // Bersihkan HANYA cookie sesi lokal Roblox di worker ini (tanpa logout server & tanpa hapus History),
@@ -1095,12 +1101,29 @@ export function ensureChromeMainAutofillExtension(
 
   const stripBgJs = `(() => {
   'use strict';
+  function applyStripBg(enabled) {
+    try {
+      const existing = document.getElementById('rage-chrome-strip-bg');
+      if (!enabled) {
+        if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+        return;
+      }
+      if (existing) return;
+      const s = document.createElement('style');
+      s.id = 'rage-chrome-strip-bg';
+      s.textContent =
+        '.rollercoaster-background,.signup-bg-container,[class*="rollercoaster" i],[class*="background-collage" i],[class*="app-store" i],[class*="download-banner" i]{background-image:none!important;background-color:#111216!important;}';
+      (document.head || document.documentElement).appendChild(s);
+    } catch {}
+  }
   try {
-    const s = document.createElement('style');
-    s.id = 'rage-chrome-strip-bg';
-    s.textContent =
-      '.rollercoaster-background,.signup-bg-container,[class*="rollercoaster" i],[class*="background-collage" i],[class*="app-store" i],[class*="download-banner" i]{background-image:none!important;background-color:#111216!important;}';
-    (document.head || document.documentElement).appendChild(s);
+    if (chrome && chrome.storage && chrome.storage.local) {
+      chrome.storage.local.get('rageDataSaver', (st) => {
+        applyStripBg(!(st && st.rageDataSaver === false));
+      });
+    } else {
+      applyStripBg(true);
+    }
   } catch {}
 })();
 `;
@@ -1117,6 +1140,23 @@ const pendingKey = (tabId) => 'pending:' + tabId;
 const ageLimit = 30 * 60 * 1000;
 let lastPushedCookie = '';
 let instantCaptureInFlight = false;
+let lastSyncedDataSaver = null;
+
+async function syncDataSaverRuleset(enabled) {
+  const flag = enabled !== false;
+  try {
+    await chrome.storage.local.set({ rageDataSaver: flag });
+  } catch {}
+  if (lastSyncedDataSaver === flag) return;
+  lastSyncedDataSaver = flag;
+  if (!chrome.declarativeNetRequest || !chrome.declarativeNetRequest.updateEnabledRulesets) return;
+  try {
+    await chrome.declarativeNetRequest.updateEnabledRulesets({
+      enableRulesetIds: flag ? ['rage_chrome_main_saver'] : [],
+      disableRulesetIds: flag ? [] : ['rage_chrome_main_saver'],
+    });
+  } catch {}
+}
 
 async function activateHomeShortCircuitRule() {
   if (!chrome.declarativeNetRequest || !chrome.declarativeNetRequest.updateSessionRules) return;
@@ -1250,6 +1290,9 @@ async function fetchActiveRageTarget() {
   );
   if (!res.ok || !res.json || !res.json.data) {
     return { workerId: wid, target: null };
+  }
+  if (typeof res.json.data.proxyDataSaver === 'boolean') {
+    void syncDataSaverRuleset(res.json.data.proxyDataSaver);
   }
   return { workerId: wid, target: res.json.data };
 }
@@ -1428,6 +1471,13 @@ async function finalizeSignup(sender) {
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (!message || typeof message.type !== 'string') return false;
+
+  if (message.type === 'rage-set-data-saver') {
+    syncDataSaverRuleset(message.enabled !== false)
+      .then(() => reply({ ok: true }))
+      .catch(() => reply({ ok: false }));
+    return true;
+  }
 
   if (message.type === 'rage-bind-worker') {
     const wid = Number(message.workerId || 0);
