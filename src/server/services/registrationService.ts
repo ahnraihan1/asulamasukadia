@@ -40,8 +40,23 @@ export interface RegistrationEventDTO {
   createdAt: string;
 }
 
+export type RobloxSignupUrlMode = 'ROOT' | 'CREATE_ACCOUNT';
+
+export const ROBLOX_SIGNUP_ROOT_URL = 'https://www.roblox.com/';
+export const ROBLOX_SIGNUP_CREATE_ACCOUNT_URL = 'https://www.roblox.com/CreateAccount';
+
+export function normalizeRobloxSignupUrlMode(raw?: unknown): RobloxSignupUrlMode {
+  return raw === 'CREATE_ACCOUNT' ? 'CREATE_ACCOUNT' : 'ROOT';
+}
+
+export function resolveRobloxSignupUrl(mode?: unknown): string {
+  return normalizeRobloxSignupUrlMode(mode) === 'CREATE_ACCOUNT'
+    ? ROBLOX_SIGNUP_CREATE_ACCOUNT_URL
+    : ROBLOX_SIGNUP_ROOT_URL;
+}
+
 export class RegistrationService {
-  public static readonly OFFICIAL_ROBLOX_SIGNUP_URL = 'https://www.roblox.com/';
+  public static readonly OFFICIAL_ROBLOX_SIGNUP_URL = ROBLOX_SIGNUP_ROOT_URL;
 
   /**
    * Builds a human-supervised registration checklist and preparation package.

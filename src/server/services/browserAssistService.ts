@@ -9,7 +9,12 @@ import tls from 'node:tls';
 import { env } from '../config/env.js';
 import { db, GeneratedAccountDataRecord } from '../db/index.js';
 import { CredentialVault } from '../vault/credentialVault.js';
-import { RegistrationService } from './registrationService.js';
+import {
+  normalizeRobloxSignupUrlMode,
+  RegistrationService,
+  resolveRobloxSignupUrl,
+  RobloxSignupUrlMode,
+} from './registrationService.js';
 import { JobManager } from '../queue/jobManager.js';
 import { GeneratorService, GeneratedCandidateDTO } from './generatorService.js';
 import {
@@ -290,6 +295,7 @@ export interface BatchRegistrationConfig {
   proxyStaticBypassMode?: ProxyStaticBypassMode;
   proxyStaticBypassRules?: string;
   proxyDisableImages?: boolean;
+  signupUrlMode?: RobloxSignupUrlMode;
   autoSplitWindow?: boolean;
   windowSplitMode?: WindowSplitMode;
   workerTimeoutSeconds?: number;
@@ -396,6 +402,7 @@ export class BrowserAssistService {
       staticBypassMode: ProxyStaticBypassMode;
       staticBypassRules: string;
       disableImages: boolean;
+      signupUrlMode: RobloxSignupUrlMode;
     }
   >();
   private static manualHomeRedirectSignals = new Map<number, number>();
@@ -426,6 +433,7 @@ export class BrowserAssistService {
       proxyStaticBypassMode?: ProxyStaticBypassMode;
       proxyStaticBypassRules?: string;
       proxyDisableImages?: boolean;
+      signupUrlMode?: RobloxSignupUrlMode;
     }
   >();
   private static workerMutatedUsernames = new Map<
@@ -2652,6 +2660,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassMode?: ProxyStaticBypassMode;
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
+    signupUrlMode?: RobloxSignupUrlMode;
     tileRect?: WindowRect | null;
     chromeFingerprintUseGeoIp?: boolean;
     chromeFingerprintHeadless?: boolean;
@@ -2701,6 +2710,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           bridge.precheckRobloxAccess({
             maxRotations: 8,
             timeoutMs: 6500,
+            targetPath:
+              normalizeRobloxSignupUrlMode(params.signupUrlMode) === 'CREATE_ACCOUNT'
+                ? '/CreateAccount'
+                : '/',
           }),
           wantGeo ? resolveGeoIpProfileForProxy(bridge.url, 4500).catch(() => null) : Promise.resolve(null),
         ]);
@@ -3352,6 +3365,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       staticBypassRules: config.proxyStaticBypassRules,
       disableImages: config.proxyDisableImages,
     });
+    const signupUrlMode = normalizeRobloxSignupUrlMode(config.signupUrlMode);
     if (browserVariant === 'CHROME_MANUAL' || browserVariant === 'EDGE_MANUAL') {
       const apiBase = `http://127.0.0.1:${env.PORT || 4000}`;
       ensureChromeMainAutofillExtension(apiBase, undefined, {
@@ -3359,6 +3373,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         staticBypassMode: batchStaticPolicy.staticBypassMode,
         staticBypassRules: batchStaticPolicy.staticBypassRules,
         disableImages: batchStaticPolicy.disableImages,
+        signupUrlMode,
       });
     }
     const isFirefoxMainOrManual =
@@ -3514,6 +3529,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         proxyStaticBypassMode: batchStaticPolicy.staticBypassMode,
         proxyStaticBypassRules: batchStaticPolicy.staticBypassRules,
         proxyDisableImages: batchStaticPolicy.disableImages,
+        signupUrlMode,
         autoSplitWindow,
         windowSplitMode,
         workerTimeoutSeconds,
@@ -3729,6 +3745,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           proxyStaticBypassMode: batchStaticPolicy.staticBypassMode,
           proxyStaticBypassRules: batchStaticPolicy.staticBypassRules,
           proxyDisableImages: batchStaticPolicy.disableImages,
+          signupUrlMode,
           timeoutSeconds: workerTimeoutSeconds,
           onDeadline: (deadlineAt) => {
             workerSlot.deadlineAt = deadlineAt;
@@ -4072,6 +4089,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassMode?: ProxyStaticBypassMode;
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
+    signupUrlMode?: RobloxSignupUrlMode;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -4173,6 +4191,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         proxyStaticBypassMode: staticPolicy.staticBypassMode,
         proxyStaticBypassRules: staticPolicy.staticBypassRules,
         proxyDisableImages: staticPolicy.disableImages,
+        signupUrlMode: normalizeRobloxSignupUrlMode(params.signupUrlMode),
         tileRect: params.tileRect ?? null,
         chromeFingerprintUseGeoIp: params.chromeFingerprintUseGeoIp,
         chromeFingerprintHeadless: params.chromeFingerprintHeadless,
@@ -4244,7 +4263,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             ? existingPages[0]
             : await context.newPage();
 
-      await page.goto(RegistrationService.OFFICIAL_ROBLOX_SIGNUP_URL, {
+      await page.goto(resolveRobloxSignupUrl(params.signupUrlMode), {
         waitUntil: 'domcontentloaded',
         timeout: 45000,
       });
@@ -4642,6 +4661,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassMode?: ProxyStaticBypassMode;
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
+    signupUrlMode?: RobloxSignupUrlMode;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -4902,7 +4922,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       }
 
       await page
-        .goto('https://www.roblox.com/', {
+        .goto(resolveRobloxSignupUrl(params.signupUrlMode), {
           waitUntil: 'domcontentloaded',
           timeout: 45_000,
         })
@@ -5084,6 +5104,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassMode?: ProxyStaticBypassMode;
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
+    signupUrlMode?: RobloxSignupUrlMode;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -5108,6 +5129,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const noDebugPort = Boolean(params.chromeManualNoDebugPort);
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
+    const signupUrlMode = normalizeRobloxSignupUrlMode(params.signupUrlMode);
+    const signupUrl = resolveRobloxSignupUrl(signupUrlMode);
     const staticPolicy = normalizeStaticMediaPolicy({
       staticBypassMode: params.proxyStaticBypassMode,
       staticBypassRules: params.proxyStaticBypassRules,
@@ -5143,6 +5166,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         const precheck = await localBridge.precheckRobloxAccess({
           maxRotations: 2,
           timeoutMs: 4000,
+          targetPath: signupUrlMode === 'CREATE_ACCOUNT' ? '/CreateAccount' : '/',
         });
         if (this.stopRequested) {
           return this.updateStatus(candidate.id, {
@@ -5178,7 +5202,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         existing.dataSaver === dataSaver &&
         existing.staticBypassMode === staticPolicy.staticBypassMode &&
         existing.staticBypassRules === staticPolicy.staticBypassRules &&
-        existing.disableImages === staticPolicy.disableImages
+        existing.disableImages === staticPolicy.disableImages &&
+        existing.signupUrlMode === signupUrlMode
     );
 
     if (existing && !canReuseOpenChrome) {
@@ -5211,6 +5236,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       proxyStaticBypassMode: staticPolicy.staticBypassMode,
       proxyStaticBypassRules: staticPolicy.staticBypassRules,
       proxyDisableImages: staticPolicy.disableImages,
+      signupUrlMode,
     });
 
     let activeHandle: OpenedChromeManualHandle;
@@ -5265,12 +5291,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             staticBypassMode: staticPolicy.staticBypassMode,
             staticBypassRules: staticPolicy.staticBypassRules,
             disableImages: staticPolicy.disableImages,
+            signupUrlMode,
           });
           ensureChromeMainAutofillExtension(apiBase, undefined, {
             stripDecorativeMedia: dataSaver,
             staticBypassMode: staticPolicy.staticBypassMode,
             staticBypassRules: staticPolicy.staticBypassRules,
             disableImages: staticPolicy.disableImages,
+            signupUrlMode,
           });
           loadExtensionPaths = Array.from(
             new Set([
@@ -5287,10 +5315,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           `&dataSaver=${dataSaver ? '1' : '0'}` +
           `&sbm=${encodeURIComponent(staticPolicy.staticBypassMode)}` +
           `&sbr=${encodeURIComponent(staticPolicy.staticBypassRules)}` +
-          `&noimg=${staticPolicy.disableImages ? '1' : '0'}`;
+          `&noimg=${staticPolicy.disableImages ? '1' : '0'}` +
+          `&signupMode=${encodeURIComponent(signupUrlMode)}`;
         const bootUrl =
           noDebugPort && autofillMode === 'MAIN_CHROME_RAW'
-            ? 'https://www.roblox.com/'
+            ? signupUrl
             : noDebugPort
               ? `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}${dsQuery}`
               : `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}&bootToken=${bootToken}${dsQuery}`;
@@ -5332,6 +5361,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           staticBypassMode: staticPolicy.staticBypassMode,
           staticBypassRules: staticPolicy.staticBypassRules,
           disableImages: staticPolicy.disableImages,
+          signupUrlMode,
         });
         if ((params.totalWorkers ?? 1) >= 6) {
           await new Promise((r) => setTimeout(r, 150));
@@ -5529,6 +5559,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassMode?: ProxyStaticBypassMode;
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
+    signupUrlMode?: RobloxSignupUrlMode;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -5593,6 +5624,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           localBridge.precheckRobloxAccess({
             maxRotations: 8,
             timeoutMs: 6500,
+            targetPath:
+              normalizeRobloxSignupUrlMode(params.signupUrlMode) === 'CREATE_ACCOUNT'
+                ? '/CreateAccount'
+                : '/',
           }),
           useGeoIp ? resolveGeoIpProfileForProxy(localBridge.url, 4500).catch(() => null) : Promise.resolve(null),
         ]);
@@ -5668,6 +5703,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         proxyStaticBypassMode: staticPolicy.staticBypassMode,
         proxyStaticBypassRules: staticPolicy.staticBypassRules,
         proxyDisableImages: staticPolicy.disableImages,
+        signupUrlMode: normalizeRobloxSignupUrlMode(params.signupUrlMode),
       });
 
       const sessionStart = Date.now();
@@ -5689,7 +5725,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       const handle = openFingerprintChromiumNormally({
         executablePath: fpDet.executablePath!,
         profileDir: fpProfileDir,
-        url: RegistrationService.OFFICIAL_ROBLOX_SIGNUP_URL,
+        url: resolveRobloxSignupUrl(params.signupUrlMode),
         workerId,
         proxyServer: effectiveProxyUrl,
         dataSaver,
@@ -5934,6 +5970,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassMode?: ProxyStaticBypassMode;
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
+    signupUrlMode?: RobloxSignupUrlMode;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -6118,6 +6155,10 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           localBridge.precheckRobloxAccess({
             maxRotations: 8,
             timeoutMs: 6500,
+            targetPath:
+              normalizeRobloxSignupUrlMode(params.signupUrlMode) === 'CREATE_ACCOUNT'
+                ? '/CreateAccount'
+                : '/',
           }),
           exitIpPromise,
         ]);
@@ -6209,6 +6250,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         proxyStaticBypassMode: staticPolicy.staticBypassMode,
         proxyStaticBypassRules: staticPolicy.staticBypassRules,
         proxyDisableImages: staticPolicy.disableImages,
+        signupUrlMode: normalizeRobloxSignupUrlMode(params.signupUrlMode),
       });
 
       this.updateStatus(candidate.id, {
@@ -6231,7 +6273,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       const handle = openFirefoxNormally({
         executablePath: camoufoxBundle?.executablePath || resolvedExecPath!,
         profileDir: profileDirToUse,
-        url: RegistrationService.OFFICIAL_ROBLOX_SIGNUP_URL,
+        url: resolveRobloxSignupUrl(params.signupUrlMode),
         proxyServer: effectiveProxyUrl,
         forceIsolatedInstance: useSyncWorkerProfile,
         dataSaver,
@@ -6634,6 +6676,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassMode?: ProxyStaticBypassMode;
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
+    signupUrlMode?: RobloxSignupUrlMode;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -6727,17 +6770,17 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       });
       this.activeMarionetteSessions.set(candidate.id, session);
 
-      await session.navigate(RegistrationService.OFFICIAL_ROBLOX_SIGNUP_URL);
+      await session.navigate(resolveRobloxSignupUrl(params.signupUrlMode));
 
       // In FIREFOX_MAIN mode, ONLY clear Roblox auth cookies so non-Roblox sites remain logged in
       if (variant === 'FIREFOX_MAIN') {
         const hadRobloxLogin = await session.clearRobloxAuthCookiesOnly().catch(() => false);
         if (hadRobloxLogin) {
-          await session.navigate(RegistrationService.OFFICIAL_ROBLOX_SIGNUP_URL);
+          await session.navigate(resolveRobloxSignupUrl(params.signupUrlMode));
         }
       } else if (clearProfile) {
         await session.deleteAllCookies().catch(() => { });
-        await session.navigate(RegistrationService.OFFICIAL_ROBLOX_SIGNUP_URL);
+        await session.navigate(resolveRobloxSignupUrl(params.signupUrlMode));
       }
 
       const fillPayload = this.normalizeSignupPayload({

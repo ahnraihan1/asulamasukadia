@@ -18,6 +18,7 @@ import {
   ProxyDistributionMode,
   ProxyStaticBypassMode,
   ProxyStickyMode,
+  RobloxSignupUrlMode,
   PurBrowserStatusInfo,
   ChromeExtensionInfo,
   FirefoxProfileInfo,
@@ -190,6 +191,9 @@ export function App() {
   );
   const [proxyDisableImages, setProxyDisableImages] = useState<boolean>(() =>
     Boolean(savedCfg.proxyDisableImages)
+  );
+  const [signupUrlMode, setSignupUrlMode] = useState<RobloxSignupUrlMode>(() =>
+    savedCfg.signupUrlMode === 'CREATE_ACCOUNT' ? 'CREATE_ACCOUNT' : 'ROOT'
   );
   const [proxyOneAccountOneSticky, setProxyOneAccountOneSticky] = useState<boolean>(
     () => savedCfg.proxyOneAccountOneSticky ?? true
@@ -1538,6 +1542,7 @@ export function App() {
           proxyStaticBypassMode,
           proxyStaticBypassRules,
           proxyDisableImages,
+          signupUrlMode,
           proxyOneAccountOneSticky,
           proxyStickyMode,
           proxyDistributionMode,
@@ -1581,6 +1586,7 @@ export function App() {
     proxyStaticBypassMode,
     proxyStaticBypassRules,
     proxyDisableImages,
+    signupUrlMode,
     proxyOneAccountOneSticky,
     proxyStickyMode,
     proxyDistributionMode,
@@ -2636,6 +2642,7 @@ export function App() {
             proxyStaticBypassMode,
             proxyStaticBypassRules,
             proxyDisableImages,
+            signupUrlMode,
             proxyOneAccountOneSticky,
             proxyStickyMode,
             proxyDistributionMode,
@@ -2703,6 +2710,7 @@ export function App() {
           proxyStaticBypassMode,
           proxyStaticBypassRules,
           proxyDisableImages,
+          signupUrlMode,
           proxyOneAccountOneSticky,
           proxyStickyMode,
           proxyDistributionMode,
@@ -3492,6 +3500,8 @@ export function App() {
           setProxyStaticBypassRules={setProxyStaticBypassRules}
           proxyDisableImages={proxyDisableImages}
           setProxyDisableImages={setProxyDisableImages}
+          signupUrlMode={signupUrlMode}
+          setSignupUrlMode={setSignupUrlMode}
           proxyOneAccountOneSticky={proxyOneAccountOneSticky}
           setProxyOneAccountOneSticky={setProxyOneAccountOneSticky}
           proxyStickyMode={proxyStickyMode}

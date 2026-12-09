@@ -15,6 +15,10 @@ import {
   VERIFICATION_EXCLUDED_DOMAINS,
   type ProxyStaticBypassMode,
 } from './localProxyBridge.js';
+import {
+  resolveRobloxSignupUrl,
+  type RobloxSignupUrlMode,
+} from './registrationService.js';
 import { applyWin32WindowRect, win32HelperDaemon, type WindowRect } from './windowTiling.js';
 
 export type ChromeManualAutofillMode = 'RAGE_ADAPTED' | 'MAIN_CHROME_RAW' | 'RAGE_ADAPTED_CLOSE';
@@ -902,6 +906,7 @@ export function ensureChromeMainAutofillExtension(
     staticBypassMode?: ProxyStaticBypassMode;
     staticBypassRules?: string;
     disableImages?: boolean;
+    signupUrlMode?: RobloxSignupUrlMode;
   }
 ): string {
   const validWorkerId =
@@ -910,6 +915,7 @@ export function ensureChromeMainAutofillExtension(
   const cleanBase = apiBaseUrl.replace(/\/+$/, '');
   const stripDecorativeMedia = options?.stripDecorativeMedia ?? true;
   const initialStaticPolicy = normalizeStaticMediaPolicy(options);
+  const initialSignupUrl = resolveRobloxSignupUrl(options?.signupUrlMode);
   const rulesJson = stripDecorativeMedia ? buildChromeMainDataSaverRulesJson() : '';
 
   const manifestObj: Record<string, unknown> = {
@@ -917,7 +923,7 @@ export function ensureChromeMainAutofillExtension(
     name: validWorkerId
       ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
       : 'Roblox Form Autofill — RAGE Chrome Utama',
-    version: '2.1.1',
+    version: '2.1.2',
     description:
       'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Dinamis, Static Bypass Policy & Disable Images.',
     permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
@@ -1032,6 +1038,15 @@ export function ensureChromeMainAutofillExtension(
         });
       } catch {}
     }
+    const smParam = params.get('signupMode');
+    if (smParam === 'ROOT' || smParam === 'CREATE_ACCOUNT') {
+      try {
+        chrome.runtime.sendMessage({
+          type: 'rage-set-signup-url',
+          signupUrlMode: smParam,
+        });
+      } catch {}
+    }
     // Bersihkan HANYA cookie sesi lokal Roblox di worker ini (tanpa logout server & tanpa hapus History),
     // supaya jika Chrome Utama sedang login akun pribadi, worker tetap mulai dari halaman Sign Up yang bersih
     // dan akun pribadi di Chrome Utama tidak terganggu sama sekali.
@@ -1139,6 +1154,21 @@ const API_BASE_URL = ${JSON.stringify(cleanBase)};
 const PINNED_WORKER_ID = ${validWorkerId !== null ? String(validWorkerId) : 'null'};
 const HOME_REDIRECT_REGEX = ${JSON.stringify(homeRedirectRegex)};
 const INITIAL_STATIC_MEDIA_POLICY = ${JSON.stringify(initialStaticPolicy)};
+const INITIAL_SIGNUP_URL = ${JSON.stringify(initialSignupUrl)};
+let activeSignupUrl = INITIAL_SIGNUP_URL;
+function resolveSignupUrlBg(mode) {
+  return mode === 'CREATE_ACCOUNT' ? 'https://www.roblox.com/CreateAccount' : 'https://www.roblox.com/';
+}
+async function syncSignupUrlMode(mode) {
+  if (mode !== 'ROOT' && mode !== 'CREATE_ACCOUNT') return;
+  const nextUrl = resolveSignupUrlBg(mode);
+  if (activeSignupUrl === nextUrl) return;
+  activeSignupUrl = nextUrl;
+  try {
+    await chrome.storage.local.set({ rageSignupUrl: nextUrl });
+  } catch {}
+}
+void chrome.storage.local.set({ rageSignupUrl: INITIAL_SIGNUP_URL }).catch(() => {});
 const VERIFICATION_EXCLUDED_DOMAINS = ${JSON.stringify(['localhost', '127.0.0.1', ...VERIFICATION_EXCLUDED_DOMAINS])};
 const TRANSPARENT_1X1_GIF_URL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const STATIC_MEDIA_RULE_IDS = Array.from({ length: 40 }, (_, i) => 9010 + i);
@@ -1390,6 +1420,9 @@ async function fetchActiveRageTarget() {
       disableImages: res.json.data.proxyDisableImages,
     });
   }
+  if (res.json.data.signupUrlMode === 'ROOT' || res.json.data.signupUrlMode === 'CREATE_ACCOUNT') {
+    void syncSignupUrlMode(res.json.data.signupUrlMode);
+  }
   return { workerId: wid, target: res.json.data };
 }
 
@@ -1586,6 +1619,13 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     return true;
   }
 
+  if (message.type === 'rage-set-signup-url') {
+    syncSignupUrlMode(message.signupUrlMode)
+      .then(() => reply({ ok: true, url: activeSignupUrl }))
+      .catch(() => reply({ ok: false }));
+    return true;
+  }
+
   if (message.type === 'rage-bind-worker') {
     const wid = Number(message.workerId || 0);
     if (Number.isInteger(wid) && wid > 0) {
@@ -1767,7 +1807,7 @@ if (chrome.cookies && chrome.cookies.onChanged) {
               const targetTab =
                 tabs.find((t) => /roblox\\.com|about:blank/i.test(String(t.url || ''))) || tabs[0];
               if (targetTab && targetTab.id) {
-                await chrome.tabs.update(targetTab.id, { url: 'https://www.roblox.com/' });
+                await chrome.tabs.update(targetTab.id, { url: activeSignupUrl || INITIAL_SIGNUP_URL });
               }
             } catch {}
           }
@@ -2661,6 +2701,16 @@ if (chrome.cookies && chrome.cookies.onChanged) {
 `;
 
   const resultTrackerJs = `(() => {
+  const DEFAULT_SIGNUP_URL = ${JSON.stringify(initialSignupUrl)};
+  async function getConfiguredSignupUrl() {
+    try {
+      const st = await chrome.storage.local.get('rageSignupUrl');
+      if (st && (st.rageSignupUrl === 'https://www.roblox.com/' || st.rageSignupUrl === 'https://www.roblox.com/CreateAccount')) {
+        return st.rageSignupUrl;
+      }
+    } catch {}
+    return DEFAULT_SIGNUP_URL;
+  }
   'use strict';
   if (/(?:^|\\.)roblox\\.cn$/i.test(location.hostname)) return;
 
@@ -2712,7 +2762,7 @@ if (chrome.cookies && chrome.cookies.onChanged) {
         clearInterval(timer);
         if (result.continueLoop) {
           notice('Akun ' + (result.username || '') + ' tersimpan ke RAGE! Sesi lokal dibersihkan (tanpa logout server), lanjut akun berikutnya...');
-          setTimeout(() => location.assign('https://www.roblox.com/'), 600);
+          setTimeout(() => { void getConfiguredSignupUrl().then((u) => location.assign(u)); }, 600);
         } else {
           notice('Akun ' + (result.username || '') + ' tersimpan ke RAGE! Sesi lokal dibersihkan. Batch selesai / menunggu target baru.');
         }
@@ -2944,7 +2994,7 @@ if (chrome.cookies && chrome.cookies.onChanged) {
       if (nextCid && nextCid !== activeCid) {
         stopped = true;
         await chrome.runtime.sendMessage({ type: 'rage-clear-session' }).catch(() => {});
-        location.assign('https://www.roblox.com/');
+        location.assign(await getConfiguredSignupUrl());
       }
     } catch {}
   }, 2200);
@@ -3016,7 +3066,12 @@ document.getElementById('reload-signup').addEventListener('click', async () => {
   await chrome.runtime.sendMessage({ type: 'rage-clear-session' }).catch(() => {});
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab && tab.id) {
-    chrome.tabs.update(tab.id, { url: 'https://www.roblox.com/' });
+    const st = await chrome.storage.local.get('rageSignupUrl').catch(() => ({}));
+    const targetUrl =
+      st && (st.rageSignupUrl === 'https://www.roblox.com/' || st.rageSignupUrl === 'https://www.roblox.com/CreateAccount')
+        ? st.rageSignupUrl
+        : ${JSON.stringify(initialSignupUrl)};
+    chrome.tabs.update(tab.id, { url: targetUrl });
   }
 });
 `;

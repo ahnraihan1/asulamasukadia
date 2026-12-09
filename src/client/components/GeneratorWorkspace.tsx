@@ -37,6 +37,7 @@ import {
   ProxyDistributionMode,
   ProxyStaticBypassMode,
   ProxyStickyMode,
+  RobloxSignupUrlMode,
   PurBrowserStatusInfo,
   RemoteWorkerNode,
 } from '../api.js';
@@ -152,6 +153,8 @@ interface GeneratorWorkspaceProps {
   setProxyStaticBypassRules: (v: string) => void;
   proxyDisableImages: boolean;
   setProxyDisableImages: (v: boolean) => void;
+  signupUrlMode: RobloxSignupUrlMode;
+  setSignupUrlMode: (v: RobloxSignupUrlMode) => void;
   proxyOneAccountOneSticky: boolean;
   setProxyOneAccountOneSticky: (v: boolean) => void;
   proxyStickyMode: ProxyStickyMode;
@@ -297,6 +300,8 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setProxyStaticBypassRules,
     proxyDisableImages,
     setProxyDisableImages,
+    signupUrlMode,
+    setSignupUrlMode,
     proxyOneAccountOneSticky,
     setProxyOneAccountOneSticky,
     proxyStickyMode,
@@ -855,6 +860,53 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     )}
                     <span>{resettingWorkerProfiles ? 'Membersihkan...' : 'Bersihkan Profil Worker'}</span>
                   </button>
+                </div>
+
+                {/* Pilihan URL Tujuan Registrasi Roblox (Berlaku di Semua Mode Browser) */}
+                <div className="rounded-xl border border-zinc-800 bg-zinc-950/75 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-mono font-semibold text-zinc-200 flex items-center gap-1.5">
+                      <Globe className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                      <span>URL Tujuan Halaman Registrasi</span>
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
+                      {signupUrlMode === 'CREATE_ACCOUNT'
+                        ? 'Membuka langsung https://www.roblox.com/CreateAccount'
+                        : 'Membuka halaman utama https://www.roblox.com/ (Sign Up landing)'}
+                    </div>
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label="URL Tujuan Halaman Registrasi"
+                    className="inline-flex shrink-0 rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 font-mono text-[11px]"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={signupUrlMode === 'ROOT'}
+                      onClick={() => setSignupUrlMode('ROOT')}
+                      className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+                        signupUrlMode === 'ROOT'
+                          ? 'bg-emerald-500 text-zinc-950 font-semibold'
+                          : 'text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      roblox.com/
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={signupUrlMode === 'CREATE_ACCOUNT'}
+                      onClick={() => setSignupUrlMode('CREATE_ACCOUNT')}
+                      className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+                        signupUrlMode === 'CREATE_ACCOUNT'
+                          ? 'bg-emerald-500 text-zinc-950 font-semibold'
+                          : 'text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      /CreateAccount
+                    </button>
+                  </div>
                 </div>
 
                 {/* Fingerprint Chromium (adryfish/fingerprint-chromium C++ Stealth) Panel */}

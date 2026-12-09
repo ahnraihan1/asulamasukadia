@@ -341,6 +341,7 @@ export interface WorkerSlotStatus {
 export type ProxyDistributionMode = 'WORKER_GROUP' | 'RANDOM';
 export type ProxyStickyMode = 'SESSION_ID' | 'STICKY_PORT';
 export type ProxyStaticBypassMode = 'OFF' | 'AUTO' | 'MANUAL' | 'DATA_SAVER';
+export type RobloxSignupUrlMode = 'ROOT' | 'CREATE_ACCOUNT';
 
 export interface BatchFailureBreakdown {
   chinaRedirect: number;
