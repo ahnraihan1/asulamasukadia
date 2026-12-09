@@ -6411,6 +6411,8 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         startPurBrowserProfile,
         stopPurBrowserProfile,
         deletePurBrowserProfile,
+        extractWritablePurProfileSettings,
+        loadPurBrowserTemplateSettings,
         resolvePurBrowserProfileByQuery,
         updatePurBrowserProfile,
         normalizePurBrowserApiUrl,
@@ -6453,6 +6455,37 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
                     { id: 'pur_prof_01', name: 'Profile 1', group_id: 'Main' },
                     { id: 'pur_prof_10', name: 'Profile 10', group_id: 'Main', serial_number: 10 },
                   ],
+                },
+              })
+            );
+            return;
+          }
+          if (url === '/api/v1/profiles/pur_prof_01' && req.method === 'GET') {
+            res.end(
+              JSON.stringify({
+                success: true,
+                data: {
+                  id: 'pur_prof_01',
+                  name: 'Profile 1',
+                  group_id: 'Default',
+                  browser: { name: 'chrome', version: '156' },
+                  engine_version: '156.0.8078.12',
+                  startup_urls: '',
+                  fingerprint: {
+                    seed: 1918506015,
+                    os_type: 2,
+                    webrtc_mode: 1,
+                    fixed_webrtc_public_ip: '',
+                    canvas_mode: 1,
+                    webgl_image_mode: 1,
+                    audio_mode: 1,
+                    client_rect_mode: 1,
+                    geolocation_mode: 3,
+                    timezone_base_on_ip: true,
+                    timezone: 'Auto (theo proxy)',
+                    fixed_language: 'en-US',
+                    custom_user_agent: '',
+                  },
                 },
               })
             );
@@ -6542,13 +6575,38 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
           )
         ).toBe(true);
 
+        const tplLoaded = await loadPurBrowserTemplateSettings({
+          apiBaseUrl,
+          apiToken,
+          templateQuery: 'Profile 1',
+        });
+        expect(tplLoaded.sourceProfileName).toBe('Profile 1');
+        expect(tplLoaded.settings.os_type).toBe(2);
+        expect(tplLoaded.settings.engine_version).toBe('156.0.8078.12');
+        expect(tplLoaded.settings.browser_version).toBe('156');
+        expect(tplLoaded.settings.webrtc_mode).toBe(1);
+        expect(tplLoaded.settings.geolocation_mode).toBe(3);
+        expect(tplLoaded.settings.timezone_base_on_ip).toBe(true);
+        expect(tplLoaded.settings.timezone).toBeUndefined();
+        expect(tplLoaded.settings.fixed_language).toBe('en-US');
+        expect(tplLoaded.settings.canvas_mode).toBe(1);
+        expect((tplLoaded.settings as Record<string, unknown>).seed).toBeUndefined();
+        expect(extractWritablePurProfileSettings({ fingerprint: { os_type: 3 } }).os_type).toBe(3);
+
         const created = await createPurBrowserProfile({
           apiBaseUrl,
           apiToken,
           name: 'RAGE-W1-TestUser',
           rawProxy: '127.0.0.1:51234',
+          templateSettings: tplLoaded.settings,
         });
         expect(created.id).toBe('pur_prof_99');
+        const createCall = seenCalls.find((c) => c.url === '/api/v1/profiles/create');
+        const createPayload = JSON.parse(createCall?.body || '{}');
+        expect(createPayload.os_type).toBe(2);
+        expect(createPayload.engine_version).toBe('156.0.8078.12');
+        expect(createPayload.geolocation_mode).toBe(3);
+        expect(createPayload.fixed_language).toBe('en-US');
 
         const started = await startPurBrowserProfile({
           apiBaseUrl,

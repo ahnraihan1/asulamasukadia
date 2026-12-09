@@ -118,6 +118,7 @@ import {
   createPurBrowserProfile,
   DEFAULT_PUR_BROWSER_API_URL,
   deletePurBrowserProfile,
+  loadPurBrowserTemplateSettings,
   normalizePurBrowserApiUrl,
   PurBrowserStatusInfo,
   resolvePurBrowserProfileByQuery,
@@ -4645,6 +4646,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           }).catch(() => {});
         }
       } else {
+        const tplLoaded = await loadPurBrowserTemplateSettings({
+          apiBaseUrl,
+          apiToken,
+          templateQuery: 'Profile 1',
+        });
         this.updateStatus(candidate.id, {
           candidateId: candidate.id,
           candidateUsername: candidate.candidate_username,
@@ -4652,7 +4658,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           browserVariant: 'PUR_BROWSER',
           proxyUsed: proxy ? proxy.display : null,
           status: 'LAUNCHING',
-          message: `Worker #${workerId}: Membuat & menjalankan profil PUR Browser (${apiBaseUrl})...`,
+          message: `Worker #${workerId}: Membuat & menjalankan profil PUR Browser (${tplLoaded.sourceProfileName ? `template: ${tplLoaded.sourceProfileName}` : 'setting default Profile 1'})...`,
         });
 
         const created = await createPurBrowserProfile({
@@ -4660,9 +4666,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           apiToken,
           name: `RAGE-W${workerId}-${candidate.candidate_username}`.slice(0, 60),
           rawProxy: rawProxyForPur,
-          osType: 1,
           note: `RAGE Worker #${workerId}`,
           tags: ['rage'],
+          templateSettings: tplLoaded.settings,
         });
         activeProfileId = created.id;
         activeProfileLabel = created.name || created.id;

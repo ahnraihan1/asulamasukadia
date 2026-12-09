@@ -16,6 +16,47 @@ export interface PurBrowserEnvelope<T = unknown> {
   warnings?: string[];
 }
 
+export interface PurBrowserProfileSettings {
+  group_id?: string;
+  engine_version?: string;
+  browser_version?: string;
+  os_type?: 1 | 2 | 3 | 4 | 5;
+  startup_urls?: string;
+  webrtc_mode?: number;
+  fixed_webrtc_public_ip?: string;
+  geolocation_mode?: number;
+  timezone_base_on_ip?: boolean;
+  timezone?: string;
+  is_language_base_on_ip?: boolean;
+  fixed_language?: string;
+  custom_user_agent?: string;
+  canvas_mode?: number;
+  webgl_image_mode?: number;
+  audio_mode?: number;
+  client_rect_mode?: number;
+}
+
+/**
+ * Nilai default bawaan sesuai settingan Profile 1 (Software, Connections, & Hardware)
+ * yang dipakai bila profil acuan `Profile 1` tidak ditemukan di PUR Browser.
+ * (`engine_version` sengaja tidak dipaksa pada fallback agar tidak memicu `engine_not_installed` di VPS dengan versi core berbeda.)
+ */
+export const DEFAULT_PUR_PROFILE_SETTINGS: PurBrowserProfileSettings = {
+  group_id: 'Default',
+  os_type: 2, // macOS Intel (sesuai Profile 1)
+  startup_urls: '',
+  webrtc_mode: 1, // IP-based
+  fixed_webrtc_public_ip: '',
+  geolocation_mode: 3, // Disabled
+  timezone_base_on_ip: true,
+  fixed_language: 'en-US',
+  canvas_mode: 1, // Noise
+  webgl_image_mode: 1, // Noise
+  audio_mode: 1, // Noise
+  client_rect_mode: 1, // Noise
+  custom_user_agent: '',
+};
+
 export interface PurBrowserProfileSummary {
   id: string;
   name: string;
@@ -265,6 +306,150 @@ export async function resolvePurBrowserProfileByQuery(
   return { match: null, availableSample: allProfiles.slice(0, 10) };
 }
 
+export async function getPurBrowserProfileDetail(
+  params: PurBrowserClientOptions & { profileId: string }
+): Promise<Record<string, unknown> | null> {
+  const encId = encodeURIComponent(params.profileId);
+  const res = await purApiRequest<Record<string, unknown>>('GET', `/api/v1/profiles/${encId}`, {
+    ...params,
+    timeoutMs: params.timeoutMs ?? 6000,
+  });
+  return res.data && typeof res.data === 'object' ? res.data : null;
+}
+
+/**
+ * Mengekstrak hanya field tulis resmi (sesuai dokumentasi PUR Browser Local API v1)
+ * dari respons `GET /api/v1/profiles/{id}` agar aman dikirim ke `POST /api/v1/profiles/create`.
+ * Tidak menyalin `id`, `name`, `raw_proxy`, `seed`, `effective`, metadata read-only, maupun field sensitif lain.
+ */
+export function extractWritablePurProfileSettings(
+  detail: Record<string, unknown>
+): PurBrowserProfileSettings {
+  const fp =
+    detail.fingerprint && typeof detail.fingerprint === 'object'
+      ? (detail.fingerprint as Record<string, unknown>)
+      : {};
+  const browser =
+    detail.browser && typeof detail.browser === 'object'
+      ? (detail.browser as Record<string, unknown>)
+      : {};
+  const out: PurBrowserProfileSettings = {};
+
+  if (typeof detail.group_id === 'string' && detail.group_id.trim()) {
+    out.group_id = detail.group_id.trim();
+  }
+  if (typeof detail.engine_version === 'string' && detail.engine_version.trim()) {
+    out.engine_version = detail.engine_version.trim();
+  }
+  const browserVer =
+    typeof detail.browser_version === 'string'
+      ? detail.browser_version.trim()
+      : typeof browser.version === 'string'
+        ? browser.version.trim()
+        : '';
+  if (browserVer) {
+    out.browser_version = browserVer;
+  }
+  const rawOs = Number(fp.os_type ?? detail.os_type ?? NaN);
+  if (rawOs === 1 || rawOs === 2 || rawOs === 3 || rawOs === 4 || rawOs === 5) {
+    out.os_type = rawOs;
+  }
+  if (typeof detail.startup_urls === 'string') {
+    out.startup_urls = detail.startup_urls;
+  }
+
+  for (const numKey of [
+    'webrtc_mode',
+    'geolocation_mode',
+    'canvas_mode',
+    'webgl_image_mode',
+    'audio_mode',
+    'client_rect_mode',
+  ] as const) {
+    const val = Number(fp[numKey] ?? detail[numKey] ?? NaN);
+    if (Number.isInteger(val) && val > 0) {
+      out[numKey] = val;
+    }
+  }
+
+  const fixedWebrtcIp = fp.fixed_webrtc_public_ip ?? detail.fixed_webrtc_public_ip;
+  if (typeof fixedWebrtcIp === 'string') {
+    out.fixed_webrtc_public_ip = fixedWebrtcIp;
+  }
+
+  const tzBaseOnIp = fp.timezone_base_on_ip ?? detail.timezone_base_on_ip;
+  if (typeof tzBaseOnIp === 'boolean') {
+    out.timezone_base_on_ip = tzBaseOnIp;
+  }
+  const tz = fp.timezone ?? detail.timezone;
+  if (
+    typeof tz === 'string' &&
+    tz.trim() &&
+    out.timezone_base_on_ip === false &&
+    !/^auto\b/i.test(tz.trim())
+  ) {
+    out.timezone = tz.trim();
+  }
+
+  const langBaseOnIp = fp.is_language_base_on_ip ?? detail.is_language_base_on_ip;
+  if (typeof langBaseOnIp === 'boolean') {
+    out.is_language_base_on_ip = langBaseOnIp;
+  }
+  const fixedLang = fp.fixed_language ?? detail.fixed_language;
+  if (typeof fixedLang === 'string' && fixedLang.trim()) {
+    out.fixed_language = fixedLang.trim();
+  }
+
+  const customUa = fp.custom_user_agent ?? detail.custom_user_agent;
+  if (typeof customUa === 'string') {
+    out.custom_user_agent = customUa;
+  }
+
+  return out;
+}
+
+/**
+ * Membaca settingan dari profil acuan (default: `Profile 1`) via Local API.
+ * Jika tidak ditemukan atau gagal dibaca, otomatis jatuh kembali ke `DEFAULT_PUR_PROFILE_SETTINGS`.
+ */
+export async function loadPurBrowserTemplateSettings(
+  params: PurBrowserClientOptions & { templateQuery?: string } = {}
+): Promise<{
+  settings: PurBrowserProfileSettings;
+  sourceProfileName: string | null;
+}> {
+  const query = (params.templateQuery || 'Profile 1').trim();
+  try {
+    const resolved = await resolvePurBrowserProfileByQuery({
+      apiBaseUrl: params.apiBaseUrl,
+      apiToken: params.apiToken,
+      timeoutMs: params.timeoutMs ?? 5000,
+      query,
+    });
+    if (resolved.match) {
+      const detail = await getPurBrowserProfileDetail({
+        apiBaseUrl: params.apiBaseUrl,
+        apiToken: params.apiToken,
+        timeoutMs: params.timeoutMs ?? 5000,
+        profileId: resolved.match.id,
+      });
+      if (detail) {
+        const extracted = extractWritablePurProfileSettings(detail);
+        return {
+          settings: { ...DEFAULT_PUR_PROFILE_SETTINGS, ...extracted },
+          sourceProfileName: resolved.match.name,
+        };
+      }
+    }
+  } catch {
+    // fallback ke DEFAULT_PUR_PROFILE_SETTINGS
+  }
+  return {
+    settings: { ...DEFAULT_PUR_PROFILE_SETTINGS },
+    sourceProfileName: null,
+  };
+}
+
 export async function updatePurBrowserProfile(
   params: PurBrowserClientOptions & {
     profileId: string;
@@ -359,11 +544,14 @@ export async function createPurBrowserProfile(
     tags?: string[];
     groupId?: string;
     startupUrls?: string;
+    templateSettings?: PurBrowserProfileSettings;
   }
 ): Promise<{ id: string; name: string; engineWarning?: string }> {
+  const tpl = params.templateSettings ?? {};
   const body: Record<string, unknown> = {
+    ...tpl,
     name: params.name,
-    os_type: params.osType ?? 1, // 1 = Windows
+    os_type: params.osType ?? tpl.os_type ?? DEFAULT_PUR_PROFILE_SETTINGS.os_type ?? 2,
   };
   if (params.rawProxy !== undefined) {
     body.raw_proxy = params.rawProxy;
@@ -371,7 +559,7 @@ export async function createPurBrowserProfile(
   if (params.note) body.note = params.note;
   if (params.tags && params.tags.length > 0) body.tags = params.tags;
   if (params.groupId) body.group_id = params.groupId;
-  if (params.startupUrls) body.startup_urls = params.startupUrls;
+  if (params.startupUrls !== undefined) body.startup_urls = params.startupUrls;
 
   const res = await purApiRequest<{
     id?: string;
