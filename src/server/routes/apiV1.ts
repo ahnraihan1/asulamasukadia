@@ -1256,8 +1256,8 @@ apiV1Router.get(
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     const redirectScript = bootToken
-      ? `<script>(function(){var target='https://www.roblox.com/CreateAccount';var done=false;function go(){if(done)return;done=true;var s=document.getElementById('boot-msg');if(s){s.textContent='Ekstensi siap! Menghubungkan ke https://www.roblox.com/CreateAccount (lewat proxy)...';}location.replace(target);}var fallback=setTimeout(go,3000);function poll(){if(done)return;fetch('/api/v1/registration/chrome-main-boot?checkReady=1&bootToken=${bootToken}',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){if(j&&j.data&&j.data.ready){clearTimeout(fallback);setTimeout(go,80);}else{setTimeout(poll,100);}}).catch(function(){setTimeout(poll,180);});}poll();})();</script>`
-      : `<script>setTimeout(function(){location.replace('https://www.roblox.com/CreateAccount');},60);</script>`;
+      ? `<script>(function(){var target='https://www.roblox.com/';var done=false;function go(){if(done)return;done=true;var s=document.getElementById('boot-msg');if(s){s.textContent='Ekstensi siap! Menghubungkan ke https://www.roblox.com/ (lewat proxy)...';}location.replace(target);}var fallback=setTimeout(go,3000);function poll(){if(done)return;fetch('/api/v1/registration/chrome-main-boot?checkReady=1&bootToken=${bootToken}',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){if(j&&j.data&&j.data.ready){clearTimeout(fallback);setTimeout(go,80);}else{setTimeout(poll,100);}}).catch(function(){setTimeout(poll,180);});}poll();})();</script>`
+      : `<script>setTimeout(function(){location.replace('https://www.roblox.com/');},60);</script>`;
     res.send(
       `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="rage-worker-id" content="${workerId}"><title>RAGE Chrome Worker #${workerId}</title></head>` +
         `<body style="background:#0b0b12;color:#e2e8f0;font:13px monospace;padding:20px"><div id="boot-msg">Menyiapkan ekstensi autofill RAGE Google Chrome Utama Worker #${workerId}...</div>` +

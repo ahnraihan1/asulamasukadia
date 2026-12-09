@@ -317,7 +317,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       for (let i = 0; i < candidates.length; i++) {
         const c = candidates[i];
         const pkg = RegistrationService.getPreparationPackage(c.id);
-        expect(pkg.officialRegistrationUrl).toBe('https://www.roblox.com/CreateAccount');
+        expect(pkg.officialRegistrationUrl).toBe('https://www.roblox.com/');
         expect(pkg.generatedPasswordForHumanCopy?.length).toBeGreaterThanOrEqual(12);
 
         RegistrationService.confirmRegistration(c.id, {
@@ -6276,9 +6276,8 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(autoCode).toContain('signup-v2-add-auth-method-panel');
         expect(trackerCode).toContain('autoClickSignup');
         expect(trackerCode).toContain('isV2Submitted');
-        expect(trackerCode).toContain("location.assign('https://www.roblox.com/CreateAccount')");
-        expect(signupHomeCode).not.toContain("location.replace('https://www.roblox.com/')");
-        expect(signupHomeCode).toContain("location.replace('https://www.roblox.com/CreateAccount')");
+        expect(trackerCode).toContain("location.assign('https://www.roblox.com/')");
+        expect(signupHomeCode).not.toContain("location.replace('https://www.roblox.com/CreateAccount')");
 
         expect(() => new Function('chrome', 'fetch', 'AbortController', bgCode)).not.toThrow();
         expect(() => new Function('chrome', autoCode)).not.toThrow();
@@ -6293,7 +6292,8 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       const bootRes = await request(app).get('/api/v1/registration/chrome-main-boot?workerId=4');
       expect(bootRes.status).toBe(200);
       expect(bootRes.headers['set-cookie']?.some((c: string) => c.includes('rage_worker_id=4'))).toBe(true);
-      expect(bootRes.text).toContain('https://www.roblox.com/CreateAccount');
+      expect(bootRes.text).toContain('https://www.roblox.com/');
+      expect(bootRes.text).not.toContain('https://www.roblox.com/CreateAccount');
 
       const bootToken = registerChromeMainBootToken();
       const pendingRes = await request(app).get(
@@ -6739,7 +6739,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       const chromeManifest = JSON.parse(fs.readFileSync(path.join(chromeDir, 'manifest.json'), 'utf8'));
       const chromeBg = fs.readFileSync(path.join(chromeDir, 'background.js'), 'utf8');
       const chromeBoot = fs.readFileSync(path.join(chromeDir, 'boot-capture.js'), 'utf8');
-      expect(chromeManifest.version).toBe('2.1.0');
+      expect(chromeManifest.version).toBe('2.1.1');
       expect(chromeBg).toContain('syncStaticMediaRules');
       expect(chromeBg).toContain('rage-set-media-policy');
       expect(chromeBoot).toContain("params.get('noimg')");

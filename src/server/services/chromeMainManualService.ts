@@ -917,7 +917,7 @@ export function ensureChromeMainAutofillExtension(
     name: validWorkerId
       ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
       : 'Roblox Form Autofill — RAGE Chrome Utama',
-    version: '2.1.0',
+    version: '2.1.1',
     description:
       'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Dinamis, Static Bypass Policy & Disable Images.',
     permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
@@ -1044,28 +1044,7 @@ export function ensureChromeMainAutofillExtension(
 
   const signupHomeJs = `(() => {
   'use strict';
-  // JANGAN pernah me-redirect /CreateAccount kembali ke / (mencegah stuck di roblox.com/).
-  // Sebaliknya, bila browser mendarat di root landing page https://www.roblox.com/ tanpa form signup,
-  // arahkan otomatis ke https://www.roblox.com/CreateAccount (dengan proteksi anti-loop 15 detik).
-  if (!/^\\/(?:[a-z]{2}(?:-[a-z0-9]{2,6})?\\/)?$/i.test(location.pathname)) return;
-  const key = 'rage-chrome-autofill:last-createaccount-redirect';
-  const lastRedirect = Number(sessionStorage.getItem(key) || 0);
-  if (Date.now() - lastRedirect < 15000) return;
-
-  setTimeout(() => {
-    try {
-      if (!/^\\/(?:[a-z]{2}(?:-[a-z0-9]{2,6})?\\/)?$/i.test(location.pathname)) return;
-      if (
-        document.getElementById('signup-username') ||
-        document.getElementById('YearDropdown') ||
-        document.querySelector('input[name="signupUsername"], form[data-testid="signup-form-v2"]')
-      ) {
-        return;
-      }
-      sessionStorage.setItem(key, String(Date.now()));
-      location.replace('https://www.roblox.com/CreateAccount');
-    } catch {}
-  }, 2200);
+  // Halaman utama https://www.roblox.com/ dibuka langsung tanpa redirect ke /CreateAccount.
 })();
 `;
 
@@ -1788,7 +1767,7 @@ if (chrome.cookies && chrome.cookies.onChanged) {
               const targetTab =
                 tabs.find((t) => /roblox\\.com|about:blank/i.test(String(t.url || ''))) || tabs[0];
               if (targetTab && targetTab.id) {
-                await chrome.tabs.update(targetTab.id, { url: 'https://www.roblox.com/CreateAccount' });
+                await chrome.tabs.update(targetTab.id, { url: 'https://www.roblox.com/' });
               }
             } catch {}
           }
@@ -2733,7 +2712,7 @@ if (chrome.cookies && chrome.cookies.onChanged) {
         clearInterval(timer);
         if (result.continueLoop) {
           notice('Akun ' + (result.username || '') + ' tersimpan ke RAGE! Sesi lokal dibersihkan (tanpa logout server), lanjut akun berikutnya...');
-          setTimeout(() => location.assign('https://www.roblox.com/CreateAccount'), 600);
+          setTimeout(() => location.assign('https://www.roblox.com/'), 600);
         } else {
           notice('Akun ' + (result.username || '') + ' tersimpan ke RAGE! Sesi lokal dibersihkan. Batch selesai / menunggu target baru.');
         }
@@ -2965,7 +2944,7 @@ if (chrome.cookies && chrome.cookies.onChanged) {
       if (nextCid && nextCid !== activeCid) {
         stopped = true;
         await chrome.runtime.sendMessage({ type: 'rage-clear-session' }).catch(() => {});
-        location.assign('https://www.roblox.com/CreateAccount');
+        location.assign('https://www.roblox.com/');
       }
     } catch {}
   }, 2200);
@@ -3037,7 +3016,7 @@ document.getElementById('reload-signup').addEventListener('click', async () => {
   await chrome.runtime.sendMessage({ type: 'rage-clear-session' }).catch(() => {});
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab && tab.id) {
-    chrome.tabs.update(tab.id, { url: 'https://www.roblox.com/CreateAccount' });
+    chrome.tabs.update(tab.id, { url: 'https://www.roblox.com/' });
   }
 });
 `;

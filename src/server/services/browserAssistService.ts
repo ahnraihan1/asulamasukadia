@@ -3969,7 +3969,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       candidateUsername: candidate.candidate_username,
       browserVariant,
       status: 'LAUNCHING',
-      message: `Membuka ${browserVariant} (Isolated Worker Profile) menuju https://www.roblox.com/CreateAccount...`,
+      message: `Membuka ${browserVariant} (Isolated Worker Profile) menuju https://www.roblox.com/...`,
       robloxUserId: null,
       robloxUsername: null,
       accountId: null,
@@ -4902,7 +4902,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       }
 
       await page
-        .goto('https://www.roblox.com/CreateAccount', {
+        .goto('https://www.roblox.com/', {
           waitUntil: 'domcontentloaded',
           timeout: 45_000,
         })
@@ -5290,7 +5290,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           `&noimg=${staticPolicy.disableImages ? '1' : '0'}`;
         const bootUrl =
           noDebugPort && autofillMode === 'MAIN_CHROME_RAW'
-            ? 'https://www.roblox.com/CreateAccount'
+            ? 'https://www.roblox.com/'
             : noDebugPort
               ? `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}${dsQuery}`
               : `${apiBase}/api/v1/registration/chrome-main-boot?workerId=${workerId}&bootToken=${bootToken}${dsQuery}`;

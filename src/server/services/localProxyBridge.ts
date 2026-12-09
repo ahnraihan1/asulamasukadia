@@ -1223,7 +1223,7 @@ export class LocalProxyBridge {
   }): Promise<{ ok: boolean; rotated: number; reason?: string }> {
     const targetHost = options?.targetHost ?? 'www.roblox.com';
     const targetPort = options?.targetPort ?? 443;
-    const targetPath = options?.targetPath ?? '/CreateAccount';
+    const targetPath = options?.targetPath ?? '/';
     const useTls = options?.useTls ?? true;
     const timeoutMs = options?.timeoutMs ?? 6500;
 

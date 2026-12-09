@@ -41,7 +41,7 @@ export interface RegistrationEventDTO {
 }
 
 export class RegistrationService {
-  public static readonly OFFICIAL_ROBLOX_SIGNUP_URL = 'https://www.roblox.com/CreateAccount';
+  public static readonly OFFICIAL_ROBLOX_SIGNUP_URL = 'https://www.roblox.com/';
 
   /**
    * Builds a human-supervised registration checklist and preparation package.
@@ -80,7 +80,7 @@ export class RegistrationService {
         {
           step: 1,
           title: 'Open Official Roblox Registration Page',
-          description: 'Open https://www.roblox.com/CreateAccount in an authorized browser session.',
+          description: 'Open https://www.roblox.com/ in an authorized browser session.',
           required: true,
         },
         {
