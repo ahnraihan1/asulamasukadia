@@ -16,6 +16,13 @@ export interface PurBrowserEnvelope<T = unknown> {
   warnings?: string[];
 }
 
+export interface PurBrowserProfileSummary {
+  id: string;
+  name: string;
+  group: string | null;
+  serialNumber: number | null;
+}
+
 export interface PurBrowserStatusInfo {
   reachable: boolean;
   running: boolean;
@@ -23,6 +30,7 @@ export interface PurBrowserStatusInfo {
   version: string | null;
   installedCores: string[];
   profileCount: number | null;
+  profiles?: PurBrowserProfileSummary[];
   error: string | null;
 }
 
@@ -114,6 +122,168 @@ async function purApiRequest<T>(
   }
 }
 
+function normalizeProfileItems(rawData: unknown): {
+  total: number | null;
+  profiles: PurBrowserProfileSummary[];
+} {
+  let rawArr: unknown[] = [];
+  let total: number | null = null;
+  if (Array.isArray(rawData)) {
+    rawArr = rawData;
+    total = rawData.length;
+  } else if (rawData && typeof rawData === 'object') {
+    const obj = rawData as {
+      total?: unknown;
+      count?: unknown;
+      items?: unknown;
+      list?: unknown;
+      profiles?: unknown;
+      data?: unknown;
+    };
+    if (typeof obj.total === 'number') total = obj.total;
+    else if (typeof obj.count === 'number') total = obj.count;
+    if (Array.isArray(obj.items)) rawArr = obj.items;
+    else if (Array.isArray(obj.list)) rawArr = obj.list;
+    else if (Array.isArray(obj.profiles)) rawArr = obj.profiles;
+    else if (Array.isArray(obj.data)) rawArr = obj.data;
+  }
+  const profiles: PurBrowserProfileSummary[] = [];
+  for (const item of rawArr) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = String(rec.id ?? rec.profile_id ?? '').trim();
+    if (!id) continue;
+    const name = String(rec.name ?? rec.profile_name ?? id).trim();
+    const rawGroup = rec.group_id ?? rec.group_name ?? rec.group;
+    const group =
+      typeof rawGroup === 'string' && rawGroup.trim() && rawGroup.trim().toLowerCase() !== 'all'
+        ? rawGroup.trim()
+        : null;
+    const rawSerial = Number(rec.serial_number ?? rec.serial ?? rec.index ?? rec.no ?? NaN);
+    const serialNumber = Number.isInteger(rawSerial) && rawSerial > 0 ? rawSerial : null;
+    profiles.push({ id, name, group, serialNumber });
+  }
+  if (total === null) total = profiles.length;
+  return { total, profiles };
+}
+
+export async function listPurBrowserProfiles(
+  options: PurBrowserClientOptions & { page?: number; pageSize?: number; groupId?: string } = {}
+): Promise<{ total: number; profiles: PurBrowserProfileSummary[] }> {
+  const page = Math.max(1, Math.floor(options.page ?? 1));
+  const pageSize = Math.max(1, Math.min(200, Math.floor(options.pageSize ?? 100)));
+  const groupQuery =
+    options.groupId && options.groupId.trim()
+      ? `&group_id=${encodeURIComponent(options.groupId.trim())}`
+      : '';
+  const res = await purApiRequest<unknown>(
+    'GET',
+    `/api/v1/profiles?page=${page}&page_size=${pageSize}${groupQuery}`,
+    { ...options, timeoutMs: options.timeoutMs ?? 6000 }
+  );
+  const parsed = normalizeProfileItems(res.data);
+  return {
+    total: parsed.total ?? parsed.profiles.length,
+    profiles: parsed.profiles,
+  };
+}
+
+/**
+ * Mencari profil PUR Browser yang sudah ada berdasarkan ID persis, nama persis
+ * (mis. `Profile 10` atau `10`), atau nomor urut/serial (`10` -> `Profile 10` / `#10` / `serialNumber: 10`).
+ */
+export async function resolvePurBrowserProfileByQuery(
+  params: PurBrowserClientOptions & { query: string }
+): Promise<{
+  match: PurBrowserProfileSummary | null;
+  availableSample: PurBrowserProfileSummary[];
+}> {
+  const q = params.query.trim();
+  if (!q) return { match: null, availableSample: [] };
+  const qLower = q.toLowerCase();
+  const isPureNumber = /^\d+$/.test(q);
+  const qNum = isPureNumber ? Number(q) : null;
+
+  const allProfiles: PurBrowserProfileSummary[] = [];
+  for (let page = 1; page <= 5; page++) {
+    const res = await listPurBrowserProfiles({
+      apiBaseUrl: params.apiBaseUrl,
+      apiToken: params.apiToken,
+      timeoutMs: params.timeoutMs,
+      page,
+      pageSize: 100,
+    });
+    if (res.profiles.length === 0) break;
+    allProfiles.push(...res.profiles);
+    if (allProfiles.length >= res.total || res.profiles.length < 100) break;
+  }
+
+  // 1) Cocok persis ID
+  const byId = allProfiles.find((p) => p.id.toLowerCase() === qLower);
+  if (byId) return { match: byId, availableSample: allProfiles.slice(0, 10) };
+
+  // 2) Cocok persis nama
+  const byName = allProfiles.find((p) => p.name.toLowerCase() === qLower);
+  if (byName) return { match: byName, availableSample: allProfiles.slice(0, 10) };
+
+  // 3) Alias angka: "10" cocok dengan "Profile 10", "profile_10", "profile-10", "#10", "Browser 10", atau serialNumber === 10
+  if (qNum !== null) {
+    const numAliasRegex = new RegExp(`^(?:(?:profile|profil|browser|p)[\\s_#-]*|#)?0*${qNum}$`, 'i');
+    const byAlias = allProfiles.find((p) => numAliasRegex.test(p.name.trim()));
+    if (byAlias) return { match: byAlias, availableSample: allProfiles.slice(0, 10) };
+
+    const bySerial = allProfiles.find((p) => p.serialNumber === qNum);
+    if (bySerial) return { match: bySerial, availableSample: allProfiles.slice(0, 10) };
+  }
+
+  // 4) Fallback: cek langsung GET /api/v1/profiles/{id} jika user menempel ID langsung
+  try {
+    const direct = await purApiRequest<Record<string, unknown>>(
+      'GET',
+      `/api/v1/profiles/${encodeURIComponent(q)}`,
+      { apiBaseUrl: params.apiBaseUrl, apiToken: params.apiToken, timeoutMs: 4000 }
+    );
+    const directId = String(direct.data?.id ?? direct.data?.profile_id ?? '').trim();
+    if (directId) {
+      return {
+        match: {
+          id: directId,
+          name: String(direct.data?.name ?? direct.data?.profile_name ?? directId).trim(),
+          group:
+            typeof direct.data?.group_id === 'string' && direct.data.group_id.trim()
+              ? direct.data.group_id.trim()
+              : null,
+          serialNumber: null,
+        },
+        availableSample: allProfiles.slice(0, 10),
+      };
+    }
+  } catch {
+    // not found by direct id
+  }
+
+  return { match: null, availableSample: allProfiles.slice(0, 10) };
+}
+
+export async function updatePurBrowserProfile(
+  params: PurBrowserClientOptions & {
+    profileId: string;
+    rawProxy?: string;
+    note?: string;
+  }
+): Promise<void> {
+  const body: Record<string, unknown> = {};
+  if (params.rawProxy !== undefined) body.raw_proxy = params.rawProxy;
+  if (params.note !== undefined) body.note = params.note;
+  if (Object.keys(body).length === 0) return;
+  const encId = encodeURIComponent(params.profileId);
+  await purApiRequest('POST', `/api/v1/profiles/update/${encId}`, {
+    ...params,
+    body,
+    timeoutMs: params.timeoutMs ?? 12_000,
+  });
+}
+
 export async function checkPurBrowserStatus(
   options: PurBrowserClientOptions = {}
 ): Promise<PurBrowserStatusInfo> {
@@ -141,19 +311,17 @@ export async function checkPurBrowserStatus(
     }
 
     let profileCount: number | null = null;
+    let profiles: PurBrowserProfileSummary[] = [];
     try {
-      const profRes = await purApiRequest<{ total?: number; items?: unknown[]; list?: unknown[] }>(
-        'GET',
-        '/api/v1/profiles?page=1&page_size=1',
-        { ...options, apiBaseUrl, timeoutMs: 3500 }
-      );
-      if (typeof profRes.data?.total === 'number') {
-        profileCount = profRes.data.total;
-      } else if (Array.isArray(profRes.data?.items)) {
-        profileCount = profRes.data.items.length;
-      } else if (Array.isArray(profRes.data?.list)) {
-        profileCount = profRes.data.list.length;
-      }
+      const listed = await listPurBrowserProfiles({
+        ...options,
+        apiBaseUrl,
+        page: 1,
+        pageSize: 100,
+        timeoutMs: 3500,
+      });
+      profileCount = listed.total;
+      profiles = listed.profiles;
     } catch {
       // non-fatal
     }
@@ -165,6 +333,7 @@ export async function checkPurBrowserStatus(
       version,
       installedCores,
       profileCount,
+      profiles,
       error: null,
     };
   } catch (err) {
@@ -175,6 +344,7 @@ export async function checkPurBrowserStatus(
       version: null,
       installedCores: [],
       profileCount: null,
+      profiles: [],
       error: err instanceof Error ? err.message : String(err),
     };
   }

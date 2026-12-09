@@ -161,6 +161,13 @@ export type BrowserVariant =
   | 'CHROMIUM'
   | 'ROTATE';
 
+export interface PurBrowserProfileSummary {
+  id: string;
+  name: string;
+  group: string | null;
+  serialNumber: number | null;
+}
+
 export interface PurBrowserStatusInfo {
   reachable: boolean;
   running: boolean;
@@ -168,6 +175,7 @@ export interface PurBrowserStatusInfo {
   version: string | null;
   installedCores: string[];
   profileCount: number | null;
+  profiles?: PurBrowserProfileSummary[];
   error: string | null;
 }
 

@@ -120,8 +120,10 @@ import {
   deletePurBrowserProfile,
   normalizePurBrowserApiUrl,
   PurBrowserStatusInfo,
+  resolvePurBrowserProfileByQuery,
   startPurBrowserProfile,
   stopPurBrowserProfile,
+  updatePurBrowserProfile,
 } from './purBrowserService.js';
 import {
   applyChromeFingerprintAndResetSession,
@@ -274,6 +276,7 @@ export interface BatchRegistrationConfig {
   chromeManualNoDebugPort?: boolean;
   purBrowserApiUrl?: string;
   purBrowserApiToken?: string;
+  purBrowserProfileId?: string;
   useProxy: boolean;
   proxyList: string[];
   proxyDataSaver?: boolean;
@@ -3254,6 +3257,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const chromeManualNoDebugPort = Boolean(config.chromeManualNoDebugPort);
     const purBrowserApiUrl = normalizePurBrowserApiUrl(config.purBrowserApiUrl);
     const purBrowserApiToken = (config.purBrowserApiToken || '').trim() || undefined;
+    const rawPurProfileQuery = (config.purBrowserProfileId || '').trim();
+    let resolvedPurFixedProfile: { id: string; name: string } | null = null;
 
     if (browserVariant === 'PUR_BROWSER') {
       const purStatus = await checkPurBrowserStatus({
@@ -3264,6 +3269,25 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         throw new Error(
           `PUR Browser Local API tidak dapat dihubungi di ${purBrowserApiUrl} (${purStatus.error || 'pastikan aplikasi PUR Browser sedang terbuka dan Local API aktif'}).`
         );
+      }
+      if (rawPurProfileQuery) {
+        if (workerCount > 1) {
+          throw new Error(
+            `Mode 1 profil PUR Browser tetap ("${rawPurProfileQuery}") hanya dapat dijalankan dengan 1 worker. Ubah Jumlah Worker ke 1 agar profil tidak bentrok.`
+          );
+        }
+        const resolved = await resolvePurBrowserProfileByQuery({
+          apiBaseUrl: purBrowserApiUrl,
+          apiToken: purBrowserApiToken,
+          query: rawPurProfileQuery,
+        });
+        if (!resolved.match) {
+          const sampleNames = resolved.availableSample.map((p) => `${p.name} (${p.id})`).join(', ');
+          throw new Error(
+            `Profil PUR Browser "${rawPurProfileQuery}" tidak ditemukan.${sampleNames ? ` Profil tersedia: ${sampleNames}` : ' Klik "CEK KONEKSI PUR" untuk melihat daftar profil.'}`
+          );
+        }
+        resolvedPurFixedProfile = { id: resolved.match.id, name: resolved.match.name };
       }
     }
 
@@ -3377,7 +3401,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
               : resolvedVar === 'EDGE_MANUAL'
                 ? `data/worker_profiles/edge_main_sync_worker_${wId}`
                 : resolvedVar === 'PUR_BROWSER'
-                  ? `PUR Browser Local API (${purBrowserApiUrl} • Worker #${wId})`
+                  ? resolvedPurFixedProfile
+                    ? `PUR Profil Tetap: ${resolvedPurFixedProfile.name} (${resolvedPurFixedProfile.id})`
+                    : `PUR Browser Local API (${purBrowserApiUrl} • Worker #${wId})`
                   : resolvedVar === 'CAMOUFOX_MANUAL'
                 ? `data/worker_profiles/camoufox_sync_worker_${wId}`
                 : `data/worker_profiles/${resolvedVar.toLowerCase()}_worker_profile_${wId}`;
@@ -3645,6 +3671,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           chromeManualNoDebugPort,
           purBrowserApiUrl,
           purBrowserApiToken,
+          purBrowserProfileId: resolvedPurFixedProfile?.id || rawPurProfileQuery || undefined,
+          purBrowserProfileName: resolvedPurFixedProfile?.name || undefined,
           proxy: assignedProxy,
           proxyDataSaver: config.proxyDataSaver ?? true,
           proxyBlockHeavyMedia:
@@ -3984,6 +4012,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     chromeManualNoDebugPort?: boolean;
     purBrowserApiUrl?: string;
     purBrowserApiToken?: string;
+    purBrowserProfileId?: string;
+    purBrowserProfileName?: string;
     proxy: ParsedProxy | null;
     proxyDataSaver?: boolean;
     proxyBlockHeavyMedia?: boolean;
@@ -4548,10 +4578,13 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     gender: 'MALE' | 'FEMALE' | 'RANDOM';
     purBrowserApiUrl?: string;
     purBrowserApiToken?: string;
+    purBrowserProfileId?: string;
+    purBrowserProfileName?: string;
   }): Promise<AssistedSessionStatus> {
     const { candidate, password, performedById, workerId, proxy } = params;
     const apiBaseUrl = normalizePurBrowserApiUrl(params.purBrowserApiUrl);
     const apiToken = (params.purBrowserApiToken || '').trim() || undefined;
+    const fixedProfileQuery = (params.purBrowserProfileId || '').trim();
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
 
@@ -4571,35 +4604,75 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           : proxy.server.replace(/^https?:\/\//i, '')
         : '';
 
-    let createdProfileId: string | null = null;
+    let activeProfileId: string | null = null;
+    let activeProfileLabel = '';
+    let isTemporaryProfile = false;
     let cdpBrowser: Awaited<ReturnType<typeof chromium.connectOverCDP>> | null = null;
 
     try {
-      this.updateStatus(candidate.id, {
-        candidateId: candidate.id,
-        candidateUsername: candidate.candidate_username,
-        workerId,
-        browserVariant: 'PUR_BROWSER',
-        proxyUsed: proxy ? proxy.display : null,
-        status: 'LAUNCHING',
-        message: `Worker #${workerId}: Membuat & menjalankan profil PUR Browser (${apiBaseUrl})...`,
-      });
+      if (fixedProfileQuery) {
+        const resolved = await resolvePurBrowserProfileByQuery({
+          apiBaseUrl,
+          apiToken,
+          query: fixedProfileQuery,
+        });
+        if (!resolved.match) {
+          throw new Error(`Profil PUR Browser "${fixedProfileQuery}" tidak ditemukan.`);
+        }
+        activeProfileId = resolved.match.id;
+        activeProfileLabel = params.purBrowserProfileName || resolved.match.name || activeProfileId;
+        isTemporaryProfile = false;
 
-      const created = await createPurBrowserProfile({
-        apiBaseUrl,
-        apiToken,
-        name: `RAGE-W${workerId}-${candidate.candidate_username}`.slice(0, 60),
-        rawProxy: rawProxyForPur,
-        osType: 1,
-        note: `RAGE Worker #${workerId}`,
-        tags: ['rage'],
-      });
-      createdProfileId = created.id;
+        this.updateStatus(candidate.id, {
+          candidateId: candidate.id,
+          candidateUsername: candidate.candidate_username,
+          workerId,
+          browserVariant: 'PUR_BROWSER',
+          profileDir: `PUR:${activeProfileLabel}`,
+          proxyUsed: proxy ? proxy.display : null,
+          status: 'LAUNCHING',
+          message: `Worker #${workerId}: Membuka profil PUR tetap "${activeProfileLabel}" (tidak akan dihapus)...`,
+        });
+
+        // Hanya perbarui raw_proxy profil jika proxy diaktifkan di RAGE;
+        // jika proxy RAGE OFF, biarkan pengaturan proxy bawaan profil PUR tetap utuh!
+        if (proxy && rawProxyForPur) {
+          await updatePurBrowserProfile({
+            apiBaseUrl,
+            apiToken,
+            profileId: activeProfileId,
+            rawProxy: rawProxyForPur,
+          }).catch(() => {});
+        }
+      } else {
+        this.updateStatus(candidate.id, {
+          candidateId: candidate.id,
+          candidateUsername: candidate.candidate_username,
+          workerId,
+          browserVariant: 'PUR_BROWSER',
+          proxyUsed: proxy ? proxy.display : null,
+          status: 'LAUNCHING',
+          message: `Worker #${workerId}: Membuat & menjalankan profil PUR Browser (${apiBaseUrl})...`,
+        });
+
+        const created = await createPurBrowserProfile({
+          apiBaseUrl,
+          apiToken,
+          name: `RAGE-W${workerId}-${candidate.candidate_username}`.slice(0, 60),
+          rawProxy: rawProxyForPur,
+          osType: 1,
+          note: `RAGE Worker #${workerId}`,
+          tags: ['rage'],
+        });
+        activeProfileId = created.id;
+        activeProfileLabel = created.name || created.id;
+        isTemporaryProfile = true;
+      }
 
       const started = await startPurBrowserProfile({
         apiBaseUrl,
         apiToken,
-        profileId: createdProfileId,
+        profileId: activeProfileId,
       });
 
       if (this.stopRequested) {
@@ -4614,6 +4687,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       const context = cdpBrowser.contexts()[0] || (await cdpBrowser.newContext());
       const page = context.pages()[0] || (await context.newPage());
+
+      // Jika memakai profil tetap, bersihkan HANYA .ROBLOSECURITY lokal agar mulai dari halaman baru
+      // tanpa menghapus cookie lain, cache, history, atau ekstensi profil milik pengguna!
+      if (!isTemporaryProfile) {
+        await context.clearCookies({ name: '.ROBLOSECURITY' }).catch(() => {});
+      }
 
       if (dataSaver) {
         await context.addInitScript(buildStripDecorativeBgInitScript()).catch(() => {});
@@ -4755,7 +4834,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       this.updateStatus(candidate.id, {
         browserVariant: 'PUR_BROWSER',
-        profileDir: `PUR:${createdProfileId}`,
+        profileDir: `PUR:${activeProfileLabel || activeProfileId}`,
         status: 'FORM_FILLED_WAITING_HUMAN',
         message: autofillRes?.ok
           ? `Worker #${workerId} [PUR_BROWSER]: Formulir (${effectiveFillUsername}) terisi otomatis. Menunggu pendaftaran selesai...`
@@ -4828,9 +4907,15 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       this.appendExportFile(formattedLine);
 
+      if (!isTemporaryProfile) {
+        await context.clearCookies({ name: '.ROBLOSECURITY' }).catch(() => {});
+      }
+
       return this.updateStatus(candidate.id, {
         status: 'COMPLETED',
-        message: `Worker #${workerId} [PUR_BROWSER]: Registrasi berhasil (${finalUsername})! Profil PUR ditutup & dibersihkan...`,
+        message: isTemporaryProfile
+          ? `Worker #${workerId} [PUR_BROWSER]: Registrasi berhasil (${finalUsername})! Profil PUR sementara ditutup & dihapus...`
+          : `Worker #${workerId} [PUR_BROWSER]: Registrasi berhasil (${finalUsername})! Profil tetap "${activeProfileLabel}" ditutup & DIPERTAHANKAN (hanya .ROBLOSECURITY dibersihkan lokal).`,
         robloxUserId: finalUserId,
         robloxUsername: finalUsername,
         accountId: confirmed.account.id,
@@ -4846,16 +4931,18 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       if (cdpBrowser) {
         await cdpBrowser.close().catch(() => {});
       }
-      if (createdProfileId) {
-        await stopPurBrowserProfile({ apiBaseUrl, apiToken, profileId: createdProfileId }).catch(
+      if (activeProfileId) {
+        await stopPurBrowserProfile({ apiBaseUrl, apiToken, profileId: activeProfileId }).catch(
           () => {}
         );
-        await deletePurBrowserProfile({
-          apiBaseUrl,
-          apiToken,
-          profileId: createdProfileId,
-          mode: 'hard',
-        }).catch(() => {});
+        if (isTemporaryProfile) {
+          await deletePurBrowserProfile({
+            apiBaseUrl,
+            apiToken,
+            profileId: activeProfileId,
+            mode: 'hard',
+          }).catch(() => {});
+        }
       }
       if (!this.batchState.running || this.stopRequested) {
         const b = this.persistentManualBridges.get(workerId);

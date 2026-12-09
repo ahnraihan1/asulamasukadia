@@ -150,6 +150,9 @@ export function App() {
   const [purBrowserApiUrl, setPurBrowserApiUrl] = useState<string>(
     () => savedCfg.purBrowserApiUrl || 'http://127.0.0.1:50325'
   );
+  const [purBrowserProfileId, setPurBrowserProfileId] = useState<string>(
+    () => savedCfg.purBrowserProfileId || ''
+  );
   const [purBrowserApiToken, setPurBrowserApiToken] = useState<string>('');
   const [purBrowserStatus, setPurBrowserStatus] = useState<PurBrowserStatusInfo | null>(null);
   const [checkingPurBrowser, setCheckingPurBrowser] = useState(false);
@@ -1509,6 +1512,7 @@ export function App() {
           chromeManualAutofillMode,
           chromeManualNoDebugPort,
           purBrowserApiUrl,
+          purBrowserProfileId,
           useProxy,
           proxyText,
           proxyDataSaver,
@@ -1549,6 +1553,7 @@ export function App() {
     chromeManualAutofillMode,
     chromeManualNoDebugPort,
     purBrowserApiUrl,
+    purBrowserProfileId,
     useProxy,
     proxyText,
     proxyDataSaver,
@@ -2600,6 +2605,7 @@ export function App() {
             chromeManualNoDebugPort,
             purBrowserApiUrl,
             purBrowserApiToken: purBrowserApiToken.trim() || undefined,
+            purBrowserProfileId: purBrowserProfileId.trim() || undefined,
             useProxy: effectiveUseProxy,
             proxyList,
             proxyDataSaver,
@@ -2663,6 +2669,7 @@ export function App() {
           chromeManualNoDebugPort,
           purBrowserApiUrl,
           purBrowserApiToken: purBrowserApiToken.trim() || undefined,
+          purBrowserProfileId: purBrowserProfileId.trim() || undefined,
           useProxy,
           proxyList,
           proxyDataSaver,
@@ -3414,6 +3421,8 @@ export function App() {
           setChromeManualNoDebugPort={setChromeManualNoDebugPort}
           purBrowserApiUrl={purBrowserApiUrl}
           setPurBrowserApiUrl={setPurBrowserApiUrl}
+          purBrowserProfileId={purBrowserProfileId}
+          setPurBrowserProfileId={setPurBrowserProfileId}
           purBrowserApiToken={purBrowserApiToken}
           setPurBrowserApiToken={setPurBrowserApiToken}
           purBrowserStatus={purBrowserStatus}

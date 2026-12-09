@@ -650,6 +650,7 @@ const batchStartSchema = z.object({
   chromeManualNoDebugPort: z.boolean().optional().default(false),
   purBrowserApiUrl: z.string().max(256).optional(),
   purBrowserApiToken: z.string().max(256).optional(),
+  purBrowserProfileId: z.string().max(160).optional(),
   useProxy: z.boolean().optional().default(false),
   proxyList: z.array(z.string()).optional().default([]),
   proxyDataSaver: z.boolean().optional().default(true),

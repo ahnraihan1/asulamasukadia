@@ -111,6 +111,8 @@ interface GeneratorWorkspaceProps {
   setChromeManualNoDebugPort: (v: boolean) => void;
   purBrowserApiUrl: string;
   setPurBrowserApiUrl: (v: string) => void;
+  purBrowserProfileId: string;
+  setPurBrowserProfileId: (v: string) => void;
   purBrowserApiToken: string;
   setPurBrowserApiToken: (v: string) => void;
   purBrowserStatus: PurBrowserStatusInfo | null;
@@ -248,6 +250,8 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setChromeManualNoDebugPort,
     purBrowserApiUrl,
     setPurBrowserApiUrl,
+    purBrowserProfileId,
+    setPurBrowserProfileId,
     purBrowserApiToken,
     setPurBrowserApiToken,
     purBrowserStatus,
@@ -1188,12 +1192,57 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                       </div>
                     </div>
 
-                    <div className="rounded-lg border border-fuchsia-500/20 bg-zinc-950/55 px-2.5 py-2 font-mono text-[10px] text-zinc-300 leading-relaxed space-y-1">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div>
-                        • <strong>Alur Otomatis (1 Akun = 1 Profil PUR):</strong> RAGE memanggil <code>POST /api/v1/profiles/create</code> dengan proxy worker (<code>LocalProxyBridge</code>), membuka via <code>GET /api/v1/profiles/start/{'{id}'}</code>, menyambung Playwright CDP untuk mengisi form &amp; menyimpan akun, lalu menutup &amp; menghapus profil sementara (<code>stop</code> + <code>delete?mode=hard</code>).
+                        <label className="mb-1 block font-mono text-[10px] text-fuchsia-200">
+                          Profil PUR Browser (Opsional — Tetap / Tidak Dihapus)
+                        </label>
+                        <select
+                          value={
+                            purBrowserStatus?.profiles?.some((p) => p.id === purBrowserProfileId)
+                              ? purBrowserProfileId
+                              : ''
+                          }
+                          onChange={(e) => setPurBrowserProfileId(e.target.value)}
+                          className={`${SELECT_CLS} font-mono text-xs`}
+                        >
+                          <option value="">
+                            -- Buat profil baru per sesi (auto-hapus) --
+                          </option>
+                          {(purBrowserStatus?.profiles || []).map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                              {p.group ? ` [${p.group}]` : ''} ({p.id})
+                            </option>
+                          ))}
+                        </select>
                       </div>
                       <div>
-                        • <strong>Syarat:</strong> Aplikasi <strong>PUR Browser</strong> harus terbuka dan minimal 1 core Chromium terpasang di <em>Updates → Browsers</em>.
+                        <label className="mb-1 block font-mono text-[10px] text-fuchsia-200">
+                          Atau ketik Nama / Nomor / ID Profil
+                        </label>
+                        <input
+                          type="text"
+                          value={purBrowserProfileId}
+                          onChange={(e) => setPurBrowserProfileId(e.target.value)}
+                          placeholder="Contoh: 10 atau Profile 10 (kosong = buat baru)"
+                          className={`${INPUT_CLS} font-mono text-xs`}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-fuchsia-500/20 bg-zinc-950/55 px-2.5 py-2 font-mono text-[10px] text-zinc-300 leading-relaxed space-y-1">
+                      {purBrowserProfileId.trim() ? (
+                        <div className="text-emerald-300">
+                          • <strong>Mode Profil Tetap Aktif (<code>{purBrowserProfileId.trim()}</code>):</strong> RAGE membuka langsung profil tersebut lewat API, <strong>TIDAK membuat profil baru &amp; TIDAK menghapus profil</strong> setelah selesai (hanya menutup jendela &amp; membersihkan cookie sesi lokal). Gunakan <strong>Jumlah Worker = 1</strong>.
+                        </div>
+                      ) : (
+                        <div>
+                          • <strong>Mode Profil Sementara:</strong> RAGE membuat profil baru via <code>POST /api/v1/profiles/create</code>, membuka via <code>GET /api/v1/profiles/start/{'{id}'}</code>, lalu menutup &amp; menghapus setelah selesai (<code>stop</code> + <code>delete?mode=hard</code>).
+                        </div>
+                      )}
+                      <div>
+                        • <strong>Tips:</strong> Klik <strong>CEK KONEKSI PUR</strong> untuk memuat daftar profil PUR Browser ke dropdown di atas, atau langsung ketik <code>10</code> / <code>Profile 10</code>. Jika Proxy di RAGE OFF, proxy bawaan profil PUR Anda tetap dipakai tanpa diubah.
                       </div>
                     </div>
                   </div>

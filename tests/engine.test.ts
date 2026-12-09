@@ -6411,6 +6411,8 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         startPurBrowserProfile,
         stopPurBrowserProfile,
         deletePurBrowserProfile,
+        resolvePurBrowserProfileByQuery,
+        updatePurBrowserProfile,
         normalizePurBrowserApiUrl,
       } = await import('../src/server/services/purBrowserService.js');
 
@@ -6442,7 +6444,22 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
             return;
           }
           if (url.startsWith('/api/v1/profiles?')) {
-            res.end(JSON.stringify({ success: true, data: { total: 4, items: [] } }));
+            res.end(
+              JSON.stringify({
+                success: true,
+                data: {
+                  total: 2,
+                  items: [
+                    { id: 'pur_prof_01', name: 'Profile 1', group_id: 'Main' },
+                    { id: 'pur_prof_10', name: 'Profile 10', group_id: 'Main', serial_number: 10 },
+                  ],
+                },
+              })
+            );
+            return;
+          }
+          if (url === '/api/v1/profiles/update/pur_prof_10' && req.method === 'POST') {
+            res.end(JSON.stringify({ success: true, data: { id: 'pur_prof_10' } }));
             return;
           }
           if (url === '/api/v1/profiles/create' && req.method === 'POST') {
@@ -6493,7 +6510,37 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(st.running).toBe(true);
         expect(st.version).toBe('1.0.0');
         expect(st.installedCores).toEqual(['153.0.8010.52']);
-        expect(st.profileCount).toBe(4);
+        expect(st.profileCount).toBe(2);
+        expect(st.profiles?.length).toBe(2);
+
+        const resolvedByNum = await resolvePurBrowserProfileByQuery({
+          apiBaseUrl,
+          apiToken,
+          query: '10',
+        });
+        expect(resolvedByNum.match?.id).toBe('pur_prof_10');
+        expect(resolvedByNum.match?.name).toBe('Profile 10');
+
+        const resolvedByName = await resolvePurBrowserProfileByQuery({
+          apiBaseUrl,
+          apiToken,
+          query: 'profile 10',
+        });
+        expect(resolvedByName.match?.id).toBe('pur_prof_10');
+
+        await updatePurBrowserProfile({
+          apiBaseUrl,
+          apiToken,
+          profileId: 'pur_prof_10',
+          rawProxy: '127.0.0.1:52000',
+        });
+        expect(
+          seenCalls.some(
+            (c) =>
+              c.url === '/api/v1/profiles/update/pur_prof_10' &&
+              c.body?.includes('127.0.0.1:52000')
+          )
+        ).toBe(true);
 
         const created = await createPurBrowserProfile({
           apiBaseUrl,
