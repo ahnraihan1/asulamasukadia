@@ -921,7 +921,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         .get('/api/v1/registration/rage-autofill.user.js')
         .set('Host', '127.0.0.1:4000');
       expect(res.status).toBe(200);
-      expect(res.text).toContain('1.5.9');
+      expect(res.text).toContain('1.6.0');
       expect(res.text).toContain('document-start');
       expect(res.text).toContain('window.stop()');
       expect(res.text).not.toContain('rw=');
@@ -2452,7 +2452,10 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
 
       // 2) Verify userscript v1.5.9 includes 0-reflow modal-only error watcher, username mutation sync, roblox.cn fast-abort, & pushState hook
       const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.5.9');
+      expect(us).toContain('@version      1.6.0');
+      expect(us).toContain('tryClickLandingCreateAccountCta');
+      expect(us).toContain('getSignupScope');
+      expect(us).toContain('Create Account');
       expect(us).toContain('https://www.roblox.cn/*');
       expect(us).toContain('manual-error-signal');
       expect(us).toContain('manual-username-update');
@@ -5517,7 +5520,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
 
         // 18) Brazilian Portuguese (pt-BR) Violentmonkey @match (/pt root), buttons, modal & Step 2 error handling
         const ptUs = buildManualUserscriptSource('http://127.0.0.1:4000');
-        expect(ptUs).toContain('@version      1.5.9');
+        expect(ptUs).toContain('@version      1.6.0');
         expect(ptUs).toContain('@updateURL    http://127.0.0.1:4000/api/v1/registration/rage-autofill.user.js');
         expect(ptUs).toContain('// @match        https://www.roblox.com/*');
         expect(ptUs).toContain('button[aria-label="Continuar"]');
@@ -6270,6 +6273,9 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(bgCode).not.toContain('/v2/logout');
         expect(autoCode).toContain('ensureBirthday');
         expect(autoCode).toContain('fillRoblox');
+        expect(autoCode).toContain('runSingleStepModalFlow');
+        expect(autoCode).toContain('tryClickLandingCreateAccountBtn');
+        expect(autoCode).toContain('isSingleStepModalReady');
         expect(autoCode).toContain('runV2MultiStepFlow');
         expect(autoCode).toContain('findV2ContinueButton');
         expect(autoCode).toContain('findV2AddPasswordButton');
@@ -6746,7 +6752,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       const chromeManifest = JSON.parse(fs.readFileSync(path.join(chromeDir, 'manifest.json'), 'utf8'));
       const chromeBg = fs.readFileSync(path.join(chromeDir, 'background.js'), 'utf8');
       const chromeBoot = fs.readFileSync(path.join(chromeDir, 'boot-capture.js'), 'utf8');
-      expect(chromeManifest.version).toBe('2.1.2');
+      expect(chromeManifest.version).toBe('2.1.3');
       expect(chromeBg).toContain('syncSignupUrlMode');
       expect(chromeBg).toContain('rage-set-signup-url');
       expect(chromeBg).toContain('syncStaticMediaRules');

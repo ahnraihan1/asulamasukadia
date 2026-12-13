@@ -232,8 +232,69 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         });
       };
 
+      var isVisEl = function(el) {
+        if (!el) return false;
+        try {
+          var cs = window.getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0) return false;
+          var r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        } catch (_e) { return true; }
+      };
+      var getSignupScope = function() {
+        var dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).filter(isVisEl);
+        for (var di = dialogs.length - 1; di >= 0; di--) {
+          var dlg = dialogs[di];
+          if (dlg.querySelector('input, select, [role="combobox"]')) return dlg;
+        }
+        var v2Form = document.querySelector('form[data-testid="signup-form-v2"], [data-testid="signup-v2-form-panel"]');
+        if (v2Form && isVisEl(v2Form)) return v2Form;
+        return document;
+      };
+      var queryUserEl = function() {
+        var scope = getSignupScope();
+        var direct = scope.querySelector('#signup-username, input[name="signupUsername"]') ||
+          document.querySelector('#signup-username, input[name="signupUsername"]');
+        if (direct && !direct.disabled && !direct.readOnly && isVisEl(direct)) return direct;
+        var candidates = Array.from(scope.querySelectorAll('input[name="username"], input[autocomplete="username"], input[type="text"], input:not([type])'));
+        for (var i = 0; i < candidates.length; i++) {
+          var inp = candidates[i];
+          if (inp.disabled || inp.readOnly || !isVisEl(inp)) continue;
+          var lbl = ((inp.id || '') + ' ' + (inp.name || '') + ' ' + (inp.placeholder || '') + ' ' + (inp.getAttribute('aria-label') || '')).toLowerCase();
+          if (/search|login|signin|email|phone/.test(lbl)) continue;
+          return inp;
+        }
+        return direct || null;
+      };
+      var queryPassEl = function() {
+        var scope = getSignupScope();
+        var direct = scope.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]') ||
+          document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
+        if (direct && !direct.disabled && !direct.readOnly && isVisEl(direct)) return direct;
+        var candidates = Array.from(scope.querySelectorAll('input[type="password"], input[autocomplete="new-password"], input[placeholder*="8 character" i], input[placeholder*="karakter" i]'));
+        for (var i = 0; i < candidates.length; i++) {
+          var inp = candidates[i];
+          if (inp.disabled || inp.readOnly || !isVisEl(inp)) continue;
+          var form = inp.closest ? inp.closest('form') : null;
+          var formId = ((form && (form.id || form.getAttribute('data-testid'))) || '').toLowerCase();
+          if (/login/.test(formId)) continue;
+          return inp;
+        }
+        if (scope !== document) {
+          var docPass = Array.from(document.querySelectorAll('input[type="password"], input[autocomplete="new-password"]')).find(function(i) {
+            return !i.disabled && !i.readOnly && isVisEl(i);
+          });
+          if (docPass) return docPass;
+        }
+        return direct || null;
+      };
+
       var resolveBirthdaySelects = function() {
-        var selects = Array.from(document.querySelectorAll('select'));
+        var scope = getSignupScope();
+        var selects = Array.from(scope.querySelectorAll('select'));
+        if (selects.length < 3 && scope !== document) {
+          selects = Array.from(document.querySelectorAll('select'));
+        }
         var findByOpt = function(val, exclude) {
           return selects.find(function(s) {
             if (exclude && exclude.indexOf(s) !== -1) return false;
@@ -264,7 +325,33 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         }
         return { mSel: mSel, dSel: dSel, ySel: ySel };
       };
+      var fullMonthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
       var monthNames = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+      var selectComboboxByText = function(triggerEl, candidates, cb) {
+        if (!triggerEl) { if (cb) cb(false); return; }
+        glidePointerTo(triggerEl, function(pt) {
+          dispatchMouseSafe(triggerEl, 'pointerdown', pt.x, pt.y, 1);
+          dispatchMouseSafe(triggerEl, 'mousedown', pt.x, pt.y, 1);
+          dispatchMouseSafe(triggerEl, 'pointerup', pt.x, pt.y, 0);
+          dispatchMouseSafe(triggerEl, 'mouseup', pt.x, pt.y, 0);
+          try { triggerEl.click(); } catch (_e) {}
+          setTimeout(function() {
+            var opts = Array.from(document.querySelectorAll('[role="option"], [data-radix-collection-item]')).filter(isVisEl);
+            var lowerTargets = candidates.map(function(c) { return String(c).toLowerCase(); });
+            var match = opts.find(function(opt) {
+              var txt = (opt.textContent || '').trim().toLowerCase();
+              return lowerTargets.some(function(t) { return txt === t || txt.indexOf(t) === 0; });
+            });
+            if (match) {
+              try { match.click(); } catch (_e) {}
+              setTimeout(function() { if (cb) cb(true); }, randDelay(140, 260));
+              return;
+            }
+            try { triggerEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); } catch (_e) {}
+            if (cb) cb(false);
+          }, randDelay(140, 240));
+        });
+      };
       var selectMonthVal = function(sel, monthCode) {
         if (!sel) return false;
         if (setSelect(sel, monthCode)) return true;
@@ -302,6 +389,22 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
       };
       var applyBirthdayHuman = function(cb) {
         var sels = resolveBirthdaySelects();
+        if (!sels.mSel || !sels.dSel || !sels.ySel) {
+          var scope = getSignupScope();
+          var combos = Array.from(scope.querySelectorAll('button[role="combobox"], [role="combobox"]')).filter(isVisEl);
+          if (combos.length >= 3) {
+            var mIdx = Math.max(0, monthNames.indexOf(data.birthMonth));
+            var dNum = String(parseInt(data.birthDay, 10) || 12);
+            selectComboboxByText(combos[0], [fullMonthNames[mIdx], monthNames[mIdx], String(mIdx + 1)], function(mOk) {
+              selectComboboxByText(combos[1], [dNum, data.birthDay], function(dOk) {
+                selectComboboxByText(combos[2], [data.birthYear], function(yOk) {
+                  setTimeout(function() { if (cb) cb(Boolean(mOk && dOk && yOk)); }, randDelay(200, 360));
+                });
+              });
+            });
+            return;
+          }
+        }
         glidePointerTo(sels.mSel, function() {
           var mOk = selectMonthVal(sels.mSel, data.birthMonth);
           setTimeout(function() {
@@ -321,11 +424,13 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
       };
 
       var findGenderBtn = function() {
+        var scope = getSignupScope();
         var targetGenderRe = data.gender === 'MALE'
           ? /^(Male|Pria|Laki-laki|Lelaki|ชาย|เพศชาย|Nam|男性|남성|Masculino|Homme|Männlich|Uomo|Мужской|Mężczyzna|Erkek|Man)$/i
           : /^(Female|Wanita|Perempuan|หญิง|เพศหญิง|Nữ|女性|여성|Feminino|Femenino|Femme|Weiblich|Donna|Женский|Kobieta|Kadın|Vrouw)$/i;
         var allGenderRe = /^(Male|Female|Pria|Wanita|Laki-laki|Lelaki|Perempuan|ชาย|เพศชาย|หญิง|เพศหญิง|Nam|Nữ|男性|女性|남성|여성|Masculino|Feminino|Femenino|Homme|Femme|Männlich|Weiblich|Uomo|Donna|Мужской|Женский|Mężczyzna|Kobieta|Erkek|Kadın|Man|Vrouw)$/i;
-        var genderBtns = Array.from(document.querySelectorAll('button')).filter(function(b) {
+        var genderBtns = Array.from(scope.querySelectorAll('button, [role="radio"]')).filter(function(b) {
+          if (!isVisEl(b)) return false;
           var t = (b.textContent || '').trim();
           var al = (b.getAttribute && b.getAttribute('aria-label') || '').trim();
           return allGenderRe.test(t) || allGenderRe.test(al);
@@ -336,7 +441,8 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
           return targetGenderRe.test(t) || targetGenderRe.test(al);
         });
         if (matchedGenderBtn) return matchedGenderBtn;
-        return document.querySelector(data.gender === 'MALE' ? '#MaleButton' : '#FemaleButton');
+        return scope.querySelector(data.gender === 'MALE' ? '#MaleButton' : '#FemaleButton') ||
+          document.querySelector(data.gender === 'MALE' ? '#MaleButton' : '#FemaleButton');
       };
       var clickGenderHuman = function(cb) {
         var btn = findGenderBtn();
@@ -355,11 +461,20 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         });
       };
 
+      var signupSubmitTextRe = /^(Sign Up|Create Account|Buat akun|Daftar|ลงทะเบียน|สมัครสมาชิก|สร้างบัญชี|Đăng ký|Tạo tài khoản|Cadastrar-se|Cadastre-se|Criar conta|Criar uma conta|Regístrate|Registrarse|Crear cuenta|S'inscrire|Créer un compte|Registrieren|Konto erstellen|Registrati|Crea un account|新規登録|アカウントを作成|회원가입|계정 만들기|注册|创建账号|註冊|建立帳號|Регистрация|Создать аккаунт|Zarejestruj się|Utwórz konto|Kaydol|Hesap oluştur|Aanmelden|Account aanmaken)$/i;
+      var continueTextRe = /^(Continue|Next|Lanjutkan|Teruskan|ดำเนินการต่อ|ถัดไป|Tiếp tục|Continuar|Avançar|Prosseguir|Próximo|Continuer|Weiter|Continua|次へ|続行|계속|계속하기|继续|繼續|Продолжить|Kontynuuj|Devam|Devam Et|Doorgaan)$/i;
+
       var findContinueBtn = function() {
-        var direct = document.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"], form[data-testid="signup-form-v2"] button[type="submit"]');
-        if (direct) return direct;
-        return Array.from(document.querySelectorAll('button')).find(function(b) {
-          return /^(Continue|Next|Lanjutkan|Teruskan|ดำเนินการต่อ|ถัดไป|Tiếp tục|Continuar|Avançar|Prosseguir|Próximo|Continuer|Weiter|Continua|次へ|続行|계속|계속하기|继续|繼續|Продолжить|Kontynuuj|Devam|Devam Et|Doorgaan)$/i.test((b.textContent || '').trim());
+        // Jika input Password sudah tampil bersamaan dengan Username (modal Create account 1-langkah),
+        // ini BUKAN V2 2-langkah — jangan salah klik tombol submit sebagai Continue!
+        if (queryPassEl() && queryUserEl()) return null;
+        var scope = getSignupScope();
+        var direct = scope.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"]');
+        if (direct && isVisEl(direct)) return direct;
+        var v2Sub = scope.querySelector('form[data-testid="signup-form-v2"] button[type="submit"]');
+        if (v2Sub && isVisEl(v2Sub) && !signupSubmitTextRe.test((v2Sub.textContent || '').trim())) return v2Sub;
+        return Array.from(scope.querySelectorAll('button')).find(function(b) {
+          return isVisEl(b) && continueTextRe.test((b.textContent || '').trim());
         }) || null;
       };
 
@@ -368,46 +483,49 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         if (panel2) {
           return !panel2.classList.contains('invisible') && panel2.getAttribute('aria-hidden') !== 'true';
         }
-        var passEl = document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
+        var passEl = queryPassEl();
         if (!passEl) return false;
         if (findContinueBtn()) return false;
-        var cs = window.getComputedStyle(passEl);
-        return cs.visibility !== 'hidden' && cs.display !== 'none';
+        return isVisEl(passEl);
       };
 
       var findAddPasswordBtn = function() {
         var direct = document.querySelector('button[aria-label="Add password"], button[aria-label="Adicionar senha"], button[aria-label="Adicionar uma senha"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
-        if (direct) return direct;
-        var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document;
+        if (direct && isVisEl(direct)) return direct;
+        var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || getSignupScope();
         return Array.from(panel2.querySelectorAll('button')).find(function(b) {
-          return /^(Add password|Sign Up|Create Account|Tambahkan kata sandi|Tambah kata sandi|Daftar|เพิ่มรหัสผ่าน|ลงทะเบียน|สมัครสมาชิก|Thêm mật khẩu|Đăng ký|Adicionar senha|Adicionar uma senha|Definir senha|Cadastrar-se|Cadastre-se|Criar conta|Criar uma conta|Añadir contraseña|Agregar contraseña|Regístrate|Registrarse|Ajouter un mot de passe|S'inscrire|Passwort hinzufügen|Registrieren|Aggiungi password|Registrati|パスワードを追加|新規登録|비밀번호 추가|회원가입|添加密码|注册|註冊|Добавить пароль|Регистрация|Dodaj hasło|Zarejestruj się|Şifre ekle|Kaydol)$/i.test((b.textContent || '').trim());
+          var t = (b.textContent || '').trim();
+          return isVisEl(b) && (signupSubmitTextRe.test(t) || /^(Add password|Tambahkan kata sandi|Tambah kata sandi|เพิ่มรหัสผ่าน|Thêm mật khẩu|Adicionar senha|Adicionar uma senha|Definir senha|Añadir contraseña|Agregar contraseña|Ajouter un mot de passe|Passwort hinzufügen|Aggiungi password|パスワードを追加|비밀번호 추가|添加密码|Добавить пароль|Dodaj hasło|Şifre ekle)$/i.test(t));
         }) || null;
       };
 
       var findV1SignupBtn = function() {
-        var direct = document.querySelector('#signup-button');
-        if (direct) return direct;
-        var textMatch = Array.from(document.querySelectorAll('button')).find(function(b) {
-          return /^(Sign Up|Daftar|ลงทะเบียน|สมัครสมาชิก|Đăng ký|Cadastrar-se|Cadastre-se|Criar conta|Criar uma conta|Regístrate|Registrarse|S'inscrire|Registrieren|Registrati|新規登録|회원가입|注册|註冊|Регистрация|Zarejestruj się|Kaydol|Aanmelden)$/i.test((b.textContent || '').trim());
+        var scope = getSignupScope();
+        var direct = scope.querySelector('#signup-button') || document.querySelector('#signup-button');
+        if (direct && isVisEl(direct)) return direct;
+        var textMatch = Array.from(scope.querySelectorAll('button')).find(function(b) {
+          return isVisEl(b) && signupSubmitTextRe.test((b.textContent || '').trim());
         });
         if (textMatch) return textMatch;
+        var subBtn = scope.querySelector('button[type="submit"]');
+        if (subBtn && isVisEl(subBtn)) return subBtn;
         return document.querySelector('button[type="submit"]');
       };
 
       var hasBirthdayPromptError = function() {
-        var userEl = document.querySelector('#signup-username, input[name="signupUsername"]');
-        var scope = document.querySelector('[data-testid="signup-v2-form-panel"]') || (userEl && userEl.closest && userEl.closest('form')) || (userEl && userEl.parentElement);
+        var userEl = queryUserEl();
+        var scope = document.querySelector('[data-testid="signup-v2-form-panel"]') || (userEl && userEl.closest && userEl.closest('form')) || getSignupScope();
         var text = readFastText(scope);
         return /Birthday must be set first|Tanggal lahir harus diisi|ต้องตั้งค่าวันเกิด|กรุณาระบุวันเกิด|A data de nascimento|Fecha de nacimiento|La date de naissance|Geburtsdatum|Ngày sinh|生年月日|생년월일/i.test(text);
       };
 
       var hasUsernameError = function() {
-        var userEl = document.querySelector('#signup-username, input[name="signupUsername"]');
+        var userEl = queryUserEl();
         if (!userEl) return false;
         if (userEl.getAttribute('aria-invalid') === 'true') return true;
         var v1Err = document.querySelector('#signup-usernameInputValidation');
         if (v1Err && (v1Err.textContent || '').trim().length > 0) return true;
-        var scope = document.querySelector('[data-testid="signup-v2-form-panel"]') || (userEl.closest && userEl.closest('form')) || userEl.parentElement;
+        var scope = document.querySelector('[data-testid="signup-v2-form-panel"]') || (userEl.closest && userEl.closest('form')) || (getSignupScope() !== document ? getSignupScope() : userEl.parentElement);
         var scopeText = readFastText(scope);
         return /(?:This username is already in use|Username is already in use|Username not appropriate for Roblox|Username is not appropriate|Usernames can only|Username must be|Birthday must be set first|Nama pengguna ini sudah digunakan|ชื่อผู้ใช้นี้ถูกใช้ไปแล้ว|ชื่อผู้ใช้ไม่เหมาะสม|Este nome de usuário já está em uso|Nome de usuário já está em uso|não é apropriado para|nomes de usuário só podem|nome de usuário deve|A data de nascimento deve|Este nombre de usuario ya está en uso|Ce nom d'utilisateur est déjà utilisé|Dieser Benutzername wird bereits verwendet|Tên người dùng này đã được sử dụng|このユーザー名はすでに使用されています|이미 사용 중인 사용자 이름)/i.test(scopeText);
       };
@@ -490,12 +608,6 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
       var userMutations = 0;
 
       // Isi Tanggal Lahir bertahap (Bulan -> Hari -> Tahun) lalu ketik Username karakter-per-karakter & klik Gender
-      var queryUserEl = function() {
-        return document.querySelector('#signup-username, input[name="signupUsername"]');
-      };
-      var queryPassEl = function() {
-        return document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
-      };
       applyBirthdayHuman(function(bdayOk) {
         if (!bdayOk) bdayOk = applyBirthday();
         var userEl = queryUserEl();
@@ -508,12 +620,12 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
             // Gender opsional di Roblox: jangan gagalkan status step1Filled bila tombol gender terlokalisasi
             var step1Filled = Boolean(bdayOk && uOk);
 
-            // Tunggu layout V2 (Continue) atau V1 (signup-password + signup-button) siap sebelum memilih alur
+            // Tunggu layout V2 (Continue) atau V1 / Modal 1-langkah (password + Sign Up / Create account) siap sebelum memilih alur
             var layoutWaitTries = 0;
             var waitLayoutTimer = setInterval(function() {
               layoutWaitTries++;
-              var hasV2Cont = Boolean(findContinueBtn());
-              var v1PassEl = document.querySelector('#signup-password, input[name="signupPassword"]');
+              var v1PassEl = queryPassEl();
+              var hasV2Cont = !v1PassEl && Boolean(findContinueBtn());
               var hasV1Ready = Boolean(v1PassEl && findV1SignupBtn());
               if (!hasV2Cont && !hasV1Ready && layoutWaitTries < 20) {
                 return;
@@ -521,7 +633,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
               clearInterval(waitLayoutTimer);
 
               if (!hasV2Cont) {
-                // Alur V1 (Sign Up langsung): ketik password karakter-per-karakter
+                // Alur V1 & Modal Create account 1-langkah: ketik password karakter-per-karakter
                 typeHumanInput(v1PassEl, data.password, function(v1PassOk) {
                   if (!v1PassOk) {
                     var retryV1Pass = queryPassEl();
@@ -554,7 +666,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                       v1Mutating = true;
                       activeUsername = mutateSafeUsername(activeUsername, userMutations);
                       notifyMutatedUsername(activeUsername);
-                      var ue = document.querySelector('#signup-username, input[name="signupUsername"]');
+                      var ue = queryUserEl();
                       typeHumanInput(ue, activeUsername, function() {
                         v1Mutating = false;
                       });
@@ -611,12 +723,12 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
 
                     if (!v1Nudged && (v1Tries === 18 || v1Tries === 42) && sBtn && sBtn.disabled) {
                       v1Nudged = v1Tries === 42;
-                      var ue2 = document.querySelector('#signup-username, input[name="signupUsername"]');
+                      var ue2 = queryUserEl();
                       if (ue2) {
                         setInput(ue2, buildSafeNudgeUsername(activeUsername));
                         setTimeout(function() {
                           setInput(ue2, activeUsername);
-                          var pe2 = document.querySelector('#signup-password, input[name="signupPassword"]');
+                          var pe2 = queryPassEl();
                           if (pe2) setInput(pe2, data.password);
                         }, 150);
                       }
@@ -718,7 +830,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
 
                         // Jika XHR /v2/passwords/validate macet di proxy (> 4.5s atau 10s), picu ulang validasi
                         if ((subTry === 18 || subTry === 40) && btn && btn.disabled) {
-                          var pResetEl = document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
+                          var pResetEl = queryPassEl();
                           if (pResetEl) {
                             setInput(pResetEl, data.password + 'x');
                             setTimeout(function() {
@@ -768,7 +880,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                   step1Mutating = true;
                   activeUsername = mutateSafeUsername(activeUsername, userMutations);
                   notifyMutatedUsername(activeUsername);
-                  var ue = document.querySelector('#signup-username, input[name="signupUsername"]');
+                  var ue = queryUserEl();
                   typeHumanInput(ue, activeUsername, function() {
                     step1Mutating = false;
                   });
@@ -825,7 +937,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                 }
 
                 if ((attempts === 18 || attempts === 42) && contBtn && contBtn.disabled && !hasUsernameError()) {
-                  var ueStuck = document.querySelector('#signup-username, input[name="signupUsername"]');
+                  var ueStuck = queryUserEl();
                   if (ueStuck) {
                     setInput(ueStuck, buildSafeNudgeUsername(activeUsername));
                     setTimeout(function() {
@@ -871,22 +983,46 @@ export async function runRobloxAutofillInMarionette(
   session: FirefoxMarionetteSession,
   payload: RobloxSignupFormPayload
 ): Promise<RobloxAutofillResult> {
-  // Tunggu halaman signup selesai me-render input username, select lahir, dan tombol V2/V1
+  // Tunggu halaman signup (atau landing roblox.com -> klik tombol "Create account" dulu) selesai me-render form
   const waitDeadline = Date.now() + 30000;
+  let lastLandingClickAt = 0;
+  let landingClicks = 0;
   while (Date.now() < waitDeadline) {
-    const ready = await session
-      .executeScript<boolean>(
-        `return Boolean(
-          document.querySelector('#signup-username, input[name="signupUsername"]') &&
-          (Array.from(document.querySelectorAll('select')).some(function(s){return s.options.length>=12;}) ||
-           document.querySelector('select#MonthDropdown, #MonthDropdown select')) &&
-          (document.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"], form[data-testid="signup-form-v2"] button[type="submit"]') ||
-           (document.querySelector('#signup-password, input[name="signupPassword"]') &&
-            document.querySelector('#signup-button, button[type="submit"]')))
-        );`
+    const state = await session
+      .executeScript<{ ready: boolean; clickedLanding: boolean }>(
+        `var canClickLanding = arguments[0];
+         var isVis = function(el){ if(!el) return false; var cs=getComputedStyle(el); if(cs.display==='none'||cs.visibility==='hidden'||parseFloat(cs.opacity||'1')===0) return false; var r=el.getBoundingClientRect(); return r.width>0&&r.height>0; };
+         var dlg = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).filter(isVis).find(function(d){ return Boolean(d.querySelector('input, select, [role="combobox"]')); });
+         var scope = dlg || document;
+         var u = scope.querySelector('#signup-username, input[name="signupUsername"]') || (dlg && Array.from(dlg.querySelectorAll('input[type="text"], input:not([type])')).find(function(i){ return !i.disabled&&!i.readOnly&&isVis(i); }));
+         var sel = Array.from(scope.querySelectorAll('select')).some(function(s){return s.options.length>=12;}) ||
+           Boolean(scope.querySelector('select#MonthDropdown, #MonthDropdown select')) ||
+           Array.from(scope.querySelectorAll('button[role="combobox"], [role="combobox"]')).filter(isVis).length >= 3;
+         var pass = scope.querySelector('#signup-password, input[name="signupPassword"], input[type="password"]');
+         var sub = scope.querySelector('#signup-button, button[type="submit"]') ||
+           Array.from(scope.querySelectorAll('button')).find(function(b){ return isVis(b) && /^(Create Account|Sign Up|Buat akun|Daftar|Continue|Continuar)$/i.test((b.textContent||'').trim()); });
+         if (u && isVis(u) && sel && (sub || pass)) {
+           return { ready: true, clickedLanding: false };
+         }
+         if (canClickLanding && !u && !dlg) {
+           var cta = Array.from(document.querySelectorAll('button, a[role="button"], a')).find(function(el){
+             if (!isVis(el) || el.disabled) return false;
+             if (el.closest && el.closest('[role="dialog"], [aria-modal="true"]')) return false;
+             var t = (el.textContent||'').trim();
+             if (/sign\\s*in|log\\s*in|masuk|download|unduh/i.test(t)) return false;
+             return /^(Create\\s*account|Sign\\s*Up|Buat\\s*akun|Daftar|Criar\\s*conta|Crear\\s*cuenta|สร้างบัญชี|Tạo\\s*tài\\s*khoản)$/i.test(t);
+           });
+           if (cta) { cta.click(); return { ready: false, clickedLanding: true }; }
+         }
+         return { ready: false, clickedLanding: false };`,
+        [landingClicks < 3 && Date.now() - lastLandingClickAt >= 2200]
       )
-      .catch(() => false);
-    if (ready) break;
+      .catch(() => ({ ready: false, clickedLanding: false }));
+    if (state.clickedLanding) {
+      landingClicks++;
+      lastLandingClickAt = Date.now();
+    }
+    if (state.ready) break;
     await new Promise((r) => setTimeout(r, 400));
   }
 
@@ -1004,7 +1140,12 @@ export async function runRobloxAutofillInMarionette(
 
   const hasContinue = await session
     .executeScript<boolean>(
-      `return Boolean(document.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"], form[data-testid="signup-form-v2"] button[type="submit"]'));`
+      `var isVis = function(el){ if(!el) return false; var cs=getComputedStyle(el); return cs.display!=='none'&&cs.visibility!=='hidden'; };
+       var visPass = Array.from(document.querySelectorAll('#signup-password, input[name="signupPassword"], input[type="password"]')).find(isVis);
+       if (visPass) return false;
+       var b = document.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"], form[data-testid="signup-form-v2"] button[type="submit"]');
+       if (!b || !isVis(b)) return false;
+       return !/^(Create Account|Sign Up|Buat akun|Daftar)$/i.test((b.textContent||'').trim());`
     )
     .catch(() => false);
 
@@ -1024,7 +1165,9 @@ export async function runRobloxAutofillInMarionette(
       .catch(() => ({ hasErr: false, bdayErr: false }));
 
   if (!hasContinue) {
-    const passEl = await session.findElement('#signup-password, input[name="signupPassword"]');
+    const passEl = await session.findElement(
+      '#signup-password, input[name="signupPassword"], [role="dialog"] input[type="password"], input[type="password"]'
+    );
     if (passEl) {
       await session.clickElement(passEl).catch(() => { });
       await session.clearElement(passEl).catch(() => { });
@@ -1050,7 +1193,9 @@ export async function runRobloxAutofillInMarionette(
 
       const ready = await session
         .executeScript<boolean>(
-          `var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|Cadastrar-se|Cadastre-se|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');} return Boolean(b && !b.disabled);`
+          `var dlg=Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).find(function(d){return d.querySelector('input');});
+           var sc=dlg||document;
+           var b=sc.querySelector('#signup-button'); if(!b){b=Array.from(sc.querySelectorAll('button')).find(function(x){return /^(Sign Up|Create Account|Buat akun|Daftar|Cadastrar-se|Cadastre-se|Criar conta|สมัครสมาชิก|สร้างบัญชี|Đăng ký|Tạo tài khoản)$/i.test((x.textContent||'').trim());})||sc.querySelector('button[type="submit"]');} return Boolean(b && !b.disabled);`
         )
         .catch(() => false);
       if (ready) {
@@ -1062,7 +1207,9 @@ export async function runRobloxAutofillInMarionette(
         } else {
           await session
             .executeScript(
-              `var b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|Cadastrar-se|Cadastre-se|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');
+              `var dlg=Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).find(function(d){return d.querySelector('input');});
+               var sc=dlg||document;
+               var b=Array.from(sc.querySelectorAll('button')).find(function(x){return /^(Sign Up|Create Account|Buat akun|Daftar|Cadastrar-se|Cadastre-se|Criar conta|สมัครสมาชิก|สร้างบัญชี|Đăng ký|Tạo tài khoản)$/i.test((x.textContent||'').trim());})||sc.querySelector('button[type="submit"]');
                if(b && !b.disabled){ b.click(); }`
             )
             .catch(() => { });
@@ -1072,7 +1219,9 @@ export async function runRobloxAutofillInMarionette(
           await new Promise((r) => setTimeout(r, 1200));
           const btnGone = await session
             .executeScript<boolean>(
-              `var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|Cadastrar-se|Cadastre-se|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');}
+              `var dlg=Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).find(function(d){return d.querySelector('input');});
+               var sc=dlg||document;
+               var b=sc.querySelector('#signup-button'); if(!b){b=Array.from(sc.querySelectorAll('button')).find(function(x){return /^(Sign Up|Create Account|Buat akun|Daftar|Cadastrar-se|Cadastre-se|Criar conta|สมัครสมาชิก|สร้างบัญชี|Đăng ký|Tạo tài khoản)$/i.test((x.textContent||'').trim());})||sc.querySelector('button[type="submit"]');}
                var cap=document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
                return (!b || b.disabled || b.getAttribute('aria-busy')==='true') || Boolean(cap);`
             )
@@ -1084,7 +1233,9 @@ export async function runRobloxAutofillInMarionette(
           await session
             .executeScript(
               `var useSubmit = arguments[0];
-               var b=document.querySelector('#signup-button'); if(!b){b=Array.from(document.querySelectorAll('button')).find(function(x){return /^(Sign Up|Daftar|Cadastrar-se|Cadastre-se|สมัครสมาชิก|Đăng ký)$/i.test((x.textContent||'').trim());})||document.querySelector('button[type="submit"]');}
+               var dlg=Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).find(function(d){return d.querySelector('input');});
+               var sc=dlg||document;
+               var b=sc.querySelector('#signup-button'); if(!b){b=Array.from(sc.querySelectorAll('button')).find(function(x){return /^(Sign Up|Create Account|Buat akun|Daftar|Cadastrar-se|Cadastre-se|Criar conta|สมัครสมาชิก|สร้างบัญชี|Đăng ký|Tạo tài khoản)$/i.test((x.textContent||'').trim());})||sc.querySelector('button[type="submit"]');}
                if(b && !b.disabled){
                  if(useSubmit && b.form && typeof b.form.requestSubmit==='function'){ try{b.form.requestSubmit(b);}catch(_){b.click();} }
                  else { b.click(); }
@@ -1369,18 +1520,63 @@ export async function runRobloxAutofillInPlaywright(
     })
     .catch(() => {});
 
-  await page.waitForSelector('#signup-username, input[name="signupUsername"]', {
-    timeout: 30000,
-  });
-  await page
-    .waitForFunction(
-      () =>
-        Array.from(document.querySelectorAll('select')).some((s) => s.options.length >= 12) ||
-        Boolean(document.querySelector('select#MonthDropdown, #MonthDropdown select')),
-      undefined,
-      { timeout: 15000 }
-    )
-    .catch(() => {});
+  // Jika mendarat di landing page baru roblox.com ("Your next favorite game is here"), klik tombol "Create account" dulu
+  const pwWaitDeadline = Date.now() + 30000;
+  let pwLastLandingClickAt = 0;
+  let pwLandingClicks = 0;
+  while (Date.now() < pwWaitDeadline) {
+    const probe = await page
+      .evaluate((allowClick: boolean) => {
+        const isVis = (el: Element | null): boolean => {
+          if (!el) return false;
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0) {
+            return false;
+          }
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        };
+        const dlg = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+          .filter(isVis)
+          .find((d) => Boolean(d.querySelector('input, select, [role="combobox"]')));
+        const scope: ParentNode = dlg || document;
+        const uEl =
+          scope.querySelector('#signup-username, input[name="signupUsername"]') ||
+          (dlg
+            ? Array.from(dlg.querySelectorAll('input[type="text"], input:not([type])')).find(
+                (i) => !(i as HTMLInputElement).disabled && !(i as HTMLInputElement).readOnly && isVis(i)
+              )
+            : null);
+        const selReady =
+          Array.from(scope.querySelectorAll('select')).some((s) => (s as HTMLSelectElement).options.length >= 12) ||
+          Boolean(scope.querySelector('select#MonthDropdown, #MonthDropdown select')) ||
+          Array.from(scope.querySelectorAll('button[role="combobox"], [role="combobox"]')).filter(isVis).length >= 3;
+        if (uEl && isVis(uEl) && selReady) {
+          return { ready: true, clickedLanding: false };
+        }
+        if (allowClick && !uEl && !dlg) {
+          const cta = Array.from(document.querySelectorAll('button, a[role="button"], a')).find((el) => {
+            if (!isVis(el) || (el as HTMLButtonElement).disabled) return false;
+            if (el.closest('[role="dialog"], [aria-modal="true"]')) return false;
+            const t = (el.textContent || '').trim();
+            if (/sign\s*in|log\s*in|masuk|download|unduh/i.test(t)) return false;
+            return /^(Create\s*account|Sign\s*Up|Buat\s*akun|Daftar|Criar\s*conta|Crear\s*cuenta|สร้างบัญชี|Tạo\s*tài\s*khoản)$/i.test(t);
+          }) as HTMLElement | undefined;
+          if (cta) {
+            cta.click();
+            return { ready: false, clickedLanding: true };
+          }
+        }
+        return { ready: false, clickedLanding: false };
+      }, pwLandingClicks < 3 && Date.now() - pwLastLandingClickAt >= 2200)
+      .catch(() => ({ ready: false, clickedLanding: false }));
+    if (probe.clickedLanding) {
+      pwLandingClicks++;
+      pwLastLandingClickAt = Date.now();
+    }
+    if (probe.ready) break;
+    await page.waitForTimeout(350);
+  }
 
   // Gerakan mouse CDP trusted (isTrusted: true) ringan selama jeda aman sensor _px3
   const pxStart = Date.now();
@@ -1531,7 +1727,7 @@ export function buildManualUserscriptSource(
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.5.9
+// @version      1.6.0
 // @updateURL    ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @downloadURL  ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @description  Isi otomatis form CreateAccount Roblox per-worker (1x klik anti double-submit, 0-reflow modal/error watcher, sync mutasi username, toleran proxy lambat & multi-bahasa termasuk PT-BR /pt)
@@ -1946,8 +2142,8 @@ export function buildManualUserscriptSource(
     fetchAttempt++;
     var activeWid = resolveWorkerId() || initialWorkerId;
     var q = activeWid
-      ? ('?workerId=' + encodeURIComponent(activeWid) + '&v=1.5.9')
-      : '?v=1.5.9';
+      ? ('?workerId=' + encodeURIComponent(activeWid) + '&v=1.6.0')
+      : '?v=1.6.0';
     var settled = false;
     var scheduleRetry = function(delayMs) {
       if (settled) return;
@@ -1994,7 +2190,7 @@ export function buildManualUserscriptSource(
           }
           if (filledCandidateId && filledCandidateId === t.candidateId) return;
 
-          var uEl = document.querySelector('#signup-username, input[name="signupUsername"]');
+          var uEl = findSignupUsernameInput();
           if (!uEl) {
             if (!started && fetchAttempt < MAX_FETCH_ATTEMPTS) setTimeout(fetchAndFill, 600);
             return;
@@ -2030,7 +2226,7 @@ export function buildManualUserscriptSource(
                 !homeHalted &&
                 !yieldedToBuiltinAddon() &&
                 fillRetryCount < 3 &&
-                document.querySelector('#signup-username, input[name="signupUsername"]')
+                findSignupUsernameInput()
               ) {
                 fillRetryCount++;
                 started = false;
@@ -2053,6 +2249,61 @@ export function buildManualUserscriptSource(
     });
   }
 
+  function isVisibleSignupNode(el) {
+    if (!el) return false;
+    try {
+      var cs = window.getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') === 0) return false;
+      var r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    } catch (_e) { return true; }
+  }
+  function getActiveSignupModalOrDoc() {
+    var dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).filter(isVisibleSignupNode);
+    for (var i = dialogs.length - 1; i >= 0; i--) {
+      if (dialogs[i].querySelector('input, select, [role="combobox"]')) return dialogs[i];
+    }
+    return document;
+  }
+  function findSignupUsernameInput() {
+    var scope = getActiveSignupModalOrDoc();
+    var direct = scope.querySelector('#signup-username, input[name="signupUsername"]') ||
+      document.querySelector('#signup-username, input[name="signupUsername"]');
+    if (direct && !direct.disabled && !direct.readOnly && isVisibleSignupNode(direct)) return direct;
+    if (scope !== document) {
+      var modalText = Array.from(scope.querySelectorAll('input[name="username"], input[autocomplete="username"], input[type="text"], input:not([type])')).find(function(inp) {
+        if (inp.disabled || inp.readOnly || !isVisibleSignupNode(inp)) return false;
+        var lbl = ((inp.id || '') + ' ' + (inp.name || '') + ' ' + (inp.placeholder || '')).toLowerCase();
+        return !/search|login|signin|email|phone/.test(lbl);
+      });
+      if (modalText) return modalText;
+    }
+    return direct || null;
+  }
+  var landingCtaClicks = 0;
+  var lastLandingCtaAt = 0;
+  function tryClickLandingCreateAccountCta() {
+    if (landingCtaClicks >= 3 || Date.now() - lastLandingCtaAt < 2200) return false;
+    if (findSignupUsernameInput()) return false;
+    if (getActiveSignupModalOrDoc() !== document) return false;
+    var nodes = Array.from(document.querySelectorAll('button, a[role="button"], a'));
+    var cta = nodes.find(function(el) {
+      if (!isVisibleSignupNode(el) || el.disabled) return false;
+      if (el.closest && el.closest('[role="dialog"], [aria-modal="true"]')) return false;
+      var txt = (el.textContent || '').trim();
+      var aria = (el.getAttribute && el.getAttribute('aria-label') || '').trim();
+      if (/sign\\s*in|log\\s*in|masuk|download|unduh/i.test(txt)) return false;
+      var ctaRe = /^(Create\\s*account|Sign\\s*Up|Buat\\s*akun|Daftar|Criar\\s*conta|Criar\\s*uma\\s*conta|Crear\\s*cuenta|Regístrate|Créer\\s*un\\s*compte|Konto\\s*erstellen|Crea\\s*un\\s*account|アカウントを作成|계정\\s*만들기|创建账号|建立帳號|Создать\\s*аккаунт|Utwórz\\s*konto|Hesap\\s*oluştur|Account\\s*aanmaken|สร้างบัญชี|Tạo\\s*tài\\s*khoản)$/i;
+      return ctaRe.test(txt) || ctaRe.test(aria);
+    });
+    if (!cta) return false;
+    landingCtaClicks++;
+    lastLandingCtaAt = Date.now();
+    try { cta.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch (_e) {}
+    try { cta.click(); } catch (_e) {}
+    return true;
+  }
+
   var tries = 0;
   var domReadyAt = 0;
   var minPx3JitterMs = 1500 + Math.floor(Math.random() * 950);
@@ -2063,12 +2314,24 @@ export function buildManualUserscriptSource(
       return;
     }
     tries++;
-    var uReady = Boolean(document.querySelector('#signup-username, input[name="signupUsername"]'));
-    var selReady = Array.from(document.querySelectorAll('select')).some(function(s) { return s.options.length >= 12; });
+    var uReady = Boolean(findSignupUsernameInput());
+    if (!uReady) {
+      tryClickLandingCreateAccountCta();
+    }
+    var scope = getActiveSignupModalOrDoc();
+    var selReady =
+      Array.from(scope.querySelectorAll('select')).some(function(s) { return s.options.length >= 12; }) ||
+      Array.from(scope.querySelectorAll('button[role="combobox"], [role="combobox"]')).filter(isVisibleSignupNode).length >= 3;
+    var hasPassInput = Boolean(scope.querySelector('#signup-password, input[name="signupPassword"], input[type="password"]'));
+    var hasSubmitOrCreateBtn = Boolean(
+      scope.querySelector('#signup-button, button[type="submit"]') ||
+      Array.from(scope.querySelectorAll('button')).some(function(b) {
+        return isVisibleSignupNode(b) && /^(Create\\s*account|Sign\\s*Up|Buat\\s*akun|Daftar|Criar\\s*conta|Crear\\s*cuenta|สร้างบัญชี|Tạo\\s*tài\\s*khoản)$/i.test((b.textContent || '').trim());
+      })
+    );
     var layoutBtnReady = Boolean(
-      document.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"], form[data-testid="signup-form-v2"] button[type="submit"]') ||
-      (document.querySelector('#signup-password, input[name="signupPassword"]') &&
-       document.querySelector('#signup-button, button[type="submit"]'))
+      scope.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"], form[data-testid="signup-form-v2"] button[type="submit"]') ||
+      (hasPassInput && hasSubmitOrCreateBtn)
     );
     if (uReady && selReady) {
       if (!domReadyAt) domReadyAt = Date.now();

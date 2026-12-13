@@ -923,7 +923,7 @@ export function ensureChromeMainAutofillExtension(
     name: validWorkerId
       ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
       : 'Roblox Form Autofill — RAGE Chrome Utama',
-    version: '2.1.2',
+    version: '2.1.3',
     description:
       'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Dinamis, Static Bypass Policy & Disable Images.',
     permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
@@ -2280,50 +2280,92 @@ if (chrome.cookies && chrome.cookies.onChanged) {
     return false;
   }
 
-  function findV2UsernameInput() {
-    const el = document.querySelector('#signup-username, input[name="signupUsername"]');
-    if (el && !el.disabled && !el.readOnly && isElementVisible(el)) return el;
-    const form = document.querySelector('form[data-testid="signup-form-v2"], [data-testid="signup-v2-form-panel"]');
-    if (form) {
-      const inp = Array.from(form.querySelectorAll('input[type="text"], input:not([type])')).find(
-        (i) => !i.disabled && !i.readOnly && isElementVisible(i)
-      );
-      if (inp) return inp;
+  function getSignupModalScope() {
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).filter(isElementVisible);
+    for (let i = dialogs.length - 1; i >= 0; i--) {
+      if (dialogs[i].querySelector('input, select, [role="combobox"]')) return dialogs[i];
     }
-    return null;
+    const v2Form = document.querySelector('form[data-testid="signup-form-v2"], [data-testid="signup-v2-form-panel"]');
+    if (v2Form && isElementVisible(v2Form)) return v2Form;
+    return document;
+  }
+
+  function findV2UsernameInput() {
+    const scope = getSignupModalScope();
+    const el =
+      scope.querySelector('#signup-username, input[name="signupUsername"]') ||
+      document.querySelector('#signup-username, input[name="signupUsername"]');
+    if (el && !el.disabled && !el.readOnly && isElementVisible(el)) return el;
+    const inp = Array.from(scope.querySelectorAll('input[name="username"], input[autocomplete="username"], input[type="text"], input:not([type])')).find(
+      (i) => {
+        if (i.disabled || i.readOnly || !isElementVisible(i)) return false;
+        const lbl = ((i.id || '') + ' ' + (i.name || '') + ' ' + (i.placeholder || '') + ' ' + (i.getAttribute('aria-label') || '')).toLowerCase();
+        return !/search|login|signin|email|phone/.test(lbl);
+      }
+    );
+    return inp || null;
   }
 
   function findV2PasswordInput() {
-    const el = document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
+    const scope = getSignupModalScope();
+    const el =
+      scope.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]') ||
+      document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
     if (el && !el.disabled && !el.readOnly && isElementVisible(el)) return el;
-    const panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document;
-    const pass = Array.from(panel2.querySelectorAll('input[type="password"]')).find(
-      (i) => !i.disabled && !i.readOnly && isElementVisible(i)
-    );
+    const panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || scope;
+    const pass = Array.from(
+      panel2.querySelectorAll('input[type="password"], input[autocomplete="new-password"], input[placeholder*="8 character" i], input[placeholder*="karakter" i]')
+    ).find((i) => {
+      if (i.disabled || i.readOnly || !isElementVisible(i)) return false;
+      const form = i.closest && i.closest('form');
+      const fid = ((form && (form.id || form.getAttribute('data-testid'))) || '').toLowerCase();
+      return !/login/.test(fid);
+    });
     return pass || null;
   }
 
   function findV2GenderButton(gender) {
+    const scope = getSignupModalScope();
     const isMale = gender === 'male';
     const targetRe = isMale
       ? /^(Male|Pria|Laki-laki|Lelaki|ชาย|เพศชาย|Nam|男性|남성|Masculino|Homme|Männlich|Uomo|Мужской|Mężczyzna|Erkek|Man)$/i
       : /^(Female|Wanita|Perempuan|หญิง|เพศหญิง|Nữ|女性|여성|Feminino|Femenino|Femme|Weiblich|Donna|Женский|Kobieta|Kadın|Vrouw)$/i;
-    const btn = Array.from(document.querySelectorAll('button')).find((b) => {
+    const btn = Array.from(scope.querySelectorAll('button, [role="radio"]')).find((b) => {
       if (b.disabled || !isElementVisible(b)) return false;
       const t = (b.textContent || '').trim();
       const al = (b.getAttribute('aria-label') || '').trim();
       return targetRe.test(t) || targetRe.test(al);
     });
-    return btn || document.querySelector(isMale ? '#MaleButton' : '#FemaleButton');
+    return btn || scope.querySelector(isMale ? '#MaleButton' : '#FemaleButton') || document.querySelector(isMale ? '#MaleButton' : '#FemaleButton');
+  }
+
+  const singleStepSubmitTextRe = /^(Sign Up|Create Account|Buat akun|Daftar|ลงทะเบียน|สมัครสมาชิก|สร้างบัญชี|Đăng ký|Tạo tài khoản|Cadastrar-se|Cadastre-se|Criar conta|Criar uma conta|Regístrate|Registrarse|Crear cuenta|S'inscrire|Créer un compte|Registrieren|Konto erstellen|Registrati|Crea un account|新規登録|アカウントを作成|회원가입|계정 만들기|注册|创建账号|註冊|建立帳號|Регистрация|Создать аккаунт|Zarejestruj się|Utwórz konto|Kaydol|Hesap oluştur|Aanmelden|Account aanmaken)$/i;
+
+  function findSingleStepModalSubmitButton() {
+    const scope = getSignupModalScope();
+    const direct = scope.querySelector('#signup-button') || document.querySelector('#signup-button');
+    if (direct && isElementVisible(direct)) return direct;
+    const byText = Array.from(scope.querySelectorAll('button')).find(
+      (b) => isElementVisible(b) && singleStepSubmitTextRe.test((b.textContent || '').trim())
+    );
+    if (byText) return byText;
+    const sub = scope.querySelector('button[type="submit"]');
+    return sub && isElementVisible(sub) ? sub : null;
   }
 
   function findV2ContinueButton() {
-    const direct = document.querySelector(
-      'button[aria-label="Continue"], button[aria-label="Continuar"], form[data-testid="signup-form-v2"] button[type="submit"]'
-    );
+    // Jika input Password sudah tampil bersamaan dengan Username (modal Create account 1-langkah),
+    // jangan pernah menganggap tombol Create account sebagai tombol Continue V2 2-langkah!
+    if (findV2UsernameInput() && findV2PasswordInput()) return null;
+    const scope = getSignupModalScope();
+    const direct = scope.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"]');
     if (direct && isElementVisible(direct)) return direct;
+    const v2Sub = scope.querySelector('form[data-testid="signup-form-v2"] button[type="submit"]');
+    if (v2Sub && isElementVisible(v2Sub) && !singleStepSubmitTextRe.test((v2Sub.textContent || '').trim())) {
+      return v2Sub;
+    }
     return (
-      Array.from(document.querySelectorAll('button')).find((b) => {
+      Array.from(scope.querySelectorAll('button')).find((b) => {
         if (!isElementVisible(b)) return false;
         return /^(Continue|Next|Lanjutkan|Teruskan|ดำเนินการต่อ|ถัดไป|Tiếp tục|Continuar|Avançar|Prosseguir|Próximo|Continuer|Weiter|Continua|次へ|続行|계속|계속하기|继续|繼續|Продолжить|Kontynuuj|Devam|Devam Et|Doorgaan)$/i.test(
           (b.textContent || '').trim()
@@ -2339,6 +2381,7 @@ if (chrome.cookies && chrome.cookies.onChanged) {
     }
     const passEl = findV2PasswordInput();
     if (!passEl) return false;
+    if (findV2UsernameInput()) return false;
     return !findV2ContinueButton();
   }
 
@@ -2543,6 +2586,119 @@ if (chrome.cookies && chrome.cookies.onChanged) {
     }
   }
 
+  async function runSingleStepModalFlow(data, shouldStop, notice) {
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    let activeUsername = data.username;
+    let mutations = 0;
+
+    if (document.documentElement && document.documentElement.dataset) {
+      document.documentElement.dataset.rageV2Mode = '1';
+      document.documentElement.dataset.rageActiveUsername = activeUsername;
+    }
+
+    await pause(randDelay(360, 740));
+    if (shouldStop()) return;
+    const bdayOk = await applyBirthdayV2(data);
+    if (shouldStop()) return;
+
+    const uEl = findV2UsernameInput();
+    if (!uEl) throw new Error('Input Username modal tidak ditemukan.');
+    await typeHumanInput(uEl, activeUsername, shouldStop);
+    if (shouldStop()) return;
+    await pause(randDelay(180, 340));
+
+    const pEl = findV2PasswordInput();
+    if (!pEl) throw new Error('Input Password modal tidak ditemukan.');
+    await typeHumanInput(pEl, data.password, shouldStop);
+    if (shouldStop()) return;
+    await pause(randDelay(180, 340));
+    if (pEl.value !== data.password) {
+      setNativeInputValue(pEl, data.password);
+      await pause(150);
+    }
+
+    const gBtn = findV2GenderButton(data.gender);
+    if (gBtn) {
+      const selected =
+        gBtn.getAttribute('aria-pressed') === 'true' ||
+        gBtn.getAttribute('aria-checked') === 'true' ||
+        Array.from(gBtn.classList).some((c) => /(^|[-_])(selected|active|checked)($|[-_])/.test(c));
+      if (!selected) await humanClickElement(gBtn);
+      await pause(randDelay(220, 400));
+    }
+    notice('RAGE Autofill terisi (' + activeUsername + '). Menunggu tombol Create account...');
+
+    for (let tick = 0; tick < 80; tick++) {
+      if (shouldStop()) return;
+      if (isChallengeVisibleQuick()) {
+        await pause(500);
+        continue;
+      }
+      if (hasV2BirthdayError() || (!bdayOk && tick === 4)) {
+        await applyBirthdayV2(data);
+      }
+      if (hasV2UsernameError() && mutations < 12) {
+        mutations++;
+        activeUsername = generateUsername();
+        if (document.documentElement && document.documentElement.dataset) {
+          document.documentElement.dataset.rageActiveUsername = activeUsername;
+        }
+        const curU = findV2UsernameInput();
+        if (curU) await typeHumanInput(curU, activeUsername, shouldStop);
+        try {
+          void chrome.runtime.sendMessage({
+            type: 'rage-username-mutated',
+            candidateId: (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.rageCandidateId) || '',
+            username: activeUsername,
+          });
+        } catch {}
+        await pause(randDelay(460, 740));
+        continue;
+      }
+
+      const subBtn = findSingleStepModalSubmitButton();
+      if (subBtn && !subBtn.disabled) {
+        const cid =
+          (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.rageCandidateId) || '';
+        try {
+          await chrome.runtime.sendMessage({
+            type: 'signup-submit',
+            candidateId: cid,
+            username: activeUsername,
+            password: data.password,
+          });
+        } catch {}
+        if (document.documentElement && document.documentElement.dataset) {
+          document.documentElement.dataset.rageV2Submitted = '1';
+        }
+        await pause(randDelay(320, 640));
+        const latestBtn = findSingleStepModalSubmitButton();
+        if (latestBtn && !latestBtn.disabled && !isChallengeVisibleQuick()) {
+          await humanClickElement(latestBtn);
+          notice('Create account diklik otomatis (' + activeUsername + '). Menunggu verifikasi...');
+          return;
+        }
+      }
+
+      if ((tick === 16 || tick === 36) && subBtn && subBtn.disabled && !hasV2UsernameError()) {
+        const curU = findV2UsernameInput();
+        const curP = findV2PasswordInput();
+        if (curU) {
+          const nudge = activeUsername.length >= 20 ? activeUsername.slice(0, 19) + '1' : activeUsername + '1';
+          setNativeInputValue(curU, nudge);
+          await pause(120);
+          setNativeInputValue(curU, activeUsername);
+        }
+        if (curP) {
+          setNativeInputValue(curP, data.password + 'x');
+          await pause(120);
+          setNativeInputValue(curP, data.password);
+        }
+      }
+      await pause(250);
+    }
+  }
+
   function startAutofill() {
     if (location.protocol !== 'https:' || !/(?:^|\\.)roblox\\.com$/i.test(location.hostname)) return;
     const isSignupPage =
@@ -2562,6 +2718,7 @@ if (chrome.cookies && chrome.cookies.onChanged) {
           event.target.id === 'signup-v2-password' ||
           event.target.name === 'signupUsername' ||
           event.target.name === 'signupPassword' ||
+          event.target.type === 'password' ||
           (event.target.closest && event.target.closest('.gender-button')))
       ) {
         edited = true;
@@ -2596,16 +2753,48 @@ if (chrome.cookies && chrome.cookies.onChanged) {
       if (!fields.slice(0, 3).every((el) => el.tagName === 'SELECT' && el.options.length > 1)) return null;
       return fields;
     }
+    function hasBirthdayControls() {
+      const sels = resolveBirthdaySelects();
+      if (sels.mSel && sels.dSel && sels.ySel) return true;
+      const scope = getSignupModalScope();
+      return Array.from(scope.querySelectorAll('button[role="combobox"], [role="combobox"]')).filter(isElementVisible).length >= 3;
+    }
+    function isSingleStepModalReady() {
+      const uEl = findV2UsernameInput();
+      const pEl = findV2PasswordInput();
+      const subBtn = findSingleStepModalSubmitButton();
+      return Boolean(uEl && pEl && subBtn && hasBirthdayControls());
+    }
     function isV2Ready() {
       if (isV2Step2Active() && findV2PasswordInput()) return true;
       const uEl = findV2UsernameInput();
       const contBtn = findV2ContinueButton();
       if (!uEl || !contBtn) return false;
-      const sels = resolveBirthdaySelects();
-      const hasSelects = Boolean(sels.mSel && sels.dSel && sels.ySel);
-      const hasCombos =
-        Array.from(document.querySelectorAll('button[role="combobox"], [role="combobox"]')).filter(isElementVisible).length >= 3;
-      return hasSelects || hasCombos;
+      return hasBirthdayControls();
+    }
+    let landingCtaClicks = 0;
+    let lastLandingCtaAt = 0;
+    function tryClickLandingCreateAccountBtn() {
+      if (landingCtaClicks >= 3 || Date.now() - lastLandingCtaAt < 2200) return false;
+      if (findV2UsernameInput() || findV2PasswordInput()) return false;
+      const openDialog = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).find(
+        (d) => isElementVisible(d) && d.querySelector('input, select, [role="combobox"]')
+      );
+      if (openDialog) return false;
+      const cta = Array.from(document.querySelectorAll('button, a[role="button"], a')).find((el) => {
+        if (!isElementVisible(el) || el.disabled) return false;
+        if (el.closest && el.closest('[role="dialog"], [aria-modal="true"]')) return false;
+        const txt = (el.textContent || '').trim();
+        const aria = (el.getAttribute('aria-label') || '').trim();
+        if (/sign\\s*in|log\\s*in|masuk|download|unduh/i.test(txt)) return false;
+        return singleStepSubmitTextRe.test(txt) || singleStepSubmitTextRe.test(aria);
+      });
+      if (!cta) return false;
+      landingCtaClicks++;
+      lastLandingCtaAt = Date.now();
+      try { cta.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch {}
+      try { cta.click(); } catch {}
+      return true;
     }
 
     async function loadSignupData() {
@@ -2645,12 +2834,24 @@ if (chrome.cookies && chrome.cookies.onChanged) {
     async function attempt() {
       if (done || busy || edited) return;
       const v1Fields = fieldsReadyV1();
-      const v2Ready = !v1Fields && isV2Ready();
-      if (!v1Fields && !v2Ready) return;
+      const singleStepModal = !v1Fields && isSingleStepModalReady();
+      const v2Ready = !v1Fields && !singleStepModal && isV2Ready();
+      if (!v1Fields && !singleStepModal && !v2Ready) {
+        tryClickLandingCreateAccountBtn();
+        return;
+      }
 
       if (v1Fields && v1Fields.some((el) => el.value !== '')) {
         stop();
         return;
+      }
+      if (singleStepModal) {
+        const uEl = findV2UsernameInput();
+        const pEl = findV2PasswordInput();
+        if (uEl && uEl.value !== '' && pEl && pEl.value !== '') {
+          stop();
+          return;
+        }
       }
       if (v2Ready) {
         const uEl = findV2UsernameInput();
@@ -2675,6 +2876,8 @@ if (chrome.cookies && chrome.cookies.onChanged) {
           if (!current || current.some((el) => el.value !== '')) return;
           await fillRoblox(data, () => edited);
           notice('RAGE Autofill V1 terisi (' + data.username + '). Menunggu Sign Up otomatis...');
+        } else if (singleStepModal) {
+          await runSingleStepModalFlow(data, () => edited, notice);
         } else {
           await runV2MultiStepFlow(data, () => edited, notice);
         }
@@ -2692,7 +2895,7 @@ if (chrome.cookies && chrome.cookies.onChanged) {
     observer = new MutationObserver(() => { void attempt(); });
     observer.observe(document.documentElement, { childList: true, subtree: true });
     poll = setInterval(() => { void attempt(); }, 500);
-    timeout = setTimeout(stop, 45000);
+    timeout = setTimeout(stop, 60000);
     void attempt();
   }
 
@@ -2745,10 +2948,20 @@ if (chrome.cookies && chrome.cookies.onChanged) {
   }
 
   function hasVisibleSignupUsername() {
-    const el = document.querySelector('#signup-username, input[name="signupUsername"]');
-    if (!el) return false;
-    const cs = window.getComputedStyle(el);
-    return cs.visibility !== 'hidden' && cs.display !== 'none' && el.getClientRects().length > 0;
+    const direct = document.querySelector('#signup-username, input[name="signupUsername"]');
+    if (direct) {
+      const cs = window.getComputedStyle(direct);
+      if (cs.visibility !== 'hidden' && cs.display !== 'none' && direct.getClientRects().length > 0) return true;
+    }
+    const dlg = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).find((d) => {
+      const cs = window.getComputedStyle(d);
+      return cs.visibility !== 'hidden' && cs.display !== 'none' && d.getClientRects().length > 0;
+    });
+    if (dlg) {
+      const inp = dlg.querySelector('input[type="text"], input[name="username"], input[autocomplete="username"], input[type="password"]');
+      if (inp && inp.getClientRects().length > 0) return true;
+    }
+    return false;
   }
 
   async function check() {

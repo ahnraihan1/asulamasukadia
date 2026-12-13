@@ -912,7 +912,7 @@ export function ensureChromiumRageAutofillAddon(
     name: validWorkerId
       ? `RAGE Autofill Worker #${validWorkerId} (Chromium Built-in)`
       : 'RAGE Autofill (Chromium Built-in)',
-    version: '1.7.0',
+    version: '1.7.1',
     description:
       'Autofill 0-Klik, tangkap cookie .ROBLOSECURITY instan, & kontrol worker Roblox untuk Fingerprint Chromium (Non-CDP)',
     permissions: stripDecorativeMedia || hasStaticPolicy ? ['cookies', 'declarativeNetRequest'] : ['cookies'],
