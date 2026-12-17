@@ -35,9 +35,9 @@ export const apiV1Router = Router();
 // Helper wrapper for async route handlers
 const asyncHandler =
   (fn: (req: Request, res: Response, next: NextFunction) => Promise<void> | void) =>
-  (req: Request, res: Response, next: NextFunction) => {
-    Promise.resolve(fn(req, res, next)).catch(next);
-  };
+    (req: Request, res: Response, next: NextFunction) => {
+      Promise.resolve(fn(req, res, next)).catch(next);
+    };
 
 // ============================================================================
 // SYSTEM HEALTH
@@ -55,11 +55,11 @@ apiV1Router.get(
           (SELECT COUNT(*) FROM credential_metadata WHERE deleted_at IS NULL) as vault_items_count`
       )
       .get() as {
-      accounts_count: number;
-      candidates_count: number;
-      jobs_count: number;
-      vault_items_count: number;
-    };
+        accounts_count: number;
+        candidates_count: number;
+        jobs_count: number;
+        vault_items_count: number;
+      };
 
     res.json({
       success: true,
@@ -665,6 +665,7 @@ const batchStartSchema = z.object({
   proxyStaticBypassRules: z.string().max(1024).optional().default(''),
   proxyDisableImages: z.boolean().optional().default(false),
   signupUrlMode: z.enum(['ROOT', 'CREATE_ACCOUNT']).optional().default('ROOT'),
+  autoCloseOnTryAgain: z.boolean().optional().default(true),
   autoSplitWindow: z.boolean().optional().default(true),
   windowSplitMode: z.enum(['AUTO', 'COLUMNS', 'GRID']).optional().default('AUTO'),
   workerTimeoutSeconds: z.coerce.number().int().min(0).max(3600).optional().default(120),
@@ -1210,19 +1211,19 @@ apiV1Router.post(
     const accepted =
       cookieVal.length > 20
         ? BrowserAssistService.notifyManualCookieCaptured(workerId, cookieVal, {
-            robloxUserId:
-              typeof body.robloxUserId === 'string' && body.robloxUserId.trim()
-                ? body.robloxUserId.trim()
-                : null,
-            robloxUsername:
-              typeof body.robloxUsername === 'string' && body.robloxUsername.trim()
-                ? body.robloxUsername.trim()
-                : null,
-            password:
-              typeof body.password === 'string' && body.password.length >= 8
-                ? body.password
-                : null,
-          })
+          robloxUserId:
+            typeof body.robloxUserId === 'string' && body.robloxUserId.trim()
+              ? body.robloxUserId.trim()
+              : null,
+          robloxUsername:
+            typeof body.robloxUsername === 'string' && body.robloxUsername.trim()
+              ? body.robloxUsername.trim()
+              : null,
+          password:
+            typeof body.password === 'string' && body.password.length >= 8
+              ? body.password
+              : null,
+        })
         : false;
     res.json({ success: true, data: { received: accepted, workerId: workerId ?? 0 } });
   })
@@ -1269,8 +1270,8 @@ apiV1Router.get(
       : `<script>setTimeout(function(){location.replace(${JSON.stringify(targetSignupUrl)});},60);</script>`;
     res.send(
       `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="rage-worker-id" content="${workerId}"><title>RAGE Chrome Worker #${workerId}</title></head>` +
-        `<body style="background:#0b0b12;color:#e2e8f0;font:13px monospace;padding:20px"><div id="boot-msg">Menyiapkan ekstensi autofill RAGE Google Chrome Utama Worker #${workerId}...</div>` +
-        `${redirectScript}</body></html>`
+      `<body style="background:#0b0b12;color:#e2e8f0;font:13px monospace;padding:20px"><div id="boot-msg">Menyiapkan ekstensi autofill RAGE Google Chrome Utama Worker #${workerId}...</div>` +
+      `${redirectScript}</body></html>`
     );
   })
 );

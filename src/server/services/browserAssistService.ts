@@ -296,6 +296,7 @@ export interface BatchRegistrationConfig {
   proxyStaticBypassRules?: string;
   proxyDisableImages?: boolean;
   signupUrlMode?: RobloxSignupUrlMode;
+  autoCloseOnTryAgain?: boolean;
   autoSplitWindow?: boolean;
   windowSplitMode?: WindowSplitMode;
   workerTimeoutSeconds?: number;
@@ -434,6 +435,7 @@ export class BrowserAssistService {
       proxyStaticBypassRules?: string;
       proxyDisableImages?: boolean;
       signupUrlMode?: RobloxSignupUrlMode;
+    autoCloseOnTryAgain?: boolean;
     }
   >();
   private static workerMutatedUsernames = new Map<
@@ -2661,6 +2663,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
     signupUrlMode?: RobloxSignupUrlMode;
+    autoCloseOnTryAgain?: boolean;
     tileRect?: WindowRect | null;
     chromeFingerprintUseGeoIp?: boolean;
     chromeFingerprintHeadless?: boolean;
@@ -3530,6 +3533,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         proxyStaticBypassRules: batchStaticPolicy.staticBypassRules,
         proxyDisableImages: batchStaticPolicy.disableImages,
         signupUrlMode,
+        autoCloseOnTryAgain: config.autoCloseOnTryAgain ?? true,
         autoSplitWindow,
         windowSplitMode,
         workerTimeoutSeconds,
@@ -3746,6 +3750,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           proxyStaticBypassRules: batchStaticPolicy.staticBypassRules,
           proxyDisableImages: batchStaticPolicy.disableImages,
           signupUrlMode,
+          autoCloseOnTryAgain: config.autoCloseOnTryAgain ?? true,
           timeoutSeconds: workerTimeoutSeconds,
           onDeadline: (deadlineAt) => {
             workerSlot.deadlineAt = deadlineAt;
@@ -4090,6 +4095,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
     signupUrlMode?: RobloxSignupUrlMode;
+    autoCloseOnTryAgain?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -4145,6 +4151,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     });
     const staticPolicyActive = isStaticMediaPolicyActive(staticPolicy);
 
+    const autoCloseOnTryAgain = params.autoCloseOnTryAgain ?? true;
     const releaseOrParkSession = async (keepAliveForReuse: boolean): Promise<void> => {
       if (reusableChromeApp) {
         const shouldKeepAlive =
@@ -4432,7 +4439,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         // Deteksi cepat modal "Please try again" / error fatal Step 2 tiap tick (~750ms) agar Chromium langsung tutup:
         // 1) Membaca sinyal `dataset.rageFatalError` dari ekstensi RAGE Watcher MV3 (menembus OOPIF Arkose/PX & Shadow DOM)
         // 2) Fallback pemindaian langsung DOM + Shadow DOM (tanpa pemotongan 1200 karakter) pada main frame & child frames
-        if (!page.isClosed()) {
+        if (autoCloseOnTryAgain && !page.isClosed()) {
           try {
             const topWatcherErr = await page
               .evaluate(() => {
@@ -4662,6 +4669,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
     signupUrlMode?: RobloxSignupUrlMode;
+    autoCloseOnTryAgain?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -5105,6 +5113,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
     signupUrlMode?: RobloxSignupUrlMode;
+    autoCloseOnTryAgain?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -5126,6 +5135,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           ? 'RAGE_ADAPTED_CLOSE'
           : 'RAGE_ADAPTED';
     const closeAfterAccount = autofillMode === 'RAGE_ADAPTED_CLOSE';
+    const autoCloseOnTryAgain = params.autoCloseOnTryAgain ?? true;
     const noDebugPort = Boolean(params.chromeManualNoDebugPort);
     const dataSaver = params.proxyDataSaver ?? true;
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
@@ -5434,7 +5444,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         }
 
         const fastErr = this.consumeManualSignupError(workerId, sessionStartMs, totalWorkers <= 1);
-        if (fastErr) {
+        if (fastErr && (autoCloseOnTryAgain || /roblox\.cn|ip china/i.test(fastErr))) {
           fastErrorReason = fastErr;
           break;
         }
@@ -5560,6 +5570,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
     signupUrlMode?: RobloxSignupUrlMode;
+    autoCloseOnTryAgain?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -5572,6 +5583,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const blockHeavyMedia = dataSaver ? (params.proxyBlockHeavyMedia ?? false) : false;
     const useGeoIp = params.fingerprintChromiumUseGeoIp ?? true;
     const useHeadless = Boolean(params.fingerprintChromiumHeadless);
+    const autoCloseOnTryAgain = params.autoCloseOnTryAgain ?? true;
     const staticPolicy = normalizeStaticMediaPolicy({
       staticBypassMode: params.proxyStaticBypassMode,
       staticBypassRules: params.proxyStaticBypassRules,
@@ -5806,7 +5818,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
         // 3) Fast-abort instan saat modal "Please try again", Step 2 unknown error, atau roblox.cn terdeteksi
         const fastErr = this.consumeManualSignupError(workerId, sessionStartMs, totalWorkers <= 1);
-        if (fastErr) {
+        if (fastErr && (autoCloseOnTryAgain || /roblox\.cn|ip china/i.test(fastErr))) {
           fastErrorReason = fastErr;
           this.activeAutofillTargets.delete(workerId);
           break;
@@ -5971,6 +5983,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
     signupUrlMode?: RobloxSignupUrlMode;
+    autoCloseOnTryAgain?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -5996,6 +6009,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       disableImages: params.proxyDisableImages,
     });
     const preferMaster = params.useMasterWarmProfile ?? true;
+    const autoCloseOnTryAgain = params.autoCloseOnTryAgain ?? true;
 
     const info = params.cachedFirefoxInfo ?? detectFirefoxProfiles(params.customFirefoxProfilePath);
     const camMasterDir = getMasterCamoufoxProfileDir(this.getProfilesRootDir());
@@ -6438,7 +6452,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         }
 
         const fastErr = this.consumeManualSignupError(workerId, sessionStartMs, totalWorkers <= 1);
-        if (fastErr) {
+        if (fastErr && (autoCloseOnTryAgain || /roblox\.cn|ip china/i.test(fastErr))) {
           fastErrorReason = fastErr;
           this.activeAutofillTargets.delete(workerId);
           break;
@@ -6677,6 +6691,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     proxyStaticBypassRules?: string;
     proxyDisableImages?: boolean;
     signupUrlMode?: RobloxSignupUrlMode;
+    autoCloseOnTryAgain?: boolean;
     timeoutSeconds?: number;
     onDeadline?: (deadlineAt: number | null) => void;
     birthDay: string;
@@ -6710,6 +6725,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     try {
       if (variant === 'FIREFOX_MAIN') {
         const preferMaster = params.useMasterWarmProfile ?? true;
+    const autoCloseOnTryAgain = params.autoCloseOnTryAgain ?? true;
         const prepared = prepareMainFirefoxProfileForWorker({
           workerId,
           profilesRootDir: this.getProfilesRootDir(),

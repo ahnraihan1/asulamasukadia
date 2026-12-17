@@ -195,6 +195,9 @@ export function App() {
   const [signupUrlMode, setSignupUrlMode] = useState<RobloxSignupUrlMode>(() =>
     savedCfg.signupUrlMode === 'CREATE_ACCOUNT' ? 'CREATE_ACCOUNT' : 'ROOT'
   );
+  const [autoCloseOnTryAgain, setAutoCloseOnTryAgain] = useState<boolean>(
+    () => savedCfg.autoCloseOnTryAgain ?? true
+  );
   const [proxyOneAccountOneSticky, setProxyOneAccountOneSticky] = useState<boolean>(
     () => savedCfg.proxyOneAccountOneSticky ?? true
   );
@@ -1543,6 +1546,7 @@ export function App() {
           proxyStaticBypassRules,
           proxyDisableImages,
           signupUrlMode,
+          autoCloseOnTryAgain,
           proxyOneAccountOneSticky,
           proxyStickyMode,
           proxyDistributionMode,
@@ -1587,6 +1591,7 @@ export function App() {
     proxyStaticBypassRules,
     proxyDisableImages,
     signupUrlMode,
+    autoCloseOnTryAgain,
     proxyOneAccountOneSticky,
     proxyStickyMode,
     proxyDistributionMode,
@@ -2643,6 +2648,7 @@ export function App() {
             proxyStaticBypassRules,
             proxyDisableImages,
             signupUrlMode,
+            autoCloseOnTryAgain,
             proxyOneAccountOneSticky,
             proxyStickyMode,
             proxyDistributionMode,
@@ -2711,6 +2717,7 @@ export function App() {
           proxyStaticBypassRules,
           proxyDisableImages,
           signupUrlMode,
+          autoCloseOnTryAgain,
           proxyOneAccountOneSticky,
           proxyStickyMode,
           proxyDistributionMode,
@@ -3502,6 +3509,8 @@ export function App() {
           setProxyDisableImages={setProxyDisableImages}
           signupUrlMode={signupUrlMode}
           setSignupUrlMode={setSignupUrlMode}
+          autoCloseOnTryAgain={autoCloseOnTryAgain}
+          setAutoCloseOnTryAgain={setAutoCloseOnTryAgain}
           proxyOneAccountOneSticky={proxyOneAccountOneSticky}
           setProxyOneAccountOneSticky={setProxyOneAccountOneSticky}
           proxyStickyMode={proxyStickyMode}

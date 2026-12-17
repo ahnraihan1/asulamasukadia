@@ -155,6 +155,8 @@ interface GeneratorWorkspaceProps {
   setProxyDisableImages: (v: boolean) => void;
   signupUrlMode: RobloxSignupUrlMode;
   setSignupUrlMode: (v: RobloxSignupUrlMode) => void;
+  autoCloseOnTryAgain: boolean;
+  setAutoCloseOnTryAgain: (v: boolean) => void;
   proxyOneAccountOneSticky: boolean;
   setProxyOneAccountOneSticky: (v: boolean) => void;
   proxyStickyMode: ProxyStickyMode;
@@ -302,6 +304,8 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
     setProxyDisableImages,
     signupUrlMode,
     setSignupUrlMode,
+    autoCloseOnTryAgain,
+    setAutoCloseOnTryAgain,
     proxyOneAccountOneSticky,
     setProxyOneAccountOneSticky,
     proxyStickyMode,
@@ -908,6 +912,26 @@ export function GeneratorWorkspace(props: GeneratorWorkspaceProps) {
                     </button>
                   </div>
                 </div>
+
+                {/* Toggle Auto-Close Browser saat "Please try again" */}
+                <label className="rounded-xl border border-zinc-800 bg-zinc-950/75 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs cursor-pointer">
+                  <div className="min-w-0">
+                    <div className="font-mono font-semibold text-zinc-200">
+                      Auto-Close Browser saat &quot;Please try again&quot;
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-0.5">
+                      {autoCloseOnTryAgain
+                        ? 'Aktif: browser langsung ditutup & ganti IP saat muncul "Please try again".'
+                        : 'Nonaktif: browser dibiarkan tetap terbuka saat "Please try again" agar bisa dicoba manual.'}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={autoCloseOnTryAgain}
+                    onChange={(e) => setAutoCloseOnTryAgain(e.target.checked)}
+                    className="accent-emerald-500 h-4 w-4 shrink-0"
+                  />
+                </label>
 
                 {/* Fingerprint Chromium (adryfish/fingerprint-chromium C++ Stealth) Panel */}
                 {browserVariant === 'FINGERPRINT_CHROMIUM' && (
