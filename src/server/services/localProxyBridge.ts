@@ -815,11 +815,11 @@ const DATAIMPULSE_FAILOVER_COUNTRIES = [
 ] as const;
 
 const EMBEDDED_STICKY_SESSION_REGEX =
-  /([_-](?:hardsession|lockedsession|session|sessid|sess|sid)[_-])([A-Za-z0-9]+)/i;
+  /([_-](?:hardsession|lockedsession|session|sessid|sess|ssid|sid)[_-])([A-Za-z0-9]+)/i;
 
 /**
  * Mendeteksi parameter sesi sticky tertanam pada username/password proxy
- * (mis. Evomi `_session-a1b2c3d4`, `_hardsession-`, Legion Proxy `_session-zflnht74p0`, `-session-abc123`, `-sid-xyz`).
+ * (mis. Evomi `_session-a1b2c3d4`, `_hardsession-`, Legion Proxy `_session-zflnht74p0`, CrawlProxies `-ssid-9up9k4vh`, `-session-abc123`, `-sid-xyz`).
  */
 export function hasEmbeddedStickySession(value?: string): boolean {
   return Boolean(value && EMBEDDED_STICKY_SESSION_REGEX.test(value));

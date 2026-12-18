@@ -83,12 +83,15 @@ import {
   wipeAllBrowserHistoryAndSiteDataKeepExtensions,
 } from '../src/server/services/firefoxManualCapture.js';
 import {
+  extractEmbeddedStickyToken,
   handlePlaywrightStaticMediaRoute,
+  hasEmbeddedStickySession,
   isBlockedByDataSaver,
   isDecorativeRobloxMediaUrl,
   isMediaRequestUrl,
   LocalProxyBridge,
   parseStaticBypassRules,
+  replaceEmbeddedStickySession,
   resolveHProxyStickyPort,
   shouldDirectBypassStaticHost,
   TRANSPARENT_1X1_GIF_BUFFER,
@@ -6776,6 +6779,21 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       });
       const cfBg = fs.readFileSync(path.join(cfDir, 'background.js'), 'utf8');
       expect(cfBg).toContain('updateStaticPolicyFx');
+    });
+
+    it('parses CrawlProxies -ssid-<token>-sst-<ttl> format and rotates only the ssid token', () => {
+      const parsed = BrowserAssistService.parseProxyString(
+        'prem.crawlproxies.com:8080:user123-ssid-9up9k4vh-sst-1800:dummyPass123'
+      );
+      expect(parsed).not.toBeNull();
+      expect(parsed?.server).toBe('http://prem.crawlproxies.com:8080');
+      expect(parsed?.username).toBe('user123-ssid-9up9k4vh-sst-1800');
+      expect(parsed?.password).toBe('dummyPass123');
+      expect(hasEmbeddedStickySession(parsed?.username)).toBe(true);
+      expect(extractEmbeddedStickyToken(parsed?.username)).toBe('9up9k4vh');
+      expect(replaceEmbeddedStickySession(parsed!.username!, 'abcd1234')).toBe(
+        'user123-ssid-abcd1234-sst-1800'
+      );
     });
   });
 });
