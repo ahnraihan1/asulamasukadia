@@ -923,7 +923,7 @@ export function ensureChromeMainAutofillExtension(
     name: validWorkerId
       ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
       : 'Roblox Form Autofill — RAGE Chrome Utama',
-    version: '2.1.4',
+    version: '2.1.5',
     description:
       'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Dinamis, Static Bypass Policy & Disable Images.',
     permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
@@ -2306,19 +2306,31 @@ if (chrome.cookies && chrome.cookies.onChanged) {
     return inp || null;
   }
 
+  function isInsideHiddenV2Panel2(el) {
+    if (!el) return false;
+    const p2 =
+      (typeof el.closest === 'function' && el.closest('[data-testid="signup-v2-add-auth-method-panel"]')) ||
+      document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]');
+    if (!p2) return false;
+    const p2Hidden = p2.classList.contains('invisible') || p2.getAttribute('aria-hidden') === 'true';
+    if (!p2Hidden) return false;
+    if (el.id === 'signup-v2-password') return true;
+    return typeof p2.contains === 'function' ? p2.contains(el) : false;
+  }
+
   function findV2PasswordInput() {
     const scope = getSignupModalScope();
     const el =
       scope.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]') ||
       document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
-    if (el && !el.disabled && !el.readOnly && isElementVisible(el)) return el;
+    if (el && !el.disabled && !el.readOnly && isElementVisible(el) && !isInsideHiddenV2Panel2(el)) return el;
     const panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || scope;
     const pass = Array.from(
       panel2.querySelectorAll('input[type="password"], input[autocomplete="new-password"], input[placeholder*="8 character" i], input[placeholder*="karakter" i]')
     ).find((i) => {
-      if (i.disabled || i.readOnly || !isElementVisible(i)) return false;
+      if (i.disabled || i.readOnly || !isElementVisible(i) || isInsideHiddenV2Panel2(i)) return false;
       const form = i.closest && i.closest('form');
-      const fid = ((form && (form.id || form.getAttribute('data-testid'))) || '').toLowerCase();
+      const fid = ((form && (form.id || (typeof form.getAttribute === 'function' ? form.getAttribute('data-testid') : ''))) || '').toLowerCase();
       return !/login/.test(fid);
     });
     return pass || null;
@@ -2354,30 +2366,38 @@ if (chrome.cookies && chrome.cookies.onChanged) {
   }
 
   function findV2ContinueButton() {
-    // Jika input Password sudah tampil bersamaan dengan Username (modal Create account 1-langkah),
-    // jangan pernah menganggap tombol Create account sebagai tombol Continue V2 2-langkah!
-    if (findV2UsernameInput() && findV2PasswordInput()) return null;
     const scope = getSignupModalScope();
     const direct = scope.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"]');
     if (direct && isElementVisible(direct)) return direct;
+    const textCont = Array.from(scope.querySelectorAll('button')).find((b) => {
+      if (!isElementVisible(b)) return false;
+      return /^(Continue|Next|Lanjutkan|Teruskan|ดำเนินการต่อ|ถัดไป|Tiếp tục|Continuar|Avançar|Prosseguir|Próximo|Continuer|Weiter|Continua|次へ|続行|계속|계속하기|继续|繼續|Продолжить|Kontynuuj|Devam|Devam Et|Doorgaan)$/i.test(
+        String(b.textContent || '').replace(/\\s+/g, ' ').trim()
+      );
+    });
+    if (textCont) return textCont;
+    // Jika input Password sudah benar-benar tampil bersamaan dengan Username (modal Create account 1-langkah),
+    // jangan pernah menganggap tombol Create account sebagai tombol Continue V2 2-langkah!
+    if (findV2UsernameInput() && findV2PasswordInput()) return null;
     const v2Sub = scope.querySelector('form[data-testid="signup-form-v2"] button[type="submit"]');
-    if (v2Sub && isElementVisible(v2Sub) && !singleStepSubmitTextRe.test((v2Sub.textContent || '').trim())) {
+    if (v2Sub && isElementVisible(v2Sub) && !singleStepSubmitTextRe.test(String(v2Sub.textContent || '').replace(/\\s+/g, ' ').trim())) {
       return v2Sub;
     }
-    return (
-      Array.from(scope.querySelectorAll('button')).find((b) => {
-        if (!isElementVisible(b)) return false;
-        return /^(Continue|Next|Lanjutkan|Teruskan|ดำเนินการต่อ|ถัดไป|Tiếp tục|Continuar|Avançar|Prosseguir|Próximo|Continuer|Weiter|Continua|次へ|続行|계속|계속하기|继续|繼續|Продолжить|Kontynuuj|Devam|Devam Et|Doorgaan)$/i.test(
-          (b.textContent || '').trim()
-        );
-      }) || null
-    );
+    return null;
   }
 
   function isV2Step2Active() {
     const panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]');
     if (panel2) {
-      return !panel2.classList.contains('invisible') && panel2.getAttribute('aria-hidden') !== 'true';
+      const panel2Hidden =
+        panel2.classList.contains('invisible') || panel2.getAttribute('aria-hidden') === 'true';
+      if (!panel2Hidden) return true;
+      const passCheck = findV2PasswordInput();
+      if (!passCheck || (typeof panel2.contains === 'function' && panel2.contains(passCheck))) {
+        return false;
+      }
+      if (findV2UsernameInput()) return false;
+      return !findV2ContinueButton();
     }
     const passEl = findV2PasswordInput();
     if (!passEl) return false;
@@ -2386,21 +2406,65 @@ if (chrome.cookies && chrome.cookies.onChanged) {
   }
 
   function findV2AddPasswordButton() {
-    const direct = document.querySelector(
-      'button[aria-label="Add password"], button[aria-label="Adicionar senha"], button[aria-label="Adicionar uma senha"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]'
-    );
-    if (direct && isElementVisible(direct)) return direct;
-    const panel2 =
-      document.querySelector('[data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"]') ||
-      getSignupModalScope();
-    const btns = Array.from(panel2.querySelectorAll('button')).filter(isElementVisible);
     const addPassRe = /^(Add password|Tambahkan kata sandi|Tambah kata sandi|เพิ่มรหัสผ่าน|Thêm mật khẩu|Adicionar senha|Adicionar uma senha|Definir senha|Añadir contraseña|Agregar contraseña|Ajouter un mot de passe|Passwort hinzufügen|Aggiungi password|パスワードを追加|비밀번호 추가|添加密码|Добавить пароль|Dodaj hasło|Şifre ekle)$/i;
-    const addPassBtn = btns.find((b) => addPassRe.test((b.textContent || '').trim()) || addPassRe.test((b.getAttribute('aria-label') || '').trim()));
+    const nonPassRe = /passkey|kunci\\s*sandi|chave\\s*de\\s*acesso|google|apple|back|kembali|show|hide/i;
+    const normTxt = (el) => String((el && el.textContent) || '').replace(/\\s+/g, ' ').trim();
+    const isAddPass = (b) =>
+      Boolean(b && isElementVisible(b)) &&
+      (addPassRe.test(normTxt(b)) || addPassRe.test(String(b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim()));
+
+    const directList = Array.from(
+      document.querySelectorAll(
+        'button[aria-label="Add password"], button[aria-label="Adicionar senha"], button[aria-label="Adicionar uma senha"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]'
+      )
+    ).filter(isElementVisible);
+    const directMatch = directList.find(isAddPass) || directList.find((b) => !nonPassRe.test(normTxt(b)));
+    if (directMatch) return directMatch;
+
+    const passEl = findV2PasswordInput();
+    const passForm = passEl && passEl.closest ? passEl.closest('form') : null;
+    if (passForm) {
+      const formBtns = Array.from(passForm.querySelectorAll('button, [role="button"], input[type="submit"]')).filter(isElementVisible);
+      const formAddPass = formBtns.find(isAddPass);
+      if (formAddPass) return formAddPass;
+      const formSubmit = formBtns.find((b) => {
+        const isSub =
+          (b.tagName === 'BUTTON' && (b.type === 'submit' || b.getAttribute('type') === 'submit')) ||
+          (b.tagName === 'INPUT' && b.type === 'submit');
+        return isSub && !nonPassRe.test(normTxt(b));
+      });
+      if (formSubmit) return formSubmit;
+    }
+
+    const rawPanel2 = document.querySelector(
+      '[data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"]'
+    );
+    const panel2 = rawPanel2 && isElementVisible(rawPanel2) ? rawPanel2 : getSignupModalScope();
+    const btns = Array.from(panel2.querySelectorAll('button, [role="button"]')).filter(isElementVisible);
+    const addPassBtn = btns.find(isAddPass);
     if (addPassBtn) return addPassBtn;
+
+    const docAddPass = Array.from(document.querySelectorAll('button, [role="button"]')).find(isAddPass);
+    if (docAddPass) return docAddPass;
+
+    let passTop = -1;
+    try {
+      if (passEl && typeof passEl.getBoundingClientRect === 'function') {
+        const pr = passEl.getBoundingClientRect();
+        if (pr && pr.height > 0) passTop = pr.top;
+      }
+    } catch {}
     return (
       btns.find((b) => {
         if (b.closest && b.closest('header, nav, [role="heading"]')) return false;
-        return singleStepSubmitTextRe.test((b.textContent || '').trim());
+        if (!singleStepSubmitTextRe.test(normTxt(b))) return false;
+        if (passTop >= 0 && typeof b.getBoundingClientRect === 'function') {
+          try {
+            const br = b.getBoundingClientRect();
+            if (br && br.height > 0 && br.top < passTop) return false;
+          } catch {}
+        }
+        return true;
       }) || null
     );
   }

@@ -245,10 +245,21 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         var dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).filter(isVisEl);
         for (var di = dialogs.length - 1; di >= 0; di--) {
           var dlg = dialogs[di];
-          if (dlg.querySelector('input, select, [role="combobox"]')) return dlg;
+          if (dlg && typeof dlg.querySelector === 'function' && typeof dlg.querySelectorAll === 'function' && dlg.querySelector('input, select, [role="combobox"]')) {
+            return dlg;
+          }
         }
         var v2Form = document.querySelector('form[data-testid="signup-form-v2"], [data-testid="signup-v2-form-panel"]');
-        if (v2Form && isVisEl(v2Form)) return v2Form;
+        if (
+          v2Form &&
+          typeof v2Form.querySelector === 'function' &&
+          typeof v2Form.querySelectorAll === 'function' &&
+          !(v2Form.classList && v2Form.classList.contains('invisible')) &&
+          !(typeof v2Form.getAttribute === 'function' && v2Form.getAttribute('aria-hidden') === 'true') &&
+          isVisEl(v2Form)
+        ) {
+          return v2Form;
+        }
         return document;
       };
       var queryUserEl = function() {
@@ -266,27 +277,48 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         }
         return direct || null;
       };
+      var isInsideHiddenPanel2 = function(el) {
+        if (!el) return false;
+        var p2 = (typeof el.closest === 'function' && el.closest('[data-testid="signup-v2-add-auth-method-panel"]')) ||
+          document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]');
+        if (!p2) return false;
+        var p2Hidden = p2.classList.contains('invisible') ||
+          (typeof p2.getAttribute === 'function' && p2.getAttribute('aria-hidden') === 'true');
+        if (!p2Hidden) return false;
+        if (el.id === 'signup-v2-password') return true;
+        if (typeof p2.contains === 'function') return p2.contains(el);
+        return false;
+      };
       var queryPassEl = function() {
         var scope = getSignupScope();
-        var direct = scope.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]') ||
-          document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"]');
-        if (direct && !direct.disabled && !direct.readOnly && isVisEl(direct)) return direct;
+        var directCandidates = [
+          scope.querySelector('#signup-v2-password'),
+          scope.querySelector('#signup-password, input[name="signupPassword"]'),
+          document.querySelector('#signup-v2-password'),
+          document.querySelector('#signup-password, input[name="signupPassword"]'),
+        ];
+        for (var di = 0; di < directCandidates.length; di++) {
+          var direct = directCandidates[di];
+          if (direct && !direct.disabled && !direct.readOnly && isVisEl(direct) && !isInsideHiddenPanel2(direct)) {
+            return direct;
+          }
+        }
         var candidates = Array.from(scope.querySelectorAll('input[type="password"], input[autocomplete="new-password"], input[placeholder*="8 character" i], input[placeholder*="karakter" i]'));
         for (var i = 0; i < candidates.length; i++) {
           var inp = candidates[i];
-          if (inp.disabled || inp.readOnly || !isVisEl(inp)) continue;
-          var form = inp.closest ? inp.closest('form') : null;
-          var formId = ((form && (form.id || form.getAttribute('data-testid'))) || '').toLowerCase();
+          if (inp.disabled || inp.readOnly || !isVisEl(inp) || isInsideHiddenPanel2(inp)) continue;
+          var form = typeof inp.closest === 'function' ? inp.closest('form') : null;
+          var formId = ((form && (form.id || (typeof form.getAttribute === 'function' ? form.getAttribute('data-testid') : ''))) || '').toLowerCase();
           if (/login/.test(formId)) continue;
           return inp;
         }
         if (scope !== document) {
           var docPass = Array.from(document.querySelectorAll('input[type="password"], input[autocomplete="new-password"]')).find(function(i) {
-            return !i.disabled && !i.readOnly && isVisEl(i);
+            return !i.disabled && !i.readOnly && isVisEl(i) && !isInsideHiddenPanel2(i);
           });
           if (docPass) return docPass;
         }
-        return direct || null;
+        return null;
       };
 
       var resolveBirthdaySelects = function() {
@@ -429,7 +461,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
           ? /^(Male|Pria|Laki-laki|Lelaki|ชาย|เพศชาย|Nam|男性|남성|Masculino|Homme|Männlich|Uomo|Мужской|Mężczyzna|Erkek|Man)$/i
           : /^(Female|Wanita|Perempuan|หญิง|เพศหญิง|Nữ|女性|여성|Feminino|Femenino|Femme|Weiblich|Donna|Женский|Kobieta|Kadın|Vrouw)$/i;
         var allGenderRe = /^(Male|Female|Pria|Wanita|Laki-laki|Lelaki|Perempuan|ชาย|เพศชาย|หญิง|เพศหญิง|Nam|Nữ|男性|女性|남성|여성|Masculino|Feminino|Femenino|Homme|Femme|Männlich|Weiblich|Uomo|Donna|Мужской|Женский|Mężczyzna|Kobieta|Erkek|Kadın|Man|Vrouw)$/i;
-        var genderBtns = Array.from(scope.querySelectorAll('button, [role="radio"]')).filter(function(b) {
+        var genderBtns = Array.from(scope.querySelectorAll('button')).concat(Array.from(scope.querySelectorAll('[role="radio"]'))).filter(function(b) {
           if (!isVisEl(b)) return false;
           var t = (b.textContent || '').trim();
           var al = (b.getAttribute && b.getAttribute('aria-label') || '').trim();
@@ -465,46 +497,108 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
       var continueTextRe = /^(Continue|Next|Lanjutkan|Teruskan|ดำเนินการต่อ|ถัดไป|Tiếp tục|Continuar|Avançar|Prosseguir|Próximo|Continuer|Weiter|Continua|次へ|続行|계속|계속하기|继续|繼續|Продолжить|Kontynuuj|Devam|Devam Et|Doorgaan)$/i;
 
       var findContinueBtn = function() {
-        // Jika input Password sudah tampil bersamaan dengan Username (modal Create account 1-langkah),
-        // ini BUKAN V2 2-langkah — jangan salah klik tombol submit sebagai Continue!
-        if (queryPassEl() && queryUserEl()) return null;
         var scope = getSignupScope();
         var direct = scope.querySelector('button[aria-label="Continue"], button[aria-label="Continuar"]');
         if (direct && isVisEl(direct)) return direct;
+        var textCont = Array.from(scope.querySelectorAll('button')).find(function(b) {
+          return isVisEl(b) && continueTextRe.test(String(b.textContent || '').replace(/\\s+/g, ' ').trim());
+        });
+        if (textCont) return textCont;
+        // Jika input Password sudah benar-benar visible bersamaan dengan Username (modal Create account 1-langkah),
+        // jangan salah anggap tombol submit sebagai Continue!
+        if (queryPassEl() && queryUserEl()) return null;
         var v2Sub = scope.querySelector('form[data-testid="signup-form-v2"] button[type="submit"]');
-        if (v2Sub && isVisEl(v2Sub) && !signupSubmitTextRe.test((v2Sub.textContent || '').trim())) return v2Sub;
-        return Array.from(scope.querySelectorAll('button')).find(function(b) {
-          return isVisEl(b) && continueTextRe.test((b.textContent || '').trim());
-        }) || null;
+        if (v2Sub && isVisEl(v2Sub) && !signupSubmitTextRe.test(String(v2Sub.textContent || '').replace(/\\s+/g, ' ').trim())) return v2Sub;
+        return null;
+      };
+
+      var isBtnDisabled = function(b) {
+        if (!b) return true;
+        return Boolean(b.disabled) || (typeof b.getAttribute === 'function' && b.getAttribute('aria-disabled') === 'true');
       };
 
       var isStep2Active = function() {
         var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]');
         if (panel2) {
-          return !panel2.classList.contains('invisible') && panel2.getAttribute('aria-hidden') !== 'true';
+          var panel2Hidden = panel2.classList.contains('invisible') || (typeof panel2.getAttribute === 'function' && panel2.getAttribute('aria-hidden') === 'true');
+          if (!panel2Hidden) return true;
+          if (findContinueBtn()) return false;
+          var passCheck = queryPassEl();
+          return Boolean(passCheck);
         }
-        var passEl = queryPassEl();
-        if (!passEl) return false;
         if (findContinueBtn()) return false;
-        return isVisEl(passEl);
+        var passEl = queryPassEl();
+        return Boolean(passEl);
       };
 
       var addPasswordTextRe = /^(Add password|Tambahkan kata sandi|Tambah kata sandi|เพิ่มรหัสผ่าน|Thêm mật khẩu|Adicionar senha|Adicionar uma senha|Definir senha|Añadir contraseña|Agregar contraseña|Ajouter un mot de passe|Passwort hinzufügen|Aggiungi password|パスワードを追加|비밀번호 추가|添加密码|Добавить пароль|Dodaj hasło|Şifre ekle)$/i;
+      var nonPasswordSubmitRe = /passkey|kunci\\s*sandi|chave\\s*de\\s*acesso|google|apple|back|kembali|show|hide|tampilkan|sembunyikan/i;
+      var normBtnText = function(b) {
+        return String((b && b.textContent) || '').replace(/\\s+/g, ' ').trim();
+      };
+      var isAddPasswordButton = function(b) {
+        if (!b || !isVisEl(b)) return false;
+        var t = normBtnText(b);
+        var al = String((b.getAttribute && b.getAttribute('aria-label')) || '').replace(/\\s+/g, ' ').trim();
+        return addPasswordTextRe.test(t) || addPasswordTextRe.test(al);
+      };
 
       var findAddPasswordBtn = function() {
-        var direct = document.querySelector('button[aria-label="Add password"], button[aria-label="Adicionar senha"], button[aria-label="Adicionar uma senha"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
-        if (direct && isVisEl(direct)) return direct;
-        var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"]') || getSignupScope();
-        var btns = Array.from(panel2.querySelectorAll('button')).filter(isVisEl);
-        var addPassMatch = btns.find(function(b) {
-          var t = (b.textContent || '').trim();
-          var al = (b.getAttribute && b.getAttribute('aria-label') || '').trim();
-          return addPasswordTextRe.test(t) || addPasswordTextRe.test(al);
+        var directSel = 'button[aria-label="Add password"], button[aria-label="Adicionar senha"], button[aria-label="Adicionar uma senha"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]';
+        var directFirst = document.querySelector(directSel);
+        if (directFirst && isVisEl(directFirst) && !nonPasswordSubmitRe.test(normBtnText(directFirst))) {
+          return directFirst;
+        }
+        var directList = Array.from(document.querySelectorAll(directSel)).filter(isVisEl);
+        var directMatch = directList.find(isAddPasswordButton) || directList.find(function(b) {
+          return !nonPasswordSubmitRe.test(normBtnText(b));
         });
-        if (addPassMatch) return addPassMatch;
-        return btns.find(function(b) {
+        if (directMatch) return directMatch;
+
+        var passEl = queryPassEl();
+        var passForm = passEl && typeof passEl.closest === 'function' ? passEl.closest('form') : null;
+        if (passForm && typeof passForm.querySelectorAll === 'function') {
+          var formBtns = Array.from(passForm.querySelectorAll('button, [role="button"], input[type="submit"]')).filter(isVisEl);
+          var formAddPass = formBtns.find(isAddPasswordButton);
+          if (formAddPass) return formAddPass;
+          var formSubmit = formBtns.find(function(b) {
+            var isSub = (b.tagName === 'BUTTON' && (b.type === 'submit' || (typeof b.getAttribute === 'function' && b.getAttribute('type') === 'submit'))) || (b.tagName === 'INPUT' && b.type === 'submit');
+            if (!isSub) return false;
+            var t = normBtnText(b);
+            return !nonPasswordSubmitRe.test(t) && !continueTextRe.test(t);
+          });
+          if (formSubmit) return formSubmit;
+        }
+
+        var rawPanel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"]');
+        var panel2 = (rawPanel2 && isVisEl(rawPanel2)) ? rawPanel2 : getSignupScope();
+        var panelBtns = typeof panel2.querySelectorAll === 'function'
+          ? Array.from(panel2.querySelectorAll('button')).concat(Array.from(panel2.querySelectorAll('[role="button"]'))).filter(isVisEl)
+          : [];
+        var panelAddPass = panelBtns.find(isAddPasswordButton);
+        if (panelAddPass) return panelAddPass;
+
+        var docBtns = Array.from(document.querySelectorAll('button')).concat(Array.from(document.querySelectorAll('[role="button"]')));
+        var docAddPass = docBtns.find(isAddPasswordButton);
+        if (docAddPass) return docAddPass;
+
+        var passTop = -1;
+        try {
+          if (passEl && typeof passEl.getBoundingClientRect === 'function') {
+            var pr = passEl.getBoundingClientRect();
+            if (pr && pr.height > 0) passTop = pr.top;
+          }
+        } catch (_e) {}
+        return panelBtns.find(function(b) {
           if (b.closest && b.closest('header, nav, [role="heading"]')) return false;
-          return signupSubmitTextRe.test((b.textContent || '').trim());
+          if (!signupSubmitTextRe.test(normBtnText(b))) return false;
+          if (passTop >= 0 && typeof b.getBoundingClientRect === 'function') {
+            try {
+              var br = b.getBoundingClientRect();
+              if (br && br.height > 0 && br.top < passTop) return false;
+            } catch (_e) {}
+          }
+          return true;
         }) || null;
       };
 
@@ -585,7 +679,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
 
       // 1x klik tunggal bergaya natural (hover -> pointerdown/mousedown -> focus -> mouseup -> 1x click tanpa double-submit)
       var triggerButtonClick = function(btn, useFormSubmitFallback) {
-        if (!btn || btn.disabled) return false;
+        if (isBtnDisabled(btn)) return false;
         try {
           if (typeof btn.scrollIntoView === 'function') {
             btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -633,8 +727,8 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
             var layoutWaitTries = 0;
             var waitLayoutTimer = setInterval(function() {
               layoutWaitTries++;
-              var v1PassEl = queryPassEl();
-              var hasV2Cont = !v1PassEl && Boolean(findContinueBtn());
+              var hasV2Cont = Boolean(findContinueBtn());
+              var v1PassEl = hasV2Cont ? null : queryPassEl();
               var hasV1Ready = Boolean(v1PassEl && findV1SignupBtn());
               if (!hasV2Cont && !hasV1Ready && layoutWaitTries < 20) {
                 return;
@@ -788,14 +882,14 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
 
                         var btn = findAddPasswordBtn();
                         var pxReady = Boolean(data.pxAlreadyWaited) || hasRealPx3Cookie() || subTry >= 16;
-                        if (btn && !btn.disabled && pxReady) {
+                        if (btn && !isBtnDisabled(btn) && pxReady) {
                           subClicking = true;
                           setTimeout(function() {
                             var latestBtn = findAddPasswordBtn();
-                            if (latestBtn && !latestBtn.disabled) {
+                            if (latestBtn && !isBtnDisabled(latestBtn)) {
                               glidePointerTo(latestBtn, function() {
                                 var clickBtn = findAddPasswordBtn();
-                                if (!clickBtn || clickBtn.disabled) {
+                                if (!clickBtn || isBtnDisabled(clickBtn)) {
                                   subClicking = false;
                                   return;
                                 }
@@ -812,7 +906,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                                     getSignupScope();
                                   var panelErrTxt = readFastText(panel2El);
                                   var hasFatalStep2Err = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts|something went wrong\\.?\\s*please try again|\\bplease\\s+try\\s+again\\b|\\btente\\s+novamente\\b|\\binténtalo\\s+de\\s+nuevo\\b|\\bcoba\\s+lagi\\b|ลองอีกครั้ง|ocorreu um erro desconhecido|tente novamente mais tarde|muitas tentativas|algo deu errado|ocurrió un error desconocido|demasiados intentos|terjadi kesalahan tidak diketahui|ขออภัย!?\\s*เกิดข้อผิดพลาด|ลองอีกครั้งในภายหลัง|une erreur inconnue s'est produite|ein unbekannter fehler ist aufgetreten|đã xảy ra lỗi không xác định|不明なエラーが発生しました|알 수 없는 오류가 발생했습니다/i.test(panelErrTxt);
-                                  if (!curBtn || curBtn.disabled || curBtn.getAttribute('aria-busy') === 'true' || captcha || hasFatalStep2Err) {
+                                  if (!curBtn || isBtnDisabled(curBtn) || curBtn.getAttribute('aria-busy') === 'true' || captcha || hasFatalStep2Err) {
                                     clearInterval(wdApTimer);
                                     clearInterval(subTimer);
                                     resolve({
@@ -841,7 +935,7 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                         }
 
                         // Jika XHR /v2/passwords/validate macet di proxy (> 4.5s atau 10s), picu ulang validasi
-                        if ((subTry === 18 || subTry === 40) && btn && btn.disabled) {
+                        if ((subTry === 18 || subTry === 40) && btn && isBtnDisabled(btn)) {
                           var pResetEl = queryPassEl();
                           if (pResetEl) {
                             setInput(pResetEl, data.password + 'x');
@@ -1403,21 +1497,29 @@ export async function runRobloxAutofillInMarionette(
       .catch(() => false);
 
     if (passwordFilled) {
+      const findMarionetteAddPassSnippet = `
+        var addPassRe=/^(Add password|Tambahkan kata sandi|Tambah kata sandi|เพิ่มรหัสผ่าน|Thêm mật khẩu|Adicionar senha|Adicionar uma senha|Definir senha|Añadir contraseña|Agregar contraseña|Ajouter un mot de passe|Passwort hinzufügen|Aggiungi password|パスワードを追加|비밀번호 추가|添加密码|Добавить пароль|Dodaj hasło|Şifre ekle)$/i;
+        var isVis=function(el){if(!el)return false;var cs=getComputedStyle(el);if(cs.display==='none'||cs.visibility==='hidden'||parseFloat(cs.opacity||'1')===0)return false;var r=el.getBoundingClientRect();return r.width>0&&r.height>0;};
+        var isEn=function(b){return Boolean(b&&isVis(b)&&!b.disabled&&b.getAttribute('aria-disabled')!=='true');};
+        var norm=function(b){return String((b&&b.textContent)||'').replace(/\\s+/g,' ').trim();};
+        var direct=Array.from(document.querySelectorAll('button[aria-label="Add password"], button[aria-label="Adicionar senha"], button[aria-label="Adicionar uma senha"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]')).find(isEn);
+        var passInp=document.querySelector('#signup-v2-password, #signup-password, input[name="signupPassword"], input[type="password"]');
+        var passForm=passInp&&passInp.closest?passInp.closest('form'):null;
+        var formBtn=passForm?Array.from(passForm.querySelectorAll('button, [role="button"], input[type="submit"]')).find(function(b){return isEn(b)&&(addPassRe.test(norm(b))||b.type==='submit')&&!/passkey|google|apple/i.test(norm(b));}):null;
+        var textBtn=Array.from(document.querySelectorAll('button, [role="button"]')).find(function(b){return isEn(b)&&(addPassRe.test(norm(b))||addPassRe.test(String(b.getAttribute('aria-label')||'').replace(/\\s+/g,' ').trim()));});
+        var b=direct||formBtn||textBtn||null;
+      `;
       const addStart = Date.now();
       const addDeadline = addStart + 30000;
       let passNudged = false;
       while (Date.now() < addDeadline) {
         const readyAdd = await session
-          .executeScript<boolean>(
-            `var btn=document.querySelector('button[aria-label="Add password"]:not([disabled]), form[data-testid="add-auth-method-page"] button[type="submit"]:not([disabled]), [data-testid="password-auth-method"] button[type="submit"]:not([disabled])'); return Boolean(btn);`
-          )
+          .executeScript<boolean>(`${findMarionetteAddPassSnippet} return Boolean(b);`)
           .catch(() => false);
         if (readyAdd) {
           await new Promise((r) => setTimeout(r, randJitter(320, 720)));
           const stillReadyAdd = await session
-            .executeScript<boolean>(
-              `var btn=document.querySelector('button[aria-label="Add password"]:not([disabled]), form[data-testid="add-auth-method-page"] button[type="submit"]:not([disabled]), [data-testid="password-auth-method"] button[type="submit"]:not([disabled])'); return Boolean(btn);`
-            )
+            .executeScript<boolean>(`${findMarionetteAddPassSnippet} return Boolean(b);`)
             .catch(() => false);
           if (stillReadyAdd) {
             // 1x klik tunggal (native Marionette atau fallback JS click) tanpa double-submit
@@ -1428,10 +1530,7 @@ export async function runRobloxAutofillInMarionette(
               await session.clickElement(addBtnId).catch(() => { });
             } else {
               await session
-                .executeScript(
-                  `var b=document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
-                   if(b && !b.disabled){ b.click(); }`
-                )
+                .executeScript(`${findMarionetteAddPassSnippet} if(b){ b.click(); }`)
                 .catch(() => { });
             }
             // Watchdog tenang (1800ms): tombol harus disabled/aria-busy/hilang, captcha muncul, atau fatal error Step 2
@@ -1439,11 +1538,11 @@ export async function runRobloxAutofillInMarionette(
               await new Promise((r) => setTimeout(r, 1800));
               const btnDone = await session
                 .executeScript<boolean>(
-                  `var b=document.querySelector('button[aria-label="Add password"]:not([disabled]), form[data-testid="add-auth-method-page"] button[type="submit"]:not([disabled]), [data-testid="password-auth-method"] button[type="submit"]:not([disabled])');
+                  `${findMarionetteAddPassSnippet}
                    var cap=document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
-                   var p2=document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document.querySelector('[role="alert"]');
+                   var p2=document.querySelector('[data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"]') || document.querySelector('[role="alert"], #signup-error-message, .text-error');
                    var errTxt=(p2 && typeof p2.textContent==='string' ? p2.textContent : '') || '';
-                   var fatal=/sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts|ocorreu um erro desconhecido|tente novamente mais tarde|muitas tentativas|algo deu errado/i.test(errTxt);
+                   var fatal=/sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts|\\bplease\\s+try\\s+again\\b|ocorreu um erro desconhecido|tente novamente mais tarde|muitas tentativas|algo deu errado/i.test(errTxt);
                    return !b || b.getAttribute('aria-busy')==='true' || Boolean(cap) || fatal;`
                 )
                 .catch(() => false);
@@ -1454,8 +1553,8 @@ export async function runRobloxAutofillInMarionette(
               await session
                 .executeScript(
                   `var useSubmit = arguments[0];
-                   var b=document.querySelector('button[aria-label="Add password"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
-                   if(b && !b.disabled){
+                   ${findMarionetteAddPassSnippet}
+                   if(b){
                      if(useSubmit && b.form && typeof b.form.requestSubmit==='function'){ try{b.form.requestSubmit(b);}catch(_){b.click();} }
                      else { b.click(); }
                    }`,
@@ -1739,7 +1838,7 @@ export function buildManualUserscriptSource(
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.6.1
+// @version      1.6.2
 // @updateURL    ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @downloadURL  ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @description  Isi otomatis form CreateAccount Roblox per-worker (1x klik anti double-submit, 0-reflow modal/error watcher, sync mutasi username, toleran proxy lambat & multi-bahasa termasuk PT-BR /pt)
@@ -2127,8 +2226,17 @@ export function buildManualUserscriptSource(
         setTimeout(function() {
           if (errSignalSent || homeHalted || /\\/home/i.test(location.pathname)) return;
           if (document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]')) return;
-          var apBtn = document.querySelector('button[aria-label="Add password"], button[aria-label="Adicionar senha"], button[aria-label="Adicionar uma senha"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"], #signup-button');
-          if (apBtn && !apBtn.disabled) {
+          var apBtn = Array.from(document.querySelectorAll('button[aria-label="Add password"], button[aria-label="Adicionar senha"], button[aria-label="Adicionar uma senha"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"], #signup-button')).find(function(b) {
+            return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && isVisibleSignupNode(b);
+          });
+          if (!apBtn) {
+            apBtn = Array.from(document.querySelectorAll('button, [role="button"]')).find(function(b) {
+              if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true' || !isVisibleSignupNode(b)) return false;
+              var t = String(b.textContent || '').replace(/\\s+/g, ' ').trim();
+              return /^(Add password|Tambahkan kata sandi|Tambah kata sandi|เพิ่มรหัสผ่าน|Thêm mật khẩu|Adicionar senha|Adicionar uma senha|Definir senha|Añadir contraseña|Agregar contraseña|Ajouter un mot de passe|Passwort hinzufügen|Aggiungi password|パスワードを追加|비밀번호 추가|添加密码|Добавить пароль|Dodaj hasło|Şifre ekle)$/i.test(t);
+            });
+          }
+          if (apBtn) {
             try { apBtn.click(); } catch (_e) {}
           }
         }, 1800);
@@ -2159,8 +2267,8 @@ export function buildManualUserscriptSource(
     fetchAttempt++;
     var activeWid = resolveWorkerId() || initialWorkerId;
     var q = activeWid
-      ? ('?workerId=' + encodeURIComponent(activeWid) + '&v=1.6.1')
-      : '?v=1.6.1';
+      ? ('?workerId=' + encodeURIComponent(activeWid) + '&v=1.6.2')
+      : '?v=1.6.2';
     var settled = false;
     var scheduleRetry = function(delayMs) {
       if (settled) return;

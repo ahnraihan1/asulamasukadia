@@ -1008,7 +1008,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         .get('/api/v1/registration/rage-autofill.user.js')
         .set('Host', '127.0.0.1:4000');
       expect(res.status).toBe(200);
-      expect(res.text).toContain('1.6.1');
+      expect(res.text).toContain('1.6.2');
       expect(res.text).toContain('document-start');
       expect(res.text).toContain('window.stop()');
       expect(res.text).not.toContain('rw=');
@@ -1892,6 +1892,218 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       }
     }, 30000);
 
+    it('clicks Step 2 Add password button without aria-label and never clicks Create account header above password field', async () => {
+      const origWindow = (globalThis as any).window;
+      const origDocument = (globalThis as any).document;
+      const origEvent = (globalThis as any).Event;
+      const origKeyboardEvent = (globalThis as any).KeyboardEvent;
+      const origHtmlInput = (globalThis as any).HTMLInputElement;
+      const origHtmlSelect = (globalThis as any).HTMLSelectElement;
+
+      class MockEvent {
+        type: string;
+        bubbles: boolean;
+        constructor(type: string, opts?: { bubbles?: boolean }) {
+          this.type = type;
+          this.bubbles = Boolean(opts?.bubbles);
+        }
+      }
+      class MockInput {
+        private _val = '';
+        disabled = false;
+        readOnly = false;
+        type = 'text';
+        id = '';
+        name = '';
+        placeholder = '';
+        listeners: Record<string, Array<() => void>> = {};
+        closestForm: any = null;
+        rect = { left: 20, top: 180, width: 280, height: 40 };
+        get value() {
+          return this._val;
+        }
+        set value(v: string) {
+          this._val = String(v);
+        }
+        focus() {}
+        blur() {}
+        getAttribute(_k: string) {
+          return null;
+        }
+        getBoundingClientRect() {
+          return this.rect;
+        }
+        closest(sel: string) {
+          return sel === 'form' ? this.closestForm : null;
+        }
+        addEventListener(ev: string, fn: () => void) {
+          this.listeners[ev] = this.listeners[ev] || [];
+          this.listeners[ev].push(fn);
+        }
+        dispatchEvent(ev: MockEvent) {
+          for (const fn of this.listeners[ev.type] || []) fn();
+          return true;
+        }
+      }
+      class MockSelect {
+        private _val = '';
+        options: Array<{ value: string }>;
+        constructor(vals: string[]) {
+          this.options = vals.map((v) => ({ value: v }));
+        }
+        get value() {
+          return this._val;
+        }
+        set value(v: string) {
+          this._val = String(v);
+        }
+        focus() {}
+        blur() {}
+        dispatchEvent() {
+          return true;
+        }
+      }
+
+      let step2Visible = false;
+      let headerClicks = 0;
+      let addPassClicks = 0;
+      let passkeyClicks = 0;
+
+      const monthSel = new MockSelect(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
+      const daySel = new MockSelect(Array.from({ length: 31 }, (_, i) => String(i + 1).padStart(2, '0')));
+      const yearSel = new MockSelect(Array.from({ length: 60 }, (_, i) => String(1965 + i)));
+      const userInput = new MockInput();
+      userInput.id = 'signup-username';
+      const passInput = new MockInput();
+      passInput.type = 'password';
+      passInput.placeholder = 'At least 8 characters';
+
+      const makeBtn = (
+        textContent: string,
+        top: number,
+        onClick: () => void,
+        opts?: { disabled?: boolean; type?: string }
+      ) => ({
+        tagName: 'BUTTON',
+        type: opts?.type || 'button',
+        textContent,
+        disabled: Boolean(opts?.disabled),
+        focus() {},
+        scrollIntoView() {},
+        dispatchEvent() {
+          return true;
+        },
+        getAttribute(k: string) {
+          if (k === 'type') return opts?.type || 'button';
+          return null;
+        },
+        getBoundingClientRect() {
+          return { left: 20, top, width: 280, height: 42 };
+        },
+        closest() {
+          return null;
+        },
+        click() {
+          onClick();
+        },
+      });
+
+      const contBtn = makeBtn('Continue', 260, () => {
+        step2Visible = true;
+      });
+      const headerCreateBtn = makeBtn('Create account', 40, () => {
+        headerClicks++;
+      });
+      const addPassBtn = makeBtn(
+        '  Add\n  password  ',
+        240,
+        () => {
+          addPassClicks++;
+          addPassBtn.disabled = true;
+        },
+        { disabled: true, type: 'submit' }
+      );
+      const passkeyBtn = makeBtn('Create a passkey', 300, () => {
+        passkeyClicks++;
+      });
+
+      const step2Form = {
+        id: 'step2-form',
+        getAttribute() {
+          return null;
+        },
+        querySelectorAll(sel: string) {
+          if (sel.includes('button')) return [addPassBtn, passkeyBtn];
+          return [];
+        },
+      };
+      passInput.closestForm = step2Form;
+      passInput.addEventListener('input', () => {
+        if (step2Visible && passInput.value.length >= 8) {
+          addPassBtn.disabled = false;
+        }
+      });
+
+      const mockDoc: any = {
+        cookie: '_px3=valid_tok',
+        body: { textContent: '' },
+        querySelectorAll(sel: string) {
+          if (sel === 'select') return step2Visible ? [] : [monthSel, daySel, yearSel];
+          if (sel === 'button') {
+            return step2Visible ? [headerCreateBtn, addPassBtn, passkeyBtn] : [contBtn];
+          }
+          if (sel.includes('input[type="password"]')) {
+            return step2Visible ? [passInput] : [];
+          }
+          return [];
+        },
+        querySelector(sel: string) {
+          if (sel.includes('#signup-username')) return step2Visible ? null : userInput;
+          if (sel.includes('#signup-v2-password')) return null;
+          return null;
+        },
+      };
+
+      (globalThis as any).HTMLInputElement = MockInput;
+      (globalThis as any).HTMLSelectElement = MockSelect;
+      (globalThis as any).Event = MockEvent;
+      (globalThis as any).KeyboardEvent = MockEvent;
+      (globalThis as any).document = mockDoc;
+      (globalThis as any).window = {
+        HTMLInputElement: MockInput,
+        HTMLSelectElement: MockSelect,
+        innerWidth: 1000,
+        getComputedStyle: () => ({ visibility: 'visible', display: 'block', opacity: '1' }),
+      };
+
+      try {
+        const fn = new Function(`return (${ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN})`)() as (d: any) => Promise<any>;
+        const res = await fn({
+          birthMonth: 'Mar',
+          birthDay: '20',
+          birthYear: '1998',
+          username: 'adminBolt712',
+          gender: 'FEMALE',
+          password: 'ValidPassword#98',
+          pxAlreadyWaited: true,
+        });
+        expect(res.ok).toBe(true);
+        expect(res.continueClicked).toBe(true);
+        expect(res.passwordFilled).toBe(true);
+        expect(res.submitClicked).toBe(true);
+        expect(addPassClicks).toBe(1);
+        expect(headerClicks).toBe(0);
+        expect(passkeyClicks).toBe(0);
+      } finally {
+        (globalThis as any).window = origWindow;
+        (globalThis as any).document = origDocument;
+        (globalThis as any).Event = origEvent;
+        (globalThis as any).KeyboardEvent = origKeyboardEvent;
+        (globalThis as any).HTMLInputElement = origHtmlInput;
+        (globalThis as any).HTMLSelectElement = origHtmlSelect;
+      }
+    }, 30000);
+
     it('supports account selection filtering, bulk export, bulk category update, and RBAC-enforced bulk delete', async () => {
       const adminLogin = await request(app).post('/api/v1/auth/login').send({
         username: 'admin',
@@ -2539,7 +2751,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
 
       // 2) Verify userscript v1.5.9 includes 0-reflow modal-only error watcher, username mutation sync, roblox.cn fast-abort, & pushState hook
       const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.6.1');
+      expect(us).toContain('@version      1.6.2');
       expect(us).toContain('choose\\s+how\\s+you\\s+sign\\s+in');
       expect(us).toContain('tryClickLandingCreateAccountCta');
       expect(us).toContain('getSignupScope');
@@ -5608,7 +5820,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
 
         // 18) Brazilian Portuguese (pt-BR) Violentmonkey @match (/pt root), buttons, modal & Step 2 error handling
         const ptUs = buildManualUserscriptSource('http://127.0.0.1:4000');
-        expect(ptUs).toContain('@version      1.6.1');
+        expect(ptUs).toContain('@version      1.6.2');
         expect(ptUs).toContain('@updateURL    http://127.0.0.1:4000/api/v1/registration/rage-autofill.user.js');
         expect(ptUs).toContain('// @match        https://www.roblox.com/*');
         expect(ptUs).toContain('button[aria-label="Continuar"]');
@@ -6840,7 +7052,11 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       const chromeManifest = JSON.parse(fs.readFileSync(path.join(chromeDir, 'manifest.json'), 'utf8'));
       const chromeBg = fs.readFileSync(path.join(chromeDir, 'background.js'), 'utf8');
       const chromeBoot = fs.readFileSync(path.join(chromeDir, 'boot-capture.js'), 'utf8');
-      expect(chromeManifest.version).toBe('2.1.4');
+      expect(chromeManifest.version).toBe('2.1.5');
+      const chromeAutoContent = fs.readFileSync(path.join(chromeDir, 'auto-content.js'), 'utf8');
+      expect(chromeAutoContent).toContain('.replace(/\\s+/g, \' \')');
+      expect(chromeAutoContent).toContain('passEl.closest(\'form\')');
+      expect(chromeAutoContent).toContain('br.top < passTop');
       expect(chromeBg).toContain('syncSignupUrlMode');
       expect(chromeBg).toContain('rage-set-signup-url');
       const chromeErrWatcher = fs.readFileSync(path.join(chromeDir, 'error-watcher.js'), 'utf8');
