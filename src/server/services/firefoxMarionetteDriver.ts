@@ -778,7 +778,10 @@ export function copyFirefoxProfileSnapshot(params: {
 /**
  * Prepares the user's Main Firefox Profile (or RAGE Master Warm Profile) for a worker:
  * - Never wipes/deletes the user's profile or Master profile!
- * - When `useMasterProfile` is true and a valid Master Warm Profile exists, every worker always
+ * - When `freshClone` is true, always creates a brand-new unique ephemeral clone directory per account
+ *   (never reuses/fast-resets an old worker folder and never opens `DIRECT_MAIN`), meant to be deleted
+ *   immediately via `removeEphemeralFirefoxCloneDir` once Firefox closes.
+ * - When `useMasterProfile` is true and a valid Master Warm Profile exists (and `freshClone` is false),
  *   clones/resets from that isolated Roblox-clean Master Profile (with fast state reset on subsequent runs).
  * - Otherwise preserves legacy behavior: `DIRECT_MAIN` when unlocked single worker #1, or `SYNCED_MAIN`.
  */
@@ -790,6 +793,8 @@ export function prepareMainFirefoxProfileForWorker(params: {
   skipExtensions?: boolean;
   useMasterProfile?: boolean;
   fastReset?: boolean;
+  freshClone?: boolean;
+  ephemeralTag?: string;
   workerFolderPrefix?: string;
 }): {
   profileDir: string;
@@ -826,7 +831,7 @@ export function prepareMainFirefoxProfileForWorker(params: {
 
   const locked = isFirefoxProfileLocked(sourceMainProfileDir);
 
-  if (!usingMaster && params.workerId === 1 && !locked && !params.forceCopy) {
+  if (!params.freshClone && !usingMaster && params.workerId === 1 && !locked && !params.forceCopy) {
     return {
       profileDir: sourceMainProfileDir,
       sourceMainProfileDir,
@@ -836,7 +841,24 @@ export function prepareMainFirefoxProfileForWorker(params: {
     };
   }
 
-  const targetDir = path.join(params.profilesRootDir, `${folderPrefix}_${params.workerId}`);
+  const rawTag = params.ephemeralTag
+    ? params.ephemeralTag.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)
+    : '';
+  const effectiveTag = params.freshClone ? rawTag || crypto.randomBytes(4).toString('hex') : rawTag;
+  const targetDir = path.join(
+    params.profilesRootDir,
+    effectiveTag
+      ? `${folderPrefix}_${params.workerId}_${effectiveTag}`
+      : `${folderPrefix}_${params.workerId}`
+  );
+
+  if (params.freshClone && fs.existsSync(targetDir)) {
+    try {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+    } catch {
+      // ignore if locked
+    }
+  }
 
   let masterUpdatedAt = '';
   const masterMetaPath = path.join(sourceMainProfileDir, MASTER_PROFILE_META_FILE);
@@ -855,6 +877,7 @@ export function prepareMainFirefoxProfileForWorker(params: {
   let canFastReset = false;
   const stampPath = path.join(targetDir, WORKER_SYNC_STAMP_FILE);
   if (
+    !params.freshClone &&
     usingMaster &&
     params.fastReset !== false &&
     !params.skipExtensions &&
@@ -891,7 +914,7 @@ export function prepareMainFirefoxProfileForWorker(params: {
     targetDir,
     skipExtensions: params.skipExtensions,
     onlyMutableState: canFastReset,
-    preserveExistingKeys: true,
+    preserveExistingKeys: !params.freshClone,
     ...(isCamoufoxWorker ? { maxExtIdbUserVersion: CAMOUFOX_MAX_IDB_USER_VERSION } : {}),
   });
 
@@ -914,7 +937,7 @@ export function prepareMainFirefoxProfileForWorker(params: {
     }
   }
 
-  if (!canFastReset) {
+  if (!canFastReset && !params.freshClone) {
     try {
       fs.writeFileSync(
         stampPath,
@@ -938,6 +961,95 @@ export function prepareMainFirefoxProfileForWorker(params: {
     usedMasterProfile: usingMaster,
     fastResetApplied: canFastReset,
   };
+}
+
+/**
+ * Menghapus direktori clone sementara Firefox Utama (`firefox_main_sync_worker_*`) setelah
+ * browser ditutup. Guard path ketat memastikan profil asli user, `master_firefox_profile`,
+ * dan folder di luar `profilesRootDir` tidak pernah terhapus.
+ */
+export async function removeEphemeralFirefoxCloneDir(
+  profileDir: string,
+  profilesRootDir: string
+): Promise<boolean> {
+  if (!profileDir || !profilesRootDir) return false;
+  const resolvedProfile = path.resolve(profileDir);
+  const resolvedRoot = path.resolve(profilesRootDir);
+  const parentDir = path.dirname(resolvedProfile);
+  const baseName = path.basename(resolvedProfile).toLowerCase();
+
+  if (
+    parentDir.toLowerCase() !== resolvedRoot.toLowerCase() ||
+    !baseName.startsWith('firefox_main_sync_worker_')
+  ) {
+    return false;
+  }
+
+  if (!fs.existsSync(resolvedProfile)) {
+    return false;
+  }
+
+  const maxAttempts = 6;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      fs.rmSync(resolvedProfile, { recursive: true, force: true });
+    } catch {
+      // Windows kadang masih menahan handle file ~100-300ms pasca firefox.exe keluar
+    }
+    if (!fs.existsSync(resolvedProfile)) {
+      return true;
+    }
+    if (attempt < maxAttempts - 1) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+
+  return !fs.existsSync(resolvedProfile);
+}
+
+/**
+ * Membersihkan sisa direktori clone sementara Firefox Utama (`firefox_main_sync_worker_*`)
+ * yang sudah tidak terkunci (mis. sisa crash/stop sebelumnya) tanpa menyentuh `master_firefox_profile`,
+ * `master_camoufox_profile`, atau folder worker lain yang sedang aktif.
+ */
+export function cleanupStaleEphemeralFirefoxClones(
+  profilesRootDir: string,
+  workerId?: number
+): number {
+  if (!profilesRootDir || !fs.existsSync(profilesRootDir)) return 0;
+  let removed = 0;
+  try {
+    const entries = fs.readdirSync(profilesRootDir, { withFileTypes: true });
+    const exactWorkerName =
+      workerId !== undefined ? `firefox_main_sync_worker_${workerId}`.toLowerCase() : null;
+    const workerPrefix =
+      workerId !== undefined ? `firefox_main_sync_worker_${workerId}_`.toLowerCase() : null;
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const lowerName = entry.name.toLowerCase();
+      const matches =
+        workerId !== undefined
+          ? lowerName === exactWorkerName || lowerName.startsWith(workerPrefix!)
+          : lowerName.startsWith('firefox_main_sync_worker_');
+      if (!matches) continue;
+
+      const fullPath = path.join(profilesRootDir, entry.name);
+      if (isFirefoxProfileLocked(fullPath)) continue;
+
+      try {
+        fs.rmSync(fullPath, { recursive: true, force: true });
+        if (!fs.existsSync(fullPath)) {
+          removed++;
+        }
+      } catch {
+        // ignore busy/locked directory; akan dibersihkan pada siklus berikutnya
+      }
+    }
+  } catch {
+    // ignore readdir error
+  }
+  return removed;
 }
 
 /**

@@ -54,11 +54,13 @@ import {
   buildFirefoxMainPerfPrefs,
   buildFirefoxUniqueAccountFingerprintPrefs,
   CAMOUFOX_MAX_IDB_USER_VERSION,
+  cleanupStaleEphemeralFirefoxClones,
   FIREFOX_PROXY_BYPASS_LIST,
   getFirefoxProxyBypassList,
   getMasterCamoufoxProfileDir,
   prepareMainFirefoxProfileForWorker,
   readSqliteUserVersionFast,
+  removeEphemeralFirefoxCloneDir,
 } from '../src/server/services/firefoxMarionetteDriver.js';
 import {
   cleanFirefoxWorkerRobloxTracesAsync,
@@ -588,6 +590,88 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
             path.join(res.profileDir, 'storage', 'default', 'https+++example.com', 'idb.sqlite')
           )
         ).toBe(false);
+      } finally {
+        fs.rmSync(tmpBase, { recursive: true, force: true });
+      }
+    });
+
+    it('creates a fresh ephemeral Firefox Utama clone per account and deletes it safely without touching master/source', async () => {
+      const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-ff-ephemeral-'));
+      try {
+        const srcProfile = path.join(tmpBase, 'main.default-release');
+        const workersRoot = path.join(tmpBase, 'worker_profiles');
+        const masterDir = path.join(workersRoot, 'master_firefox_profile');
+        const camoufoxDir = path.join(workersRoot, 'camoufox_sync_worker_1');
+        fs.mkdirSync(path.join(srcProfile, 'extensions'), { recursive: true });
+        fs.writeFileSync(path.join(srcProfile, 'prefs.js'), 'user_pref("test.pref", true);\n');
+        fs.writeFileSync(path.join(srcProfile, 'extensions', 'addon@test.xpi'), 'xpi-bytes');
+        fs.mkdirSync(masterDir, { recursive: true });
+        fs.writeFileSync(path.join(masterDir, 'prefs.js'), 'user_pref("master.keep", true);\n');
+        fs.mkdirSync(camoufoxDir, { recursive: true });
+        fs.writeFileSync(path.join(camoufoxDir, 'prefs.js'), 'user_pref("camoufox.keep", true);\n');
+
+        // 1. freshClone: true tidak pernah memakai DIRECT_MAIN (meski workerId=1 & forceCopy=false)
+        const clone1 = prepareMainFirefoxProfileForWorker({
+          workerId: 1,
+          profilesRootDir: workersRoot,
+          customProfilePath: srcProfile,
+          forceCopy: false,
+          useMasterProfile: false,
+          freshClone: true,
+          ephemeralTag: 'acc00001',
+        });
+        expect(clone1.mode).toBe('SYNCED_MAIN');
+        expect(clone1.fastResetApplied).toBe(false);
+        expect(path.basename(clone1.profileDir)).toBe('firefox_main_sync_worker_1_acc00001');
+        expect(fs.existsSync(path.join(clone1.profileDir, 'extensions', 'addon@test.xpi'))).toBe(true);
+        expect(fs.existsSync(path.join(clone1.profileDir, '.rage_master_sync.json'))).toBe(false);
+
+        // 2. Akun berikutnya membuat direktori clone baru yang berbeda
+        const clone2 = prepareMainFirefoxProfileForWorker({
+          workerId: 1,
+          profilesRootDir: workersRoot,
+          customProfilePath: srcProfile,
+          freshClone: true,
+        });
+        expect(clone2.mode).toBe('SYNCED_MAIN');
+        expect(clone2.fastResetApplied).toBe(false);
+        expect(clone2.profileDir).not.toBe(clone1.profileDir);
+        expect(path.basename(clone2.profileDir)).toMatch(/^firefox_main_sync_worker_1_[a-f0-9]{8}$/);
+
+        // 3. removeEphemeralFirefoxCloneDir menghapus clone1 dengan aman & menolak hapus master/source/camoufox
+        expect(await removeEphemeralFirefoxCloneDir(clone1.profileDir, workersRoot)).toBe(true);
+        expect(fs.existsSync(clone1.profileDir)).toBe(false);
+        expect(await removeEphemeralFirefoxCloneDir(masterDir, workersRoot)).toBe(false);
+        expect(await removeEphemeralFirefoxCloneDir(camoufoxDir, workersRoot)).toBe(false);
+        expect(await removeEphemeralFirefoxCloneDir(srcProfile, workersRoot)).toBe(false);
+        expect(fs.existsSync(masterDir)).toBe(true);
+        expect(fs.existsSync(camoufoxDir)).toBe(true);
+        expect(fs.existsSync(srcProfile)).toBe(true);
+
+        // 4. cleanupStaleEphemeralFirefoxClones menghormati batas workerId (1 vs 10 vs 2)
+        const legacyW1 = path.join(workersRoot, 'firefox_main_sync_worker_1');
+        const worker10Clone = path.join(workersRoot, 'firefox_main_sync_worker_10_abcd1234');
+        const worker2Clone = path.join(workersRoot, 'firefox_main_sync_worker_2_ef567890');
+        fs.mkdirSync(legacyW1, { recursive: true });
+        fs.mkdirSync(worker10Clone, { recursive: true });
+        fs.mkdirSync(worker2Clone, { recursive: true });
+
+        const removedW1 = cleanupStaleEphemeralFirefoxClones(workersRoot, 1);
+        expect(removedW1).toBe(2); // clone2 + legacyW1
+        expect(fs.existsSync(clone2.profileDir)).toBe(false);
+        expect(fs.existsSync(legacyW1)).toBe(false);
+        expect(fs.existsSync(worker10Clone)).toBe(true);
+        expect(fs.existsSync(worker2Clone)).toBe(true);
+        expect(fs.existsSync(masterDir)).toBe(true);
+        expect(fs.existsSync(camoufoxDir)).toBe(true);
+
+        // 5. cleanupStaleEphemeralFirefoxClones tanpa workerId menyapu semua clone Firefox Utama sisa
+        const removedAll = cleanupStaleEphemeralFirefoxClones(workersRoot);
+        expect(removedAll).toBe(2); // worker10Clone + worker2Clone
+        expect(fs.existsSync(worker10Clone)).toBe(false);
+        expect(fs.existsSync(worker2Clone)).toBe(false);
+        expect(fs.existsSync(masterDir)).toBe(true);
+        expect(fs.existsSync(camoufoxDir)).toBe(true);
       } finally {
         fs.rmSync(tmpBase, { recursive: true, force: true });
       }
