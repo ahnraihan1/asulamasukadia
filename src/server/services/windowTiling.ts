@@ -455,7 +455,13 @@ export function patchFirefoxXulstoreRect(profileDir: string, rect: WindowRect): 
  * Menggunakan 1 proses PowerShell persisten agar tidak mengkompilasi C# / memanggil WMI berulang saat puluhan worker berjalan.
  */
 export async function applyWin32WindowRect(params: {
-  processName: 'firefox.exe' | 'camoufox.exe' | 'chrome.exe' | 'msedge.exe' | 'chromium.exe';
+  processName:
+    | 'firefox.exe'
+    | 'camoufox.exe'
+    | 'camoucat.exe'
+    | 'chrome.exe'
+    | 'msedge.exe'
+    | 'chromium.exe';
   matchToken?: string;
   spawnedPid?: number | null;
   rect: WindowRect;

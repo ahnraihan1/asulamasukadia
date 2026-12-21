@@ -6088,7 +6088,6 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     const isCamoufox = params.variant === 'CAMOUFOX_MANUAL';
     const camoufoxHeadless = isCamoufox && Boolean(params.camoufoxHeadless);
     const camoufoxUseGeoIp = isCamoufox && (params.camoufoxUseGeoIp ?? true);
-    const procName: 'firefox.exe' | 'camoufox.exe' = isCamoufox ? 'camoufox.exe' : 'firefox.exe';
     const label = isCamoufox
       ? camoufoxHeadless
         ? 'CAMOUFOX (Anti-Detect Headless)'
@@ -6138,6 +6137,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         message: 'Mozilla Firefox atau profil utamanya tidak ditemukan.',
       });
     }
+
+    const procName: 'firefox.exe' | 'camoufox.exe' | 'camoucat.exe' = isCamoufox
+      ? resolvedExecPath && path.basename(resolvedExecPath).toLowerCase() === 'camoucat.exe'
+        ? 'camoucat.exe'
+        : 'camoufox.exe'
+      : 'firefox.exe';
 
     const isEphemeralWorkerClone = true;
     const workerFolderPrefix: 'camoufox_sync_worker' | 'firefox_main_sync_worker' = isCamoufox

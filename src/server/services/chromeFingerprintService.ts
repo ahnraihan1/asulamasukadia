@@ -5,7 +5,8 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { INSTALL_DIR } from 'camoufox';
+import { INSTALL_DIR } from 'camoucat';
+import { MMDB_DIR } from 'camoucore/geolocation.js';
 import { chromium, type Browser, type BrowserContext, type CDPSession, type Page } from 'playwright';
 
 import { resolveProxyExitIp } from './camoufoxService.js';
@@ -452,21 +453,26 @@ let cachedMmdbReader: {
 } | null = null;
 
 function findLocalGeoipMmdbPath(): string | null {
-  try {
-    const mmdbDir = path.join(INSTALL_DIR, 'geoip', 'mmdb');
-    if (!fs.existsSync(mmdbDir)) return null;
-    const files = fs
-      .readdirSync(mmdbDir)
-      .filter((f) => f.toLowerCase().endsWith('.mmdb'))
-      .sort((a, b) => {
-        const aComb = a.includes('combined') ? 0 : 1;
-        const bComb = b.includes('combined') ? 0 : 1;
-        return aComb - bComb;
-      });
-    return files.length > 0 ? path.join(mmdbDir, files[0]) : null;
-  } catch {
-    return null;
+  const candidateDirs = Array.from(new Set([MMDB_DIR, path.join(INSTALL_DIR, 'geoip', 'mmdb')]));
+  for (const mmdbDir of candidateDirs) {
+    try {
+      if (!mmdbDir || !fs.existsSync(mmdbDir)) continue;
+      const files = fs
+        .readdirSync(mmdbDir)
+        .filter((f) => f.toLowerCase().endsWith('.mmdb'))
+        .sort((a, b) => {
+          const aComb = a.includes('combined') ? 0 : 1;
+          const bComb = b.includes('combined') ? 0 : 1;
+          return aComb - bComb;
+        });
+      if (files.length > 0) {
+        return path.join(mmdbDir, files[0]);
+      }
+    } catch {
+      // try next candidate dir
+    }
   }
+  return null;
 }
 
 export async function lookupGeoIpInLocalMmdb(ip: string): Promise<ChromeGeoIpInfo | null> {

@@ -100,9 +100,9 @@ export function openFirefoxNormally(params: {
   const lowerProf = params.profileDir.toLowerCase();
   const isWorkerCopy =
     lowerProf.includes('firefox_main_sync_worker_') || lowerProf.includes('camoufox_sync_worker_');
+  const execBase = path.basename(params.executablePath).toLowerCase();
   const isCamoufox =
-    Boolean(params.isCamoufox) ||
-    path.basename(params.executablePath).toLowerCase().includes('camoufox');
+    Boolean(params.isCamoufox) || execBase.includes('camoufox') || execBase.includes('camoucat');
   const isolated = Boolean(
     params.proxyServer || params.forceIsolatedInstance || isWorkerCopy || isCamoufox || params.headless
   );
@@ -182,7 +182,11 @@ export function openFirefoxNormally(params: {
   }
 
   const spawnEnv = params.extraEnv ? { ...process.env, ...params.extraEnv } : undefined;
-  const winProcName: 'firefox.exe' | 'camoufox.exe' = isCamoufox ? 'camoufox.exe' : 'firefox.exe';
+  const winProcName: 'firefox.exe' | 'camoufox.exe' | 'camoucat.exe' = isCamoufox
+    ? execBase === 'camoucat.exe'
+      ? 'camoucat.exe'
+      : 'camoufox.exe'
+    : 'firefox.exe';
 
   if (isolated) {
     const targetTileRect = isCamoufox
@@ -273,13 +277,13 @@ export async function closeFirefoxManualInstance(params: {
   spawnedPid?: number | null;
   usedIsolatedInstance?: boolean;
   wasMainProfileLockedBeforeLaunch?: boolean;
-  processName?: 'firefox.exe' | 'camoufox.exe';
+  processName?: 'firefox.exe' | 'camoufox.exe' | 'camoucat.exe';
   headless?: boolean;
 }): Promise<boolean> {
   const lowerProf = params.profileDir.toLowerCase();
   const isCamoufoxCopy = lowerProf.includes('camoufox_sync_worker_');
   const isWorkerCopy = lowerProf.includes('firefox_main_sync_worker_') || isCamoufoxCopy;
-  const procName: 'firefox.exe' | 'camoufox.exe' =
+  const procName: 'firefox.exe' | 'camoufox.exe' | 'camoucat.exe' =
     params.processName ?? (isCamoufoxCopy ? 'camoufox.exe' : 'firefox.exe');
   const canSafelyCloseWholeProcess =
     isWorkerCopy || params.usedIsolatedInstance || !params.wasMainProfileLockedBeforeLaunch;

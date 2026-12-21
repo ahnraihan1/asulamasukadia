@@ -6,12 +6,12 @@ import net from 'node:net';
 import path from 'node:path';
 import tls from 'node:tls';
 import {
-  CamoufoxFetcher,
+  CamoucatFetcher,
   INSTALL_DIR,
   installedVerStr,
   launchOptions,
   listInstalled,
-} from 'camoufox';
+} from 'camoucat';
 
 import { env } from '../config/env.js';
 import { buildManualUserscriptSource } from './robloxFormFiller.js';
@@ -48,17 +48,23 @@ export interface CamoufoxManualLaunchBundle {
   geoipFallbackReason?: string;
 }
 
-function getCamoufoxBinaryRelPath(): string {
-  if (process.platform === 'win32') return 'camoufox.exe';
-  if (process.platform === 'darwin') return path.join('Camoufox.app', 'Contents', 'MacOS', 'camoufox');
-  return 'camoufox-bin';
+function getCamoufoxBinaryRelPaths(): string[] {
+  if (process.platform === 'win32') return ['camoucat.exe', 'camoufox.exe'];
+  if (process.platform === 'darwin') {
+    return [
+      path.join('Camoucat.app', 'Contents', 'MacOS', 'camoucat'),
+      path.join('Camoufox.app', 'Contents', 'MacOS', 'camoufox'),
+    ];
+  }
+  return ['camoucat-bin', 'camoufox-bin'];
 }
 
 function findExecutableUnderDir(rootDir: string, maxDepth = 4): string | null {
   if (!rootDir || !fs.existsSync(rootDir)) return null;
-  const binRel = getCamoufoxBinaryRelPath();
-  const direct = path.join(rootDir, binRel);
-  if (fs.existsSync(direct)) return direct;
+  for (const binRel of getCamoufoxBinaryRelPaths()) {
+    const direct = path.join(rootDir, binRel);
+    if (fs.existsSync(direct)) return direct;
+  }
   if (maxDepth <= 0) return null;
 
   try {
@@ -800,7 +806,7 @@ export class CamoufoxService {
   public static async installCachedMmdbReader(): Promise<void> {
     if (this.mmdbCacheInstalled) return;
     try {
-      const geoMod = await import('camoufox/dist/geolocation.js');
+      const geoMod = await import('camoucore/geolocation.js');
       if (!geoMod?.geoipDeps || typeof geoMod.geoipDeps.openDatabase !== 'function') {
         return;
       }
@@ -897,7 +903,7 @@ export class CamoufoxService {
 
     const run = async (): Promise<void> => {
       try {
-        const geoMod = await import('camoufox/dist/geolocation.js');
+        const geoMod = await import('camoucore/geolocation.js');
         const cfg = geoMod.loadGeoipConfig();
         const mmdbPath = geoMod.getMmdbPath('ipv4', cfg);
         const missingOrStale = !fs.existsSync(mmdbPath) || (await geoMod.needsUpdate(cfg));
@@ -924,7 +930,7 @@ export class CamoufoxService {
     version: string | null;
     installDir: string;
   } {
-    const binRel = getCamoufoxBinaryRelPath();
+    const binRels = getCamoufoxBinaryRelPaths();
 
     if (customPath && customPath.trim()) {
       const p = path.resolve(customPath.trim());
@@ -940,18 +946,20 @@ export class CamoufoxService {
       }
     }
 
-    // 1. Cek daftar instalasi resmi camoufox (multiversion layout)
+    // 1. Cek daftar instalasi resmi camoucat / camoufox (multiversion layout)
     try {
       const installed = listInstalled();
       const active = installed.find((v) => v.isActive) ?? installed[0];
       if (active?.path) {
-        const execPath = path.join(active.path, binRel);
-        if (fs.existsSync(execPath)) {
-          return {
-            executablePath: execPath,
-            version: active.version?.fullString || active.folderName || null,
-            installDir: INSTALL_DIR,
-          };
+        for (const binRel of binRels) {
+          const execPath = path.join(active.path, binRel);
+          if (fs.existsSync(execPath)) {
+            return {
+              executablePath: execPath,
+              version: active.version?.fullString || active.folderName || null,
+              installDir: INSTALL_DIR,
+            };
+          }
         }
       }
     } catch {
@@ -959,15 +967,17 @@ export class CamoufoxService {
     }
 
     // 2. Cek layout flat di INSTALL_DIR
-    const flatExec = path.join(INSTALL_DIR, binRel);
-    if (fs.existsSync(flatExec)) {
-      let ver: string | null = null;
-      try {
-        ver = installedVerStr();
-      } catch {
-        ver = null;
+    for (const binRel of binRels) {
+      const flatExec = path.join(INSTALL_DIR, binRel);
+      if (fs.existsSync(flatExec)) {
+        let ver: string | null = null;
+        try {
+          ver = installedVerStr();
+        } catch {
+          ver = null;
+        }
+        return { executablePath: flatExec, version: ver, installDir: INSTALL_DIR };
       }
-      return { executablePath: flatExec, version: ver, installDir: INSTALL_DIR };
     }
 
     // 3. Fallback scan browsers/ di INSTALL_DIR
@@ -976,14 +986,17 @@ export class CamoufoxService {
       return { executablePath: scanned, version: null, installDir: INSTALL_DIR };
     }
 
-    // 4. Fallback folder portable lokal `data/camoufox/`
-    const localPortable = findExecutableUnderDir(path.resolve(process.cwd(), 'data', 'camoufox'), 2);
-    if (localPortable) {
-      return {
-        executablePath: localPortable,
-        version: 'portable',
-        installDir: path.resolve(process.cwd(), 'data', 'camoufox'),
-      };
+    // 4. Fallback folder portable lokal `data/camoucat/` atau `data/camoufox/`
+    for (const portableFolder of ['camoucat', 'camoufox']) {
+      const portableRoot = path.resolve(process.cwd(), 'data', portableFolder);
+      const localPortable = findExecutableUnderDir(portableRoot, 2);
+      if (localPortable) {
+        return {
+          executablePath: localPortable,
+          version: 'portable',
+          installDir: portableRoot,
+        };
+      }
     }
 
     return { executablePath: null, version: null, installDir: INSTALL_DIR };
@@ -1022,17 +1035,17 @@ export class CamoufoxService {
     this.installing = true;
     this.installError = null;
     this.installMessage =
-      'Sedang mengunduh & mengekstrak Camoufox (~1,27 GB) dari GitHub Releases... Mohon tunggu 1–4 menit.';
+      'Sedang mengunduh & mengekstrak Camoucat/Camoufox (~1,35 GB) dari GitHub Releases... Mohon tunggu 1–4 menit.';
 
     this.activeInstallPromise = (async () => {
       try {
-        const fetcher = await new CamoufoxFetcher().init();
-        this.installMessage = `Mengunduh Camoufox ${fetcher.verstr || ''} (~1,27 GB)...`;
+        const fetcher = await new CamoucatFetcher().init();
+        this.installMessage = `Mengunduh Camoucat/Camoufox ${fetcher.verstr || ''} (~1,35 GB)...`;
         await fetcher.install(replace);
         const verify = this.detectExecutable();
         if (!verify.executablePath) {
           throw new Error(
-            'Download selesai tetapi binary camoufox.exe tidak ditemukan. Periksa Windows Defender / antivirus.'
+            'Download selesai tetapi binary camoucat.exe / camoufox.exe tidak ditemukan. Periksa Windows Defender / antivirus.'
           );
         }
         this.installMessage = `Menyiapkan database GeoIP (~54 MB) & model fingerprint...`;
@@ -1239,6 +1252,7 @@ export class CamoufoxService {
       if (
         k.startsWith('CAMOU_CONFIG') ||
         k.startsWith('CAMOU_PREFS') ||
+        k === 'CAMOU_HEADLESS_RENDER_NODE' ||
         k === 'FONTCONFIG_FILE' ||
         k === 'MOZ_HEADLESS'
       ) {

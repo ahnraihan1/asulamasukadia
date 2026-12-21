@@ -4854,6 +4854,26 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(serializeFirefoxPrefLine('bad.num', Number.NaN)).toBeNull();
       expect(serializeFirefoxPrefLine('bad.obj', { a: 1 })).toBeNull();
 
+      // 1a) Deteksi binary camoucat.exe (v159+) dengan fallback camoufox.exe (v158)
+      const tmpCamoucatBinDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-camoucat-bin-'));
+      try {
+        const legacyBin = path.join(
+          tmpCamoucatBinDir,
+          process.platform === 'win32' ? 'camoufox.exe' : 'camoufox-bin'
+        );
+        fs.writeFileSync(legacyBin, 'legacy-bin');
+        expect(CamoufoxService.detectExecutable(tmpCamoucatBinDir).executablePath).toBe(legacyBin);
+
+        const newBin = path.join(
+          tmpCamoucatBinDir,
+          process.platform === 'win32' ? 'camoucat.exe' : 'camoucat-bin'
+        );
+        fs.writeFileSync(newBin, 'camoucat-bin');
+        expect(CamoufoxService.detectExecutable(tmpCamoucatBinDir).executablePath).toBe(newBin);
+      } finally {
+        fs.rmSync(tmpCamoucatBinDir, { recursive: true, force: true });
+      }
+
       // 1b) Fresh per-account proxy exit IP lookup (never stale-cached across accounts on the same bridge port)
       let ipCallIdx = 0;
       const mockExitIps = ['203.0.113.10', '198.51.100.42'];
