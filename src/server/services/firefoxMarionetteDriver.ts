@@ -963,10 +963,20 @@ export function prepareMainFirefoxProfileForWorker(params: {
   };
 }
 
+const EPHEMERAL_FIREFOX_CLONE_PREFIXES = [
+  'firefox_main_sync_worker_',
+  'camoufox_sync_worker_',
+] as const;
+
+export type EphemeralFirefoxCloneFolderPrefix =
+  | 'firefox_main_sync_worker'
+  | 'camoufox_sync_worker';
+
 /**
- * Menghapus direktori clone sementara Firefox Utama (`firefox_main_sync_worker_*`) setelah
- * browser ditutup. Guard path ketat memastikan profil asli user, `master_firefox_profile`,
- * dan folder di luar `profilesRootDir` tidak pernah terhapus.
+ * Menghapus direktori clone sementara Firefox Utama (`firefox_main_sync_worker_*`) maupun
+ * Camoufox (`camoufox_sync_worker_*`) setelah browser ditutup. Guard path ketat memastikan
+ * profil asli user, `master_firefox_profile`, `master_camoufox_profile`, dan folder di luar
+ * `profilesRootDir` tidak pernah terhapus.
  */
 export async function removeEphemeralFirefoxCloneDir(
   profileDir: string,
@@ -978,10 +988,10 @@ export async function removeEphemeralFirefoxCloneDir(
   const parentDir = path.dirname(resolvedProfile);
   const baseName = path.basename(resolvedProfile).toLowerCase();
 
-  if (
-    parentDir.toLowerCase() !== resolvedRoot.toLowerCase() ||
-    !baseName.startsWith('firefox_main_sync_worker_')
-  ) {
+  const isAllowedEphemeralPrefix = EPHEMERAL_FIREFOX_CLONE_PREFIXES.some((prefix) =>
+    baseName.startsWith(prefix)
+  );
+  if (parentDir.toLowerCase() !== resolvedRoot.toLowerCase() || !isAllowedEphemeralPrefix) {
     return false;
   }
 
@@ -994,7 +1004,7 @@ export async function removeEphemeralFirefoxCloneDir(
     try {
       fs.rmSync(resolvedProfile, { recursive: true, force: true });
     } catch {
-      // Windows kadang masih menahan handle file ~100-300ms pasca firefox.exe keluar
+      // Windows kadang masih menahan handle file ~100-300ms pasca firefox.exe / camoufox.exe keluar
     }
     if (!fs.existsSync(resolvedProfile)) {
       return true;
@@ -1009,29 +1019,30 @@ export async function removeEphemeralFirefoxCloneDir(
 
 /**
  * Membersihkan sisa direktori clone sementara Firefox Utama (`firefox_main_sync_worker_*`)
- * yang sudah tidak terkunci (mis. sisa crash/stop sebelumnya) tanpa menyentuh `master_firefox_profile`,
- * `master_camoufox_profile`, atau folder worker lain yang sedang aktif.
+ * dan/atau Camoufox (`camoufox_sync_worker_*`) yang sudah tidak terkunci (mis. sisa crash/stop)
+ * tanpa menyentuh `master_firefox_profile`, `master_camoufox_profile`, atau folder worker yang sedang aktif.
  */
 export function cleanupStaleEphemeralFirefoxClones(
   profilesRootDir: string,
-  workerId?: number
+  workerId?: number,
+  folderPrefix?: EphemeralFirefoxCloneFolderPrefix
 ): number {
   if (!profilesRootDir || !fs.existsSync(profilesRootDir)) return 0;
   let removed = 0;
   try {
     const entries = fs.readdirSync(profilesRootDir, { withFileTypes: true });
-    const exactWorkerName =
-      workerId !== undefined ? `firefox_main_sync_worker_${workerId}`.toLowerCase() : null;
-    const workerPrefix =
-      workerId !== undefined ? `firefox_main_sync_worker_${workerId}_`.toLowerCase() : null;
+    const prefixesToSweep: readonly string[] = folderPrefix
+      ? [`${folderPrefix.toLowerCase()}_`]
+      : EPHEMERAL_FIREFOX_CLONE_PREFIXES;
 
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const lowerName = entry.name.toLowerCase();
-      const matches =
+      const matches = prefixesToSweep.some((prefix) =>
         workerId !== undefined
-          ? lowerName === exactWorkerName || lowerName.startsWith(workerPrefix!)
-          : lowerName.startsWith('firefox_main_sync_worker_');
+          ? lowerName === `${prefix}${workerId}` || lowerName.startsWith(`${prefix}${workerId}_`)
+          : lowerName.startsWith(prefix)
+      );
       if (!matches) continue;
 
       const fullPath = path.join(profilesRootDir, entry.name);

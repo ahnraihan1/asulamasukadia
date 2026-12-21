@@ -3486,7 +3486,17 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       browserVariant === 'FIREFOX_MAIN' ||
       browserVariant === 'ROTATE'
     ) {
-      cleanupStaleEphemeralFirefoxClones(this.getProfilesRootDir());
+      cleanupStaleEphemeralFirefoxClones(
+        this.getProfilesRootDir(),
+        undefined,
+        'firefox_main_sync_worker'
+      );
+    } else if (browserVariant === 'CAMOUFOX_MANUAL') {
+      cleanupStaleEphemeralFirefoxClones(
+        this.getProfilesRootDir(),
+        undefined,
+        'camoufox_sync_worker'
+      );
     }
 
     const workers: WorkerSlotStatus[] = Array.from({ length: workerCount }, (_, idx) => {
@@ -3504,7 +3514,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
                     ? `PUR Profil Tetap: ${resolvedPurFixedProfile.name} (${resolvedPurFixedProfile.id})`
                     : `PUR Browser Local API (${purBrowserApiUrl} • Worker #${wId})`
                   : resolvedVar === 'CAMOUFOX_MANUAL'
-                ? `data/worker_profiles/camoufox_sync_worker_${wId}`
+                ? `Clone Baru per Akun Camoufox (sementara, dihapus usai tutup • Worker #${wId})`
                 : `data/worker_profiles/${resolvedVar.toLowerCase()}_worker_profile_${wId}`;
       return {
         workerId: wId,
@@ -6129,10 +6139,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       });
     }
 
-    const isEphemeralFirefoxMain = !isCamoufox;
-    const workerFolderPrefix = isCamoufox ? 'camoufox_sync_worker' : 'firefox_main_sync_worker';
+    const isEphemeralWorkerClone = true;
+    const workerFolderPrefix: 'camoufox_sync_worker' | 'firefox_main_sync_worker' = isCamoufox
+      ? 'camoufox_sync_worker'
+      : 'firefox_main_sync_worker';
     const useSyncWorkerProfile =
-      isEphemeralFirefoxMain ||
+      isEphemeralWorkerClone ||
       isCamoufox ||
       hasMaster ||
       Boolean(params.proxy) ||
@@ -6151,15 +6163,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         processName: procName,
       });
     }
-    if (isEphemeralFirefoxMain) {
-      cleanupStaleEphemeralFirefoxClones(this.getProfilesRootDir(), workerId);
-    }
+    cleanupStaleEphemeralFirefoxClones(this.getProfilesRootDir(), workerId, workerFolderPrefix);
 
     let profileDirToUse = isCamoufox ? predictedSyncDir : info.mainProfileDir || masterDir;
-    let usedMasterWarmFastReset = false;
     let ephemeralCloneDir: string | null = null;
     const cleanupEphemeralCloneIfNeeded = async () => {
-      if (!isEphemeralFirefoxMain || !ephemeralCloneDir) return;
+      if (!ephemeralCloneDir) return;
       const target = ephemeralCloneDir;
       ephemeralCloneDir = null;
       await removeEphemeralFirefoxCloneDir(target, this.getProfilesRootDir()).catch(() => false);
@@ -6175,47 +6184,36 @@ akan otomatis memuat semua ekstensi yang ada di sini.
             profilesRootDir: this.getProfilesRootDir(),
             customProfilePath: params.customFirefoxProfilePath,
             forceCopy: true,
-            useMasterProfile: preferMaster,
-            fastReset: !isEphemeralFirefoxMain,
-            freshClone: isEphemeralFirefoxMain,
-            ephemeralTag: isEphemeralFirefoxMain
-              ? crypto.randomBytes(4).toString('hex')
-              : undefined,
+            useMasterProfile: isCamoufox ? true : preferMaster,
+            fastReset: false,
+            freshClone: true,
+            ephemeralTag: crypto.randomBytes(4).toString('hex'),
             workerFolderPrefix,
           });
           profileDirToUse = prep.profileDir;
-          if (isEphemeralFirefoxMain) {
-            ephemeralCloneDir = prep.profileDir;
-          }
+          ephemeralCloneDir = prep.profileDir;
           if (isCamoufox) {
-            // Camoufox: wajib 0 history, 0 cookie situs, 0 web storage situs — HANYA ekstensi & storage ekstensi
+            // Camoufox: clone baru wajib 0 history, 0 cookie situs, 0 web storage situs — HANYA ekstensi & storage ekstensi
             wipeAllBrowserHistoryAndSiteDataKeepExtensions(profileDirToUse);
             await purgePoisonedRoblox301CacheAsync(profileDirToUse);
             setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
             baseline = null;
-          } else if (prep.usedMasterProfile && prep.fastResetApplied) {
-            usedMasterWarmFastReset = true;
-            // Master Profile seharusnya steril; tetap verifikasi tidak ada sisa .ROBLOSECURITY, storage.sqlite origin, atau cache anti-bot sebelum launch
-            clearRobloxOriginFromStorageSqlite(profileDirToUse);
-            await purgePoisonedRoblox301CacheAsync(profileDirToUse);
-            let residualCookie = readRoblosecurityFromProfile(profileDirToUse);
-            if (residualCookie) {
-              clearRobloxAuthCookiesInSqlite(profileDirToUse);
-              residualCookie = readRoblosecurityFromProfile(profileDirToUse);
-            }
-            setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
-            baseline = residualCookie;
           } else {
             await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
             setWorkerLoopbackCookieInSqlite(profileDirToUse, workerId);
             baseline = readRoblosecurityFromProfile(profileDirToUse);
           }
         } else {
-          // Fallback khusus Camoufox bila VPS belum memiliki profil Firefox standar sama sekali
-          if (!fs.existsSync(predictedSyncDir)) {
-            fs.mkdirSync(predictedSyncDir, { recursive: true, mode: 0o700 });
+          // Fallback khusus Camoufox bila VPS belum memiliki profil Firefox standar sama sekali: tetap buat clone unik sementara
+          const fallbackEphemeralDir = path.join(
+            this.getProfilesRootDir(),
+            `${workerFolderPrefix}_${workerId}_${crypto.randomBytes(4).toString('hex')}`
+          );
+          if (!fs.existsSync(fallbackEphemeralDir)) {
+            fs.mkdirSync(fallbackEphemeralDir, { recursive: true, mode: 0o700 });
           }
-          profileDirToUse = predictedSyncDir;
+          profileDirToUse = fallbackEphemeralDir;
+          ephemeralCloneDir = fallbackEphemeralDir;
           if (isCamoufox) {
             wipeAllBrowserHistoryAndSiteDataKeepExtensions(profileDirToUse);
             await purgePoisonedRoblox301CacheAsync(profileDirToUse);
@@ -6335,12 +6333,15 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         initBaselineCookie = baseline;
         camoufoxBundle = bundle;
       } catch (err) {
+        await profilePrepPromise.catch(() => null);
+        await cleanupEphemeralCloneIfNeeded();
         return this.updateStatus(candidate.id, {
           status: 'ERROR',
           message: `Worker #${workerId}: Gagal membangun konfigurasi Camoufox (${err instanceof Error ? err.message : String(err)})`,
         });
       }
       if (this.stopRequested) {
+        await cleanupEphemeralCloneIfNeeded();
         return this.updateStatus(candidate.id, {
           status: 'CANCELED',
           message: `Worker #${workerId}: Dihentikan sebelum membuka Camoufox.`,
@@ -6401,7 +6402,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           profileDir: profileDirToUse,
           status: 'FORM_FILLED_WAITING_HUMAN',
           message: isCamoufox
-            ? `Worker #${workerId}: Membuka Camoufox${camoufoxHeadless ? ' Headless' : ''}${camoufoxBundle?.geoipApplied ? ' + GeoIP' : ''} (${candidate.candidate_username})...`
+            ? `Worker #${workerId}: Membuka clone baru Camoufox${camoufoxHeadless ? ' Headless' : ''}${camoufoxBundle?.geoipApplied ? ' + GeoIP' : ''} (${candidate.candidate_username})...`
             : `Worker #${workerId}: Membuka clone baru Firefox Utama (${candidate.candidate_username})...`,
         });
 
@@ -6684,27 +6685,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       }
 
       if (!cookie) {
-        if (isEphemeralFirefoxMain) {
-          // Clone sementara Firefox Utama langsung dihapus (tidak disimpan) setelah browser ditutup
-          await cleanupEphemeralCloneIfNeeded();
-        } else if (isCamoufox) {
-          wipeAllBrowserHistoryAndSiteDataKeepExtensions(profileDirToUse);
-          await purgePoisonedRoblox301CacheAsync(profileDirToUse);
-        } else if (usedMasterWarmFastReset) {
-          // Mode Master Warm Profile: file SQLite akan langsung ditimpa salinan bersih di akun berikutnya,
-          // jadi lewati query SQLite DELETE yang mubazir — cukup bersihkan folder storage Roblox & sessionstore
-          clearRobloxAndCaptchaStorage(profileDirToUse);
-          if (!isFirefoxProfileLocked(profileDirToUse)) {
-            removeStaleFirefoxSessionFiles(profileDirToUse);
-          }
-          await purgePoisonedRoblox301CacheAsync(profileDirToUse);
-        } else {
-          await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
-        }
-        if (!isEphemeralFirefoxMain && fastErrorReason && /roblox\.cn|ip china/i.test(fastErrorReason)) {
-          // Hapus penuh disk cache cache2/ jika sampai terkena redirect 301 permanen ke roblox.cn
-          clearFirefoxDiskCache(profileDirToUse);
-        }
+        // Clone sementara Firefox Utama maupun Camoufox langsung dihapus (tidak disimpan) setelah browser ditutup
+        await cleanupEphemeralCloneIfNeeded();
         return this.updateStatus(candidate.id, {
           status: fastErrorReason ? 'ERROR' : timedOut ? 'TIMEOUT' : 'CANCELED',
           message: fastErrorReason
@@ -6752,39 +6734,18 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       this.appendExportFile(formattedLine);
 
-      if (isEphemeralFirefoxMain) {
-        if (useSyncWorkerProfile && dataSaver) {
-          await harvestSafeStaticCache2EntriesAsync(profileDirToUse, 'firefox').catch(() => 0);
-        }
-        // Clone sementara Firefox Utama langsung dihapus (tidak disimpan) setelah selesai
-        await cleanupEphemeralCloneIfNeeded();
-      } else {
-        if (isCamoufox) {
-          await new Promise((r) => setTimeout(r, 100));
-          wipeAllBrowserHistoryAndSiteDataKeepExtensions(profileDirToUse);
-          await purgePoisonedRoblox301CacheAsync(profileDirToUse);
-        } else if (usedMasterWarmFastReset) {
-          // Mode Master Warm Profile: hemat CPU & I/O disk dengan melewati 4 query SQLite DELETE ganda
-          clearRobloxAndCaptchaStorage(profileDirToUse);
-          if (!isFirefoxProfileLocked(profileDirToUse)) {
-            removeStaleFirefoxSessionFiles(profileDirToUse);
-          }
-          await purgePoisonedRoblox301CacheAsync(profileDirToUse);
-        } else {
-          await new Promise((r) => setTimeout(r, 100));
-          await cleanFirefoxWorkerRobloxTracesAsync(profileDirToUse);
-        }
-        if (useSyncWorkerProfile && dataSaver) {
-          await harvestSafeStaticCache2EntriesAsync(
-            profileDirToUse,
-            isCamoufox ? 'camoufox' : 'firefox'
-          ).catch(() => 0);
-        }
+      if (useSyncWorkerProfile && dataSaver) {
+        await harvestSafeStaticCache2EntriesAsync(
+          profileDirToUse,
+          isCamoufox ? 'camoufox' : 'firefox'
+        ).catch(() => 0);
       }
+      // Clone sementara Firefox Utama maupun Camoufox langsung dihapus (tidak disimpan) setelah selesai
+      await cleanupEphemeralCloneIfNeeded();
 
       return this.updateStatus(candidate.id, {
         status: 'COMPLETED',
-        message: `Worker #${workerId}: Registrasi berhasil (${finalUsername})! Browser ditutup${isEphemeralFirefoxMain ? ' & clone dihapus' : ''} — membuka sesi berikutnya...`,
+        message: `Worker #${workerId}: Registrasi berhasil (${finalUsername})! Browser ditutup & clone dihapus — membuka sesi berikutnya...`,
         robloxUserId: finalUserId,
         robloxUsername: finalUsername,
         accountId: confirmed.account.id,
@@ -6873,7 +6834,11 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     try {
       if (variant === 'FIREFOX_MAIN') {
         const preferMaster = params.useMasterWarmProfile ?? true;
-        cleanupStaleEphemeralFirefoxClones(this.getProfilesRootDir(), workerId);
+        cleanupStaleEphemeralFirefoxClones(
+          this.getProfilesRootDir(),
+          workerId,
+          'firefox_main_sync_worker'
+        );
         const prepared = prepareMainFirefoxProfileForWorker({
           workerId,
           profilesRootDir: this.getProfilesRootDir(),

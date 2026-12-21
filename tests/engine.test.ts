@@ -595,22 +595,27 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       }
     });
 
-    it('creates a fresh ephemeral Firefox Utama clone per account and deletes it safely without touching master/source', async () => {
+    it('creates a fresh ephemeral Firefox Utama & Camoufox clone per account and deletes it safely without touching master/source', async () => {
       const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'rage-ff-ephemeral-'));
       try {
         const srcProfile = path.join(tmpBase, 'main.default-release');
         const workersRoot = path.join(tmpBase, 'worker_profiles');
         const masterDir = path.join(workersRoot, 'master_firefox_profile');
-        const camoufoxDir = path.join(workersRoot, 'camoufox_sync_worker_1');
+        const masterCamDir = getMasterCamoufoxProfileDir(workersRoot);
+        const chromeWorkerDir = path.join(workersRoot, 'chrome_main_sync_worker_1');
         fs.mkdirSync(path.join(srcProfile, 'extensions'), { recursive: true });
         fs.writeFileSync(path.join(srcProfile, 'prefs.js'), 'user_pref("test.pref", true);\n');
+        fs.writeFileSync(path.join(srcProfile, 'compatibility.ini'), '[Compatibility]\nLastVersion=161.0\n');
         fs.writeFileSync(path.join(srcProfile, 'extensions', 'addon@test.xpi'), 'xpi-bytes');
         fs.mkdirSync(masterDir, { recursive: true });
         fs.writeFileSync(path.join(masterDir, 'prefs.js'), 'user_pref("master.keep", true);\n');
-        fs.mkdirSync(camoufoxDir, { recursive: true });
-        fs.writeFileSync(path.join(camoufoxDir, 'prefs.js'), 'user_pref("camoufox.keep", true);\n');
+        fs.mkdirSync(path.join(masterCamDir, 'extensions'), { recursive: true });
+        fs.writeFileSync(path.join(masterCamDir, 'prefs.js'), 'user_pref("cam.master.keep", true);\n');
+        fs.writeFileSync(path.join(masterCamDir, 'extensions', 'omo@test.xpi'), 'omo-xpi');
+        fs.mkdirSync(chromeWorkerDir, { recursive: true });
+        fs.writeFileSync(path.join(chromeWorkerDir, 'Preferences'), '{}');
 
-        // 1. freshClone: true tidak pernah memakai DIRECT_MAIN (meski workerId=1 & forceCopy=false)
+        // 1. freshClone: true untuk Firefox Utama tidak pernah memakai DIRECT_MAIN (meski workerId=1 & forceCopy=false)
         const clone1 = prepareMainFirefoxProfileForWorker({
           workerId: 1,
           profilesRootDir: workersRoot,
@@ -638,40 +643,87 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(clone2.profileDir).not.toBe(clone1.profileDir);
         expect(path.basename(clone2.profileDir)).toMatch(/^firefox_main_sync_worker_1_[a-f0-9]{8}$/);
 
-        // 3. removeEphemeralFirefoxCloneDir menghapus clone1 dengan aman & menolak hapus master/source/camoufox
+        // 3. freshClone: true untuk Camoufox membuat clone unik dari master_camoufox_profile tiap akun
+        const camClone1 = prepareMainFirefoxProfileForWorker({
+          workerId: 1,
+          profilesRootDir: workersRoot,
+          customProfilePath: srcProfile,
+          forceCopy: true,
+          useMasterProfile: true,
+          fastReset: false,
+          freshClone: true,
+          ephemeralTag: 'cam00001',
+          workerFolderPrefix: 'camoufox_sync_worker',
+        });
+        const camClone2 = prepareMainFirefoxProfileForWorker({
+          workerId: 1,
+          profilesRootDir: workersRoot,
+          customProfilePath: srcProfile,
+          forceCopy: true,
+          useMasterProfile: true,
+          fastReset: false,
+          freshClone: true,
+          workerFolderPrefix: 'camoufox_sync_worker',
+        });
+        expect(camClone1.mode).toBe('SYNCED_MAIN');
+        expect(camClone1.usedMasterProfile).toBe(true);
+        expect(camClone1.fastResetApplied).toBe(false);
+        expect(path.basename(camClone1.profileDir)).toBe('camoufox_sync_worker_1_cam00001');
+        expect(fs.existsSync(path.join(camClone1.profileDir, 'extensions', 'omo@test.xpi'))).toBe(true);
+        expect(fs.existsSync(path.join(camClone1.profileDir, 'compatibility.ini'))).toBe(false);
+        expect(camClone2.profileDir).not.toBe(camClone1.profileDir);
+        expect(path.basename(camClone2.profileDir)).toMatch(/^camoufox_sync_worker_1_[a-f0-9]{8}$/);
+
+        // 4. removeEphemeralFirefoxCloneDir menghapus clone Firefox & Camoufox dengan aman & menolak hapus master/chrome/source
         expect(await removeEphemeralFirefoxCloneDir(clone1.profileDir, workersRoot)).toBe(true);
         expect(fs.existsSync(clone1.profileDir)).toBe(false);
+        expect(await removeEphemeralFirefoxCloneDir(camClone1.profileDir, workersRoot)).toBe(true);
+        expect(fs.existsSync(camClone1.profileDir)).toBe(false);
         expect(await removeEphemeralFirefoxCloneDir(masterDir, workersRoot)).toBe(false);
-        expect(await removeEphemeralFirefoxCloneDir(camoufoxDir, workersRoot)).toBe(false);
+        expect(await removeEphemeralFirefoxCloneDir(masterCamDir, workersRoot)).toBe(false);
+        expect(await removeEphemeralFirefoxCloneDir(chromeWorkerDir, workersRoot)).toBe(false);
         expect(await removeEphemeralFirefoxCloneDir(srcProfile, workersRoot)).toBe(false);
         expect(fs.existsSync(masterDir)).toBe(true);
-        expect(fs.existsSync(camoufoxDir)).toBe(true);
+        expect(fs.existsSync(masterCamDir)).toBe(true);
+        expect(fs.existsSync(chromeWorkerDir)).toBe(true);
         expect(fs.existsSync(srcProfile)).toBe(true);
 
-        // 4. cleanupStaleEphemeralFirefoxClones menghormati batas workerId (1 vs 10 vs 2)
+        // 5. cleanupStaleEphemeralFirefoxClones menghormati batas workerId & folderPrefix
         const legacyW1 = path.join(workersRoot, 'firefox_main_sync_worker_1');
         const worker10Clone = path.join(workersRoot, 'firefox_main_sync_worker_10_abcd1234');
         const worker2Clone = path.join(workersRoot, 'firefox_main_sync_worker_2_ef567890');
+        const legacyCamW1 = path.join(workersRoot, 'camoufox_sync_worker_1');
+        const camWorker2 = path.join(workersRoot, 'camoufox_sync_worker_2_11223344');
         fs.mkdirSync(legacyW1, { recursive: true });
         fs.mkdirSync(worker10Clone, { recursive: true });
         fs.mkdirSync(worker2Clone, { recursive: true });
+        fs.mkdirSync(legacyCamW1, { recursive: true });
+        fs.mkdirSync(camWorker2, { recursive: true });
 
-        const removedW1 = cleanupStaleEphemeralFirefoxClones(workersRoot, 1);
-        expect(removedW1).toBe(2); // clone2 + legacyW1
+        const removedFxW1 = cleanupStaleEphemeralFirefoxClones(workersRoot, 1, 'firefox_main_sync_worker');
+        expect(removedFxW1).toBe(2); // clone2 + legacyW1
         expect(fs.existsSync(clone2.profileDir)).toBe(false);
         expect(fs.existsSync(legacyW1)).toBe(false);
         expect(fs.existsSync(worker10Clone)).toBe(true);
         expect(fs.existsSync(worker2Clone)).toBe(true);
-        expect(fs.existsSync(masterDir)).toBe(true);
-        expect(fs.existsSync(camoufoxDir)).toBe(true);
+        expect(fs.existsSync(camClone2.profileDir)).toBe(true);
+        expect(fs.existsSync(legacyCamW1)).toBe(true);
 
-        // 5. cleanupStaleEphemeralFirefoxClones tanpa workerId menyapu semua clone Firefox Utama sisa
+        const removedCamW1 = cleanupStaleEphemeralFirefoxClones(workersRoot, 1, 'camoufox_sync_worker');
+        expect(removedCamW1).toBe(2); // camClone2 + legacyCamW1
+        expect(fs.existsSync(camClone2.profileDir)).toBe(false);
+        expect(fs.existsSync(legacyCamW1)).toBe(false);
+        expect(fs.existsSync(camWorker2)).toBe(true);
+
+        // 6. cleanupStaleEphemeralFirefoxClones tanpa prefix menyapu semua clone Firefox Utama & Camoufox sisa
         const removedAll = cleanupStaleEphemeralFirefoxClones(workersRoot);
-        expect(removedAll).toBe(2); // worker10Clone + worker2Clone
+        expect(removedAll).toBe(3); // worker10Clone + worker2Clone + camWorker2
         expect(fs.existsSync(worker10Clone)).toBe(false);
         expect(fs.existsSync(worker2Clone)).toBe(false);
+        expect(fs.existsSync(camWorker2)).toBe(false);
         expect(fs.existsSync(masterDir)).toBe(true);
-        expect(fs.existsSync(camoufoxDir)).toBe(true);
+        expect(fs.existsSync(masterCamDir)).toBe(true);
+        expect(fs.existsSync(chromeWorkerDir)).toBe(true);
       } finally {
         fs.rmSync(tmpBase, { recursive: true, force: true });
       }
