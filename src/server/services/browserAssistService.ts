@@ -31,6 +31,7 @@ import {
 } from './fingerprintChromiumService.js';
 import {
   applyWindowRectAccountJitter,
+  captureCamoufoxCompatibilityIni,
   cleanupStaleEphemeralFirefoxClones,
   detectFirefoxProfiles,
   detectInstalledFirefoxExecutable,
@@ -43,6 +44,7 @@ import {
   prepareMainFirefoxProfileForWorker,
   removeEphemeralFirefoxCloneDir,
   removeStaleFirefoxSessionFiles,
+  seedCamoufoxCompatibilityIni,
 } from './firefoxMarionetteDriver.js';
 import {
   cleanFirefoxWorkerRobloxTracesAsync,
@@ -386,6 +388,17 @@ export class BrowserAssistService {
   private static batchRegisteredLinesFull: string[] = [];
   private static activeContexts = new Map<string, BrowserContext>();
   private static activeMarionetteSessions = new Map<string, FirefoxMarionetteSession>();
+  private static activeManualFirefoxHandles = new Map<
+    number,
+    {
+      profileDir: string;
+      spawnedPid: number | null;
+      usedIsolatedInstance: boolean;
+      wasMainProfileLockedBeforeLaunch: boolean;
+      processName: 'firefox.exe' | 'camoufox.exe' | 'camoucat.exe';
+      headless: boolean;
+    }
+  >();
   private static persistentManualBridges = new Map<number, LocalProxyBridge>();
   private static persistentChromeAppWorkers = new Map<number, PersistentChromeAppWorker>();
   private static activeFingerprintChromiumHandles = new Map<
@@ -3451,8 +3464,9 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           // non-fatal
         }
       }
-      // Panaskan cache MMDB GeoIP & model fpgen Camoufox SEKALI sebelum N worker berjalan serentak
-      await CamoufoxService.warmupEngine(camoufoxUseGeoIp).catch(() => { });
+      // Panaskan cache MMDB GeoIP & model fpgen Camoufox/Camoucat secara non-blocking (paralel dengan pre-check worker)
+      // agar klik Mulai langsung merespons & jendela pertama muncul lebih cepat
+      void CamoufoxService.warmupEngine(camoufoxUseGeoIp).catch(() => { });
     }
 
     if (isFirefoxMainOrManual && useMasterWarmProfile) {
@@ -3983,6 +3997,8 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     this.activeContexts.clear();
     const marionettes = Array.from(this.activeMarionetteSessions.values());
     this.activeMarionetteSessions.clear();
+    const manualFirefoxHandles = Array.from(this.activeManualFirefoxHandles.values());
+    this.activeManualFirefoxHandles.clear();
     const manualBridges = Array.from(this.persistentManualBridges.values());
     this.persistentManualBridges.clear();
     for (const b of manualBridges) {
@@ -3991,6 +4007,16 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     await Promise.all([
       ...contexts.map((c) => c.close().catch(() => { })),
       ...marionettes.map((m) => m.close().catch(() => { })),
+      ...manualFirefoxHandles.map((h) =>
+        closeFirefoxManualInstance({
+          profileDir: h.profileDir,
+          spawnedPid: h.spawnedPid,
+          usedIsolatedInstance: h.usedIsolatedInstance,
+          wasMainProfileLockedBeforeLaunch: h.wasMainProfileLockedBeforeLaunch,
+          processName: h.processName,
+          headless: h.headless,
+        }).catch(() => false)
+      ),
       this.closeAllPersistentChromeAppWorkers(),
       this.closeAllPersistentChromeManualWorkers(),
     ]);
@@ -6416,8 +6442,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         this.manualCapturedCookies.delete(workerId);
         this.manualErrorSignals.delete(workerId);
 
+        const launchExecPath = camoufoxBundle?.executablePath || resolvedExecPath!;
+        if (isCamoufox) {
+          // Tanamkan compatibility.ini native milik binary Camoucat/Camoufox aktif agar Gecko tidak self-restart tiap akun
+          seedCamoufoxCompatibilityIni(profileDirToUse, launchExecPath, this.getProfilesRootDir());
+        }
+
         const handle = openFirefoxNormally({
-          executablePath: camoufoxBundle?.executablePath || resolvedExecPath!,
+          executablePath: launchExecPath,
           profileDir: profileDirToUse,
           url: resolveRobloxSignupUrl(params.signupUrlMode),
           proxyServer: effectiveProxyUrl,
@@ -6430,6 +6462,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           isCamoufox,
           extraEnv: camoufoxBundle?.env,
           extraUserPrefs: camoufoxBundle?.extraPrefs,
+        });
+        this.activeManualFirefoxHandles.set(workerId, {
+          profileDir: profileDirToUse,
+          spawnedPid: handle.pid,
+          usedIsolatedInstance: handle.usedIsolatedInstance,
+          wasMainProfileLockedBeforeLaunch: handle.wasMainProfileLockedBeforeLaunch,
+          processName: procName,
+          headless: camoufoxHeadless,
         });
         // Jeda singkat di dalam launch gate pada beban 6+ worker Camoufox agar tidak terjadi badai CPU/OOM
         if (isCamoufox && (params.totalWorkers ?? 1) >= 6) {
@@ -6470,6 +6510,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       let cookie: string | null = null;
       let timedOut = false;
       let sawLock = false;
+      let compatCapturedThisRun = false;
       let unlockedConsecutiveCount = 0;
       const lockGraceMs = isCamoufox
         ? Math.min(50000, 14000 + totalWorkers * 800)
@@ -6618,6 +6659,13 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           if (lockedNow) {
             sawLock = true;
             unlockedConsecutiveCount = 0;
+            if (isCamoufox && !compatCapturedThisRun) {
+              compatCapturedThisRun = captureCamoufoxCompatibilityIni(
+                profileDirToUse,
+                camoufoxBundle?.executablePath || resolvedExecPath!,
+                this.getProfilesRootDir()
+              );
+            }
           } else if (isProcessAlive(launchedHandle.pid)) {
             // Proses Firefox yang di-spawn masih hidup (masih startup / inisialisasi parent.lock pada beban 30+ worker)
             unlockedConsecutiveCount = 0;
@@ -6674,8 +6722,16 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       }
 
       if (!cookie) {
+        if (isCamoufox && !compatCapturedThisRun) {
+          captureCamoufoxCompatibilityIni(
+            profileDirToUse,
+            camoufoxBundle?.executablePath || resolvedExecPath!,
+            this.getProfilesRootDir()
+          );
+        }
         const closeTarget = launchedHandle;
         launchedHandle = null;
+        this.activeManualFirefoxHandles.delete(workerId);
         await closeFirefoxManualInstance({
           profileDir: profileDirToUse,
           spawnedPid: closeTarget.pid,
@@ -6703,10 +6759,18 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       }
 
       const mutatedUsername = this.consumeMutatedWorkerUsername(workerId, candidate.id);
+      if (isCamoufox && !compatCapturedThisRun) {
+        captureCamoufoxCompatibilityIni(
+          profileDirToUse,
+          camoufoxBundle?.executablePath || resolvedExecPath!,
+          this.getProfilesRootDir()
+        );
+      }
       // Tutup browser SEGERA secara paralel dengan verifikasi username Roblox agar /home langsung berhenti
       // menyedot proxy, RAM ~450 MB segera bebas, dan menghemat ~500ms per akun berhasil!
       const handleToClose = launchedHandle;
       launchedHandle = null;
+      this.activeManualFirefoxHandles.delete(workerId);
       const [authInfo] = await Promise.all([
         this.fetchAuthenticatedRobloxUser(cookie, bridge?.url),
         handleToClose
@@ -6760,12 +6824,14 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       if (launchedHandle) {
         const closeTarget = launchedHandle;
         launchedHandle = null;
+        this.activeManualFirefoxHandles.delete(workerId);
         await closeFirefoxManualInstance({
           profileDir: profileDirToUse,
           spawnedPid: closeTarget.pid,
           usedIsolatedInstance: closeTarget.usedIsolatedInstance,
           wasMainProfileLockedBeforeLaunch: closeTarget.wasMainProfileLockedBeforeLaunch,
           processName: procName,
+          headless: camoufoxHeadless,
         }).catch(() => { });
       }
       return this.updateStatus(candidate.id, {
@@ -6775,6 +6841,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
     } finally {
       params.onDeadline?.(null);
       this.activeAutofillTargets.delete(workerId);
+      this.activeManualFirefoxHandles.delete(workerId);
       await cleanupEphemeralCloneIfNeeded();
     }
   }

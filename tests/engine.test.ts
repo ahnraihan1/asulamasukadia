@@ -54,6 +54,7 @@ import {
   buildFirefoxMainPerfPrefs,
   buildFirefoxUniqueAccountFingerprintPrefs,
   CAMOUFOX_MAX_IDB_USER_VERSION,
+  captureCamoufoxCompatibilityIni,
   cleanupStaleEphemeralFirefoxClones,
   FIREFOX_PROXY_BYPASS_LIST,
   getFirefoxProxyBypassList,
@@ -61,6 +62,7 @@ import {
   prepareMainFirefoxProfileForWorker,
   readSqliteUserVersionFast,
   removeEphemeralFirefoxCloneDir,
+  seedCamoufoxCompatibilityIni,
 } from '../src/server/services/firefoxMarionetteDriver.js';
 import {
   cleanFirefoxWorkerRobloxTracesAsync,
@@ -724,6 +726,32 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         expect(fs.existsSync(masterDir)).toBe(true);
         expect(fs.existsSync(masterCamDir)).toBe(true);
         expect(fs.existsSync(chromeWorkerDir)).toBe(true);
+
+        // 7. captureCamoufoxCompatibilityIni + seedCamoufoxCompatibilityIni menanamkan compatibility.ini persis untuk clone baru
+        const fakeCamBinDir = path.join(tmpBase, 'camoucat-159');
+        const fakeCamExe = path.join(fakeCamBinDir, 'camoucat.exe');
+        const compatCloneA = path.join(workersRoot, 'camoufox_sync_worker_9_aaaaaaaa');
+        const compatCloneB = path.join(workersRoot, 'camoufox_sync_worker_9_bbbbbbbb');
+        fs.mkdirSync(fakeCamBinDir, { recursive: true });
+        fs.mkdirSync(compatCloneA, { recursive: true });
+        fs.mkdirSync(compatCloneB, { recursive: true });
+        fs.writeFileSync(fakeCamExe, 'camoucat-exe');
+        const nativeCompatIni = [
+          '[Compatibility]',
+          'LastVersion=159.0-beta.48_20261214084429/20261214084429',
+          'LastOSABI=WINNT_x86_64-msvc',
+          `LastPlatformDir=${fakeCamBinDir}`,
+          `LastAppDir=${path.join(fakeCamBinDir, 'browser')}`,
+          '',
+        ].join('\r\n');
+        fs.writeFileSync(path.join(compatCloneA, 'compatibility.ini'), nativeCompatIni, 'utf8');
+
+        expect(captureCamoufoxCompatibilityIni(compatCloneA, fakeCamExe, workersRoot)).toBe(true);
+        expect(fs.existsSync(path.join(masterCamDir, 'compatibility.ini'))).toBe(true);
+        expect(seedCamoufoxCompatibilityIni(compatCloneB, fakeCamExe, workersRoot)).toBe(true);
+        expect(fs.readFileSync(path.join(compatCloneB, 'compatibility.ini'), 'utf8')).toBe(
+          nativeCompatIni
+        );
       } finally {
         fs.rmSync(tmpBase, { recursive: true, force: true });
       }

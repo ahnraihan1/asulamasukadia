@@ -906,15 +906,52 @@ export class CamoufoxService {
         const geoMod = await import('camoucore/geolocation.js');
         const cfg = geoMod.loadGeoipConfig();
         const mmdbPath = geoMod.getMmdbPath('ipv4', cfg);
-        const missingOrStale = !fs.existsSync(mmdbPath) || (await geoMod.needsUpdate(cfg));
+
+        // Migrasi cepat (<40ms) database MMDB 54 MB dari cache lama `camoufox/geoip/mmdb` ke `camoucore`
+        // agar upgrade camoufox -> camoucat tidak mengunduh ulang 54 MB saat klik Mulai
+        if (!fs.existsSync(mmdbPath)) {
+          const legacyDir = path.join(INSTALL_DIR, 'geoip', 'mmdb');
+          if (fs.existsSync(legacyDir)) {
+            try {
+              const legacyFiles = fs
+                .readdirSync(legacyDir)
+                .filter((f) => f.toLowerCase().endsWith('.mmdb'))
+                .sort((a, b) => (a.includes('combined') ? 0 : 1) - (b.includes('combined') ? 0 : 1));
+              if (legacyFiles.length > 0) {
+                const srcMmdb = path.join(legacyDir, legacyFiles[0]);
+                const srcStat = fs.statSync(srcMmdb);
+                if (srcStat.size > 1_000_000) {
+                  fs.mkdirSync(path.dirname(mmdbPath), { recursive: true, mode: 0o700 });
+                  fs.copyFileSync(srcMmdb, mmdbPath);
+                  console.log('[Camoucat] Migrasi lokal database GeoIP MMDB dari cache camoufox selesai.');
+                }
+              }
+            } catch {
+              // non-fatal; lanjut download jika gagal salin
+            }
+          }
+        }
+
+        let missingOrStale = !fs.existsSync(mmdbPath);
+        if (!missingOrStale) {
+          try {
+            const st = fs.statSync(mmdbPath);
+            const ageMs = Date.now() - st.mtimeMs;
+            if (ageMs >= 7 * 24 * 60 * 60 * 1000) {
+              missingOrStale = await geoMod.needsUpdate(cfg);
+            }
+          } catch {
+            missingOrStale = await geoMod.needsUpdate(cfg);
+          }
+        }
         if (missingOrStale) {
-          console.log('[Camoufox] Menyiapkan database GeoIP AIO (~54,2 MB) sekali saja...');
+          console.log('[Camoucat] Menyiapkan database GeoIP AIO (~54,2 MB) sekali saja...');
           await withTimeout(
             geoMod.downloadMmdb(undefined, () => {}, true),
             120_000,
             'Camoufox GeoIP AIO download'
           );
-          console.log('[Camoufox] Database GeoIP AIO siap digunakan.');
+          console.log('[Camoucat] Database GeoIP AIO siap digunakan.');
         }
       } finally {
         this.geoipEnsurePromise = null;
@@ -1144,6 +1181,11 @@ export class CamoufoxService {
     );
 
     await this.installCachedMmdbReader();
+    // Jika single-flight warmup fpgen sedang berjalan dari startBatchWorkers, tunggu selesai bersama
+    // agar N worker tidak memuat model fpgen 2-3 dtk secara paralel serentak
+    if (this.engineWarmupPromise) {
+      await this.engineWarmupPromise.catch(() => {});
+    }
 
     const defaultScreenBounds = !headless
       ? {

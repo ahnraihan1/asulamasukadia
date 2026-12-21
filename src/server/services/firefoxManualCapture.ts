@@ -302,17 +302,22 @@ export async function closeFirefoxManualInstance(params: {
       if (!params.headless) {
         const softOk = await execTaskkillAsync(['/PID', String(rootPid)]);
         if (softOk && (await waitForProfileUnlock(params.profileDir, 1800, 100))) {
-          await new Promise((r) => setTimeout(r, 80));
+          await new Promise((r) => setTimeout(r, 120));
+          if (!isFirefoxProfileLocked(params.profileDir)) {
+            return true;
+          }
+        }
+      }
+      const hardOk = await execTaskkillAsync(['/T', '/F', '/PID', String(rootPid)]);
+      if (hardOk && (await waitForProfileUnlock(params.profileDir, 1200, 100))) {
+        await new Promise((r) => setTimeout(r, 120));
+        if (!isFirefoxProfileLocked(params.profileDir)) {
           return true;
         }
       }
-      await execTaskkillAsync(['/T', '/F', '/PID', String(rootPid)]);
-      if (await waitForProfileUnlock(params.profileDir, 1200, 100)) {
-        return true;
-      }
     }
 
-    // 2. Fallback melalui 1 daemon PowerShell persisten jika PID launcher sempat beralih
+    // 2. Fallback melalui 1 daemon PowerShell persisten jika PID launcher sempat beralih (mis. self-restart Gecko)
     if (!params.headless) {
       await win32HelperDaemon.send(
         { cmd: 'close_by_token', procName, token: matchToken, rootPid, force: false },

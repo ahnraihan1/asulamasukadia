@@ -1063,6 +1063,160 @@ export function cleanupStaleEphemeralFirefoxClones(
   return removed;
 }
 
+const CAMOUFOX_COMPAT_CACHE_FILE = '.camoufox_compat_cache.json';
+const camoufoxCompatMemCache = new Map<string, { exeMtimeMs: number; content: string }>();
+
+function getSafeFileMtimeMs(filePath: string): number {
+  try {
+    return Math.floor(fs.statSync(filePath).mtimeMs);
+  } catch {
+    return 0;
+  }
+}
+
+function getCamoufoxCompatCachePath(profilesRootDir: string): string {
+  return path.resolve(profilesRootDir, '..', CAMOUFOX_COMPAT_CACHE_FILE);
+}
+
+function compatibilityIniMatchesExecutable(content: string, executablePath: string): boolean {
+  if (!content || !content.includes('[Compatibility]') || !content.includes('LastVersion=')) {
+    return false;
+  }
+  const expectedDir = path.resolve(path.dirname(executablePath)).toLowerCase();
+  const m = content.match(/^LastPlatformDir=(.+)$/m);
+  if (!m) return false;
+  return path.resolve(m[1].trim()).toLowerCase() === expectedDir;
+}
+
+/**
+ * Menyimpan `compatibility.ini` asli yang ditulis oleh binary Camoucat/Camoufox aktif
+ * (memuat MOZ_BUILDID compile-time asli) agar clone akun berikutnya tidak dianggap upgrade versi
+ * baru dan tidak memicu self-restart + rebuild startupCache berulang.
+ */
+export function captureCamoufoxCompatibilityIni(
+  profileDir: string,
+  executablePath: string,
+  profilesRootDir: string
+): boolean {
+  if (!profileDir || !executablePath || !profilesRootDir) return false;
+  const resolvedExe = path.resolve(executablePath);
+  const exeKey = resolvedExe.toLowerCase();
+  const exeMtimeMs = getSafeFileMtimeMs(resolvedExe);
+  const existingMem = camoufoxCompatMemCache.get(exeKey);
+  if (existingMem && existingMem.exeMtimeMs === exeMtimeMs) {
+    return false;
+  }
+
+  const compatPath = path.join(profileDir, 'compatibility.ini');
+  if (!fs.existsSync(compatPath)) return false;
+
+  try {
+    const content = fs.readFileSync(compatPath, 'utf8');
+    if (!compatibilityIniMatchesExecutable(content, resolvedExe)) return false;
+
+    camoufoxCompatMemCache.set(exeKey, { exeMtimeMs, content });
+
+    const cachePath = getCamoufoxCompatCachePath(profilesRootDir);
+    try {
+      fs.mkdirSync(path.dirname(cachePath), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(
+        cachePath,
+        JSON.stringify({ executablePath: resolvedExe, exeMtimeMs, content }, null, 2),
+        'utf8'
+      );
+    } catch {
+      // non-fatal
+    }
+
+    const masterCamDir = getMasterCamoufoxProfileDir(profilesRootDir);
+    if (fs.existsSync(masterCamDir) && !isFirefoxProfileLocked(masterCamDir)) {
+      try {
+        fs.writeFileSync(path.join(masterCamDir, 'compatibility.ini'), content, 'utf8');
+      } catch {
+        // non-fatal
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Menanamkan `compatibility.ini` native milik binary Camoucat/Camoufox aktif ke direktori clone baru
+ * sebelum browser diluncurkan sehingga Gecko langsung membuka jendela pada PID pertama tanpa self-restart.
+ */
+export function seedCamoufoxCompatibilityIni(
+  profileDir: string,
+  executablePath: string,
+  profilesRootDir: string
+): boolean {
+  if (!profileDir || !executablePath || !profilesRootDir || !fs.existsSync(profileDir)) {
+    return false;
+  }
+  const resolvedExe = path.resolve(executablePath);
+  const exeKey = resolvedExe.toLowerCase();
+  const exeMtimeMs = getSafeFileMtimeMs(resolvedExe);
+
+  let content: string | null = null;
+  const mem = camoufoxCompatMemCache.get(exeKey);
+  if (mem && mem.exeMtimeMs === exeMtimeMs) {
+    content = mem.content;
+  }
+
+  if (!content) {
+    const cachePath = getCamoufoxCompatCachePath(profilesRootDir);
+    if (fs.existsSync(cachePath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8')) as {
+          executablePath?: string;
+          exeMtimeMs?: number;
+          content?: string;
+        };
+        if (
+          parsed.executablePath &&
+          path.resolve(parsed.executablePath).toLowerCase() === exeKey &&
+          parsed.exeMtimeMs === exeMtimeMs &&
+          typeof parsed.content === 'string' &&
+          compatibilityIniMatchesExecutable(parsed.content, resolvedExe)
+        ) {
+          content = parsed.content;
+          camoufoxCompatMemCache.set(exeKey, { exeMtimeMs, content });
+        }
+      } catch {
+        // ignore invalid cache file
+      }
+    }
+  }
+
+  if (!content) {
+    const masterCompatPath = path.join(
+      getMasterCamoufoxProfileDir(profilesRootDir),
+      'compatibility.ini'
+    );
+    if (fs.existsSync(masterCompatPath)) {
+      try {
+        const masterContent = fs.readFileSync(masterCompatPath, 'utf8');
+        if (compatibilityIniMatchesExecutable(masterContent, resolvedExe)) {
+          content = masterContent;
+          camoufoxCompatMemCache.set(exeKey, { exeMtimeMs, content });
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  if (!content) return false;
+
+  try {
+    fs.writeFileSync(path.join(profileDir, 'compatibility.ini'), content, 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Mematikan API WebAuthn / Passkey pada profil worker Firefox agar dialog
  * "Windows Security - Security key setup" (Windows Hello / FIDO2) tidak muncul
