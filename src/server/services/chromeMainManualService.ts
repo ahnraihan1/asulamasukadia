@@ -923,7 +923,7 @@ export function ensureChromeMainAutofillExtension(
     name: validWorkerId
       ? `Roblox Form Autofill — RAGE Worker #${validWorkerId}`
       : 'Roblox Form Autofill — RAGE Chrome Utama',
-    version: '2.1.3',
+    version: '2.1.4',
     description:
       'Autofill Roblox gaya roblox-autofill terintegrasi RAGE + Hemat Kuota Proxy Dinamis, Static Bypass Policy & Disable Images.',
     permissions: ['activeTab', 'scripting', 'storage', 'cookies', 'declarativeNetRequest'],
@@ -1087,9 +1087,9 @@ export function ensureChromeMainAutofillExtension(
     if (/\\/home/i.test(location.pathname)) return false;
     const txt = collectVisibleText(document.body || document.documentElement).slice(0, 6000);
     if (!txt) return false;
-    const hasTryAgain = /please\\s+try\\s+again|tente\\s+novamente|coba\\s+lagi/i.test(txt);
+    const hasTryAgain = /please\\s+try\\s+again|tente\\s+novamente|inténtalo\\s+de\\s+nuevo|coba\\s+lagi|ลองอีกครั้ง/i.test(txt);
     const hasContext =
-      /reference\\s*id|verify\\s+you['’]?re\\s+human|hold\\s+the\\s+button|something\\s+went\\s+wrong|unable\\s+to\\s+verify|verification\\s+failed/i.test(
+      /reference\\s*id|verify\\s+you['’]?re\\s+human|hold\\s+the\\s+button|something\\s+went\\s+wrong|unable\\s+to\\s+verify|verification\\s+failed|choose\\s+how\\s+you\\s+sign\\s+in|choose\\s+how\\s+to\\s+secure|add\\s+password|create\\s+a\\s+passkey|adicionar\\s+(?:uma\\s+)?senha|tambahkan?\\s+kata\\s+sandi/i.test(
         txt
       );
     if (hasTryAgain && hasContext) return true;
@@ -2390,13 +2390,17 @@ if (chrome.cookies && chrome.cookies.onChanged) {
       'button[aria-label="Add password"], button[aria-label="Adicionar senha"], button[aria-label="Adicionar uma senha"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]'
     );
     if (direct && isElementVisible(direct)) return direct;
-    const panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document;
+    const panel2 =
+      document.querySelector('[data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"]') ||
+      getSignupModalScope();
+    const btns = Array.from(panel2.querySelectorAll('button')).filter(isElementVisible);
+    const addPassRe = /^(Add password|Tambahkan kata sandi|Tambah kata sandi|เพิ่มรหัสผ่าน|Thêm mật khẩu|Adicionar senha|Adicionar uma senha|Definir senha|Añadir contraseña|Agregar contraseña|Ajouter un mot de passe|Passwort hinzufügen|Aggiungi password|パスワードを追加|비밀번호 추가|添加密码|Добавить пароль|Dodaj hasło|Şifre ekle)$/i;
+    const addPassBtn = btns.find((b) => addPassRe.test((b.textContent || '').trim()) || addPassRe.test((b.getAttribute('aria-label') || '').trim()));
+    if (addPassBtn) return addPassBtn;
     return (
-      Array.from(panel2.querySelectorAll('button')).find((b) => {
-        if (!isElementVisible(b)) return false;
-        return /^(Add password|Sign Up|Create Account|Tambahkan kata sandi|Tambah kata sandi|Daftar|เพิ่มรหัสผ่าน|ลงทะเบียน|สมัครสมาชิก|Thêm mật khẩu|Đăng ký|Adicionar senha|Adicionar uma senha|Definir senha|Cadastrar-se|Cadastre-se|Criar conta|Criar uma conta|Añadir contraseña|Agregar contraseña|Regístrate|Registrarse|Ajouter un mot de passe|S'inscrire|Passwort hinzufügen|Registrieren|Aggiungi password|Registrati|パスワードを追加|新規登録|비밀번호 추가|회원가입|添加密码|注册|註冊|Добавить пароль|Регистрация|Dodaj hasło|Zarejestruj się|Şifre ekle|Kaydol)$/i.test(
-          (b.textContent || '').trim()
-        );
+      btns.find((b) => {
+        if (b.closest && b.closest('header, nav, [role="heading"]')) return false;
+        return singleStepSubmitTextRe.test((b.textContent || '').trim());
       }) || null
     );
   }
@@ -3169,7 +3173,7 @@ if (chrome.cookies && chrome.cookies.onChanged) {
       return;
     }
     try {
-      const modals = document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="alert"], [id*="modal"], [class*="modal"]');
+      const modals = document.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="alert"], [id*="modal"], [class*="modal"], [data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"], #signup-error-message, .text-error');
       let txt = '';
       for (let i = 0; i < modals.length && i < 15; i++) {
         txt += ' ' + (modals[i].textContent || '');
@@ -3179,8 +3183,8 @@ if (chrome.cookies && chrome.cookies.onChanged) {
         return;
       }
       const isFatal =
-        (/please\\s+try\\s+again|tente\\s+novamente|coba\\s+lagi/i.test(txt) &&
-          /something\\s+went\\s+wrong|unable\\s+to\\s+verify|verification\\s+failed/i.test(txt)) ||
+        (/please\\s+try\\s+again|tente\\s+novamente|inténtalo\\s+de\\s+nuevo|coba\\s+lagi|ลองอีกครั้ง/i.test(txt) &&
+          /something\\s+went\\s+wrong|unable\\s+to\\s+verify|verification\\s+failed|choose\\s+how\\s+you\\s+sign\\s+in|choose\\s+how\\s+to\\s+secure|add\\s+password|create\\s+a\\s+passkey|adicionar\\s+(?:uma\\s+)?senha|tambahkan?\\s+kata\\s+sandi/i.test(txt)) ||
         /an\\s+unknown\\s+error\\s+occurred|too\\s+many\\s+attempts/i.test(txt);
       if (isFatal) {
         modalTryAgainHits++;

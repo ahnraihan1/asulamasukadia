@@ -924,7 +924,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
         .get('/api/v1/registration/rage-autofill.user.js')
         .set('Host', '127.0.0.1:4000');
       expect(res.status).toBe(200);
-      expect(res.text).toContain('1.6.0');
+      expect(res.text).toContain('1.6.1');
       expect(res.text).toContain('document-start');
       expect(res.text).toContain('window.stop()');
       expect(res.text).not.toContain('rw=');
@@ -2455,7 +2455,8 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
 
       // 2) Verify userscript v1.5.9 includes 0-reflow modal-only error watcher, username mutation sync, roblox.cn fast-abort, & pushState hook
       const us = buildManualUserscriptSource();
-      expect(us).toContain('@version      1.6.0');
+      expect(us).toContain('@version      1.6.1');
+      expect(us).toContain('choose\\s+how\\s+you\\s+sign\\s+in');
       expect(us).toContain('tryClickLandingCreateAccountCta');
       expect(us).toContain('getSignupScope');
       expect(us).toContain('Create Account');
@@ -5523,7 +5524,7 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
 
         // 18) Brazilian Portuguese (pt-BR) Violentmonkey @match (/pt root), buttons, modal & Step 2 error handling
         const ptUs = buildManualUserscriptSource('http://127.0.0.1:4000');
-        expect(ptUs).toContain('@version      1.6.0');
+        expect(ptUs).toContain('@version      1.6.1');
         expect(ptUs).toContain('@updateURL    http://127.0.0.1:4000/api/v1/registration/rage-autofill.user.js');
         expect(ptUs).toContain('// @match        https://www.roblox.com/*');
         expect(ptUs).toContain('button[aria-label="Continuar"]');
@@ -6755,9 +6756,11 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       const chromeManifest = JSON.parse(fs.readFileSync(path.join(chromeDir, 'manifest.json'), 'utf8'));
       const chromeBg = fs.readFileSync(path.join(chromeDir, 'background.js'), 'utf8');
       const chromeBoot = fs.readFileSync(path.join(chromeDir, 'boot-capture.js'), 'utf8');
-      expect(chromeManifest.version).toBe('2.1.3');
+      expect(chromeManifest.version).toBe('2.1.4');
       expect(chromeBg).toContain('syncSignupUrlMode');
       expect(chromeBg).toContain('rage-set-signup-url');
+      const chromeErrWatcher = fs.readFileSync(path.join(chromeDir, 'error-watcher.js'), 'utf8');
+      expect(chromeErrWatcher).toContain('choose\\s+how\\s+you\\s+sign\\s+in');
       expect(chromeBg).toContain('syncStaticMediaRules');
       expect(chromeBg).toContain('rage-set-media-policy');
       expect(chromeBoot).toContain("params.get('noimg')");
@@ -6794,6 +6797,39 @@ describe('Roblox Account Generator Engine - Comprehensive Suite', () => {
       expect(replaceEmbeddedStickySession(parsed!.username!, 'abcd1234')).toBe(
         'user123-ssid-abcd1234-sst-1800'
       );
+    });
+
+    it('parses QuanticData curl --proxy / --proxy-user (single-line, equals, and multi-line) with -session- rotation', () => {
+      const singleLine =
+        "curl --proxy 'http://dc-br.quanticdata.io:1338' --proxy-user 'IPv4D_user123-session-4uo422hew4-ttl-600:dummyPass#1' https://api64.ipify.org";
+      const parsed = BrowserAssistService.parseProxyString(singleLine);
+      expect(parsed).not.toBeNull();
+      expect(parsed?.server).toBe('http://dc-br.quanticdata.io:1338');
+      expect(parsed?.username).toBe('IPv4D_user123-session-4uo422hew4-ttl-600');
+      expect(parsed?.password).toBe('dummyPass#1');
+      expect(hasEmbeddedStickySession(parsed?.username)).toBe(true);
+      expect(extractEmbeddedStickyToken(parsed?.username)).toBe('4uo422hew4');
+      expect(replaceEmbeddedStickySession(parsed!.username!, 'newtok1234')).toBe(
+        'IPv4D_user123-session-newtok1234-ttl-600'
+      );
+
+      const withEquals =
+        "curl.exe --proxy='http://dc-br.quanticdata.io:1338' --proxy-user='IPv4D_user123-session-4uo422hew4-ttl-600:dummyPass2' https://api64.ipify.org";
+      const parsedEq = BrowserAssistService.parseProxyString(withEquals);
+      expect(parsedEq?.server).toBe('http://dc-br.quanticdata.io:1338');
+      expect(parsedEq?.username).toBe('IPv4D_user123-session-4uo422hew4-ttl-600');
+      expect(parsedEq?.password).toBe('dummyPass2');
+
+      const multiExpanded = BrowserAssistService.expandProxyLines([
+        "curl --proxy 'http://dc-br.quanticdata.io:1338' \\",
+        "--proxy-user 'IPv4D_user123-session-4uo422hew4-ttl-600:dummyPass3' \\",
+        'https://api64.ipify.org',
+      ]);
+      expect(multiExpanded).toHaveLength(1);
+      const parsedMulti = BrowserAssistService.parseProxyString(multiExpanded[0]);
+      expect(parsedMulti?.server).toBe('http://dc-br.quanticdata.io:1338');
+      expect(parsedMulti?.username).toBe('IPv4D_user123-session-4uo422hew4-ttl-600');
+      expect(parsedMulti?.password).toBe('dummyPass3');
     });
   });
 });

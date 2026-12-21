@@ -2121,23 +2121,32 @@ akan otomatis memuat semua ekstensi yang ada di sini.
    * Mengekstrak URL/string proxy dari baris mentah, termasuk format perintah:
    * - `curl -x "http://user:pass@host:port" https://...`
    * - `curl -U "user:pass" -x "host:port" "https://..."` (format Decodo / Smartproxy)
+   * - `curl --proxy 'http://host:port' --proxy-user 'user:pass' https://...` (format QuanticData, termasuk `curl.exe` & `--proxy=`)
    */
   public static extractProxyFromLine(raw: string): string {
-    const trimmed = raw.trim();
+    const trimmed = raw
+      .replace(/\\\r?\n/g, ' ')
+      .replace(/\^\r?\n/g, ' ')
+      .trim();
     if (!trimmed) return '';
 
-    if (/^curl\b/i.test(trimmed)) {
-      const proxyMatch = trimmed.match(/(?:-x|--proxy)\s+(?:["']([^"']+)["']|(\S+))/i);
-      const userMatch = trimmed.match(/(?:-U|--proxy-user)\s+(?:["']([^"']+)["']|(\S+))/i);
+    if (/^curl(?:\.exe)?\b/i.test(trimmed)) {
+      const proxyMatch = trimmed.match(/(?:^|\s)(?:-x|--proxy)(?:\s+|=)(?:["']([^"']+)["']|(\S+))/i);
+      const userMatch = trimmed.match(/(?:^|\s)(?:-U|--proxy-user)(?:\s+|=)(?:["']([^"']+)["']|(\S+))/i);
       if (proxyMatch) {
         let proxyRaw = (proxyMatch[1] || proxyMatch[2] || '').trim();
-        const proxyUser = userMatch ? (userMatch[1] || userMatch[2] || '').trim() : '';
-        if (proxyUser && !proxyRaw.includes('@')) {
+        const proxyUserRaw = userMatch ? (userMatch[1] || userMatch[2] || '').trim() : '';
+        if (proxyUserRaw && !proxyRaw.includes('@')) {
+          const colonIdx = proxyUserRaw.indexOf(':');
+          const encodedUser =
+            colonIdx !== -1
+              ? `${encodeURIComponent(proxyUserRaw.slice(0, colonIdx))}:${encodeURIComponent(proxyUserRaw.slice(colonIdx + 1))}`
+              : encodeURIComponent(proxyUserRaw);
           const protoMatch = proxyRaw.match(/^([a-z0-9]+:\/\/)(.+)$/i);
           if (protoMatch) {
-            proxyRaw = `${protoMatch[1]}${proxyUser}@${protoMatch[2]}`;
+            proxyRaw = `${protoMatch[1]}${encodedUser}@${protoMatch[2]}`;
           } else {
-            proxyRaw = `http://${proxyUser}@${proxyRaw}`;
+            proxyRaw = `http://${encodedUser}@${proxyRaw}`;
           }
         }
         return proxyRaw;
@@ -2148,12 +2157,30 @@ akan otomatis memuat semua ekstensi yang ada di sini.
   }
 
   /**
-   * Memperluas baris proxy yang memakai rentang port sticky (contoh `:10000-10019` atau `:10000..10019`)
-   * dan menormalisasi baris `curl -x` menjadi daftar proxy individual.
+   * Menggabungkan perintah `curl` multi-baris (`\` / `^` atau lanjutan flag `--proxy-user` / `-U` / `--proxy` / `-x`)
+   * lalu memperluas rentang port sticky (`:10000-10019` atau `:10000..10019`) menjadi daftar proxy individual.
    */
   public static expandProxyLines(rawLines: string[]): string[] {
+    const mergedLines: string[] = [];
+    for (const rawLine of rawLines) {
+      const cur = rawLine.trim();
+      if (!cur) continue;
+      if (mergedLines.length > 0) {
+        const prev = mergedLines[mergedLines.length - 1];
+        if (/[\\^]$/.test(prev)) {
+          mergedLines[mergedLines.length - 1] = `${prev.replace(/[\\^]+$/, '').trim()} ${cur}`;
+          continue;
+        }
+        if (/^curl(?:\.exe)?\b/i.test(prev) && /^(?:--proxy(?:-user)?|-x|-U|https?:\/\/)/i.test(cur)) {
+          mergedLines[mergedLines.length - 1] = `${prev} ${cur}`;
+          continue;
+        }
+      }
+      mergedLines.push(cur);
+    }
+
     const expanded: string[] = [];
-    for (const line of rawLines) {
+    for (const line of mergedLines) {
       const extracted = this.extractProxyFromLine(line);
       if (!extracted) continue;
 
@@ -4473,7 +4500,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
                   }
                 };
                 const selectors =
-                  '[role="dialog"], [aria-modal="true"], [role="alert"], [id*="modal"], [class*="modal"], [id*="dialog"], [id*="px-captcha"], [data-testid*="challenge"], [data-testid*="error"], #signup-error-message, .text-error';
+                  '[role="dialog"], [aria-modal="true"], [role="alert"], [id*="modal"], [class*="modal"], [id*="dialog"], [id*="px-captcha"], [data-testid*="challenge"], [data-testid*="error"], [data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"], #signup-error-message, .text-error';
                 const els = document.querySelectorAll(selectors);
                 const budget = { left: 4500 };
                 for (let i = 0; i < els.length && i < 25; i++) {
@@ -4505,7 +4532,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
                 );
               if (!hasTryAgain) return null;
               if (
-                /reference\s*id|id\s+de\s+referência|verify\s+you['’]?re\s+human|verifique\s+(?:que|se)\s+você\s+é\s+humano|hold\s+the\s+button|mantenha\s+o\s+botão|something\s+went\s+wrong|algo\s+deu\s+errado|terjadi\s+kesalahan|whoops|verification\s+failed|challenge\s+failed|unable\s+to\s+verify|sorry|later/i.test(
+                /reference\s*id|id\s+de\s+referência|verify\s+you['’]?re\s+human|verifique\s+(?:que|se)\s+você\s+é\s+humano|hold\s+the\s+button|mantenha\s+o\s+botão|something\s+went\s+wrong|algo\s+deu\s+errado|terjadi\s+kesalahan|whoops|verification\s+failed|challenge\s+failed|unable\s+to\s+verify|sorry|later|choose\s+how\s+you\s+sign\s+in|choose\s+how\s+to\s+secure|add\s+password|create\s+a\s+passkey|adicionar\s+(?:uma\s+)?senha|tambahkan?\s+kata\s+sandi/i.test(
                   txt
                 )
               ) {
@@ -4980,8 +5007,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
       const deadline = Date.now() + timeoutMs;
       params.onDeadline?.(timeoutSec > 0 ? deadline : null);
 
+      const autoCloseOnTryAgain = params.autoCloseOnTryAgain ?? true;
       let roblosecurityCookie: string | null = null;
       let timedOut = false;
+      let fastErrorReason: string | null = null;
+      let tryAgainHits = 0;
+      let purPollTick = 0;
       let contextClosed = false;
       context.once('close', () => {
         contextClosed = true;
@@ -4992,6 +5023,7 @@ akan otomatis memuat semua ekstensi yang ada di sini.
           timedOut = true;
           break;
         }
+        purPollTick++;
         try {
           const cookies = await context.cookies([
             'https://www.roblox.com',
@@ -5006,6 +5038,45 @@ akan otomatis memuat semua ekstensi yang ada di sini.
         } catch {
           if (contextClosed) break;
         }
+        if (autoCloseOnTryAgain && purPollTick >= 2 && !page.isClosed()) {
+          try {
+            const panelTxt = await page
+              .evaluate(() => {
+                const els = document.querySelectorAll(
+                  '[role="dialog"], [aria-modal="true"], [role="alert"], [data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"], #signup-error-message, .text-error'
+                );
+                let out = '';
+                for (let i = 0; i < els.length && i < 20; i++) {
+                  const t = (els[i].textContent || '').trim();
+                  if (t) out += ' ' + t;
+                }
+                return out.slice(0, 4500);
+              })
+              .catch(() => '');
+            const hasTryAgain =
+              /please\s+try\s+again|try\s+again\s+later|tente\s+novamente|inténtalo\s+de\s+nuevo|coba\s+lagi|ลองอีกครั้ง/i.test(
+                panelTxt
+              );
+            const hasCtx =
+              /reference\s*id|verify\s+you['’]?re\s+human|hold\s+the\s+button|something\s+went\s+wrong|unable\s+to\s+verify|verification\s+failed|choose\s+how\s+you\s+sign\s+in|choose\s+how\s+to\s+secure|add\s+password|create\s+a\s+passkey|sorry|later/i.test(
+                panelTxt
+              );
+            const isFatalPur =
+              (hasTryAgain && hasCtx) ||
+              /an\s+unknown\s+error\s+occurred|too\s+many\s+attempts/i.test(panelTxt);
+            if (isFatalPur) {
+              tryAgainHits++;
+              if (tryAgainHits >= 2) {
+                fastErrorReason = 'Step 2 / Modal error: Please Try Again (fast-abort & ganti proxy)';
+                break;
+              }
+            } else {
+              tryAgainHits = 0;
+            }
+          } catch {
+            // ignore transient frame error
+          }
+        }
         await new Promise((r) => setTimeout(r, 700));
       }
 
@@ -5013,10 +5084,12 @@ akan otomatis memuat semua ekstensi yang ada di sini.
 
       if (!roblosecurityCookie) {
         return this.updateStatus(candidate.id, {
-          status: timedOut ? 'TIMEOUT' : 'CANCELED',
-          message: timedOut
-            ? `Worker #${workerId} [PUR_BROWSER]: Batas waktu ${timeoutSec} dtk habis (${candidate.candidate_username}).`
-            : `Worker #${workerId} [PUR_BROWSER]: Profil ditutup / dihentikan sebelum selesai (${candidate.candidate_username}).`,
+          status: fastErrorReason ? 'ERROR' : timedOut ? 'TIMEOUT' : 'CANCELED',
+          message: fastErrorReason
+            ? `Worker #${workerId} [PUR_BROWSER]: ${fastErrorReason}`
+            : timedOut
+              ? `Worker #${workerId} [PUR_BROWSER]: Batas waktu ${timeoutSec} dtk habis (${candidate.candidate_username}).`
+              : `Worker #${workerId} [PUR_BROWSER]: Profil ditutup / dihentikan sebelum selesai (${candidate.candidate_username}).`,
         });
       }
 

@@ -2397,12 +2397,15 @@ export function App() {
   };
 
   const handleExpandStickyPorts = async () => {
-    const firstLine = effectiveProxyText
+    const collapsedText = effectiveProxyText
+      .replace(/\\\r?\n/g, ' ')
+      .replace(/\^\r?\n/g, ' ');
+    const firstLine = collapsedText
       .split(/\r?\n/)
       .map((l) => l.trim())
       .find(Boolean);
     if (!firstLine) {
-      showToast('error', 'Tempel 1 baris proxy, API Key hpx_..., atau perintah curl -x terlebih dahulu.');
+      showToast('error', 'Tempel 1 baris proxy, API Key hpx_..., atau perintah curl --proxy / -x terlebih dahulu.');
       return;
     }
     if (firstLine.startsWith('hpx_')) {
@@ -2413,8 +2416,8 @@ export function App() {
       }
       return;
     }
-    const curlM = firstLine.match(/^curl\b.*?(?:-x|--proxy)\s+(?:["']([^"']+)["']|(\S+))/i);
-    const curlU = firstLine.match(/^curl\b.*?(?:-U|--proxy-user)\s+(?:["']([^"']+)["']|(\S+))/i);
+    const curlM = firstLine.match(/^curl(?:\.exe)?\b.*?(?:^|\s)(?:-x|--proxy)(?:\s+|=)(?:["']([^"']+)["']|(\S+))/i);
+    const curlU = firstLine.match(/^curl(?:\.exe)?\b.*?(?:^|\s)(?:-U|--proxy-user)(?:\s+|=)(?:["']([^"']+)["']|(\S+))/i);
     let clean = (curlM ? curlM[1] || curlM[2] || '' : firstLine)
       .replace(/^["']|["']$/g, '')
       .trim();
@@ -2423,14 +2426,14 @@ export function App() {
       const protoM = clean.match(/^([a-z0-9]+:\/\/)(.+)$/i);
       clean = protoM ? `${protoM[1]}${userAuth}@${protoM[2]}` : `http://${userAuth}@${clean}`;
     }
-    if (/([_-](?:hardsession|lockedsession|session|sessid|sess|sid)[_-])([A-Za-z0-9]+)/i.test(clean)) {
+    if (/([_-](?:hardsession|lockedsession|session|sessid|sess|ssid|sid)[_-])([A-Za-z0-9]+)/i.test(clean)) {
       const normalizedClean = /(?:^|[@:/])(?:[a-z0-9-]+\.)?hproxy\.com:9000(?=:|$|\/)/i.test(clean)
         ? clean.replace(/(hproxy\.com):9000(?=:|$|\/)/i, '$1:10000')
         : clean;
       const seed = Math.random().toString(36).slice(2, 6).padEnd(4, 'x');
       const lines = Array.from({ length: 20 }, (_, i) =>
         normalizedClean.replace(
-          /([_-](?:hardsession|lockedsession|session|sessid|sess|sid)[_-])([A-Za-z0-9]+)/i,
+          /([_-](?:hardsession|lockedsession|session|sessid|sess|ssid|sid)[_-])([A-Za-z0-9]+)/i,
           `$1${seed}p${String(i + 1).padStart(2, '0')}`
         )
       );

@@ -541,7 +541,7 @@ export function buildChromiumWatcherContentScript(): string {
     var hasTryAgain = /please\\s+try\\s+again|try\\s+again\\s+later|tente\\s+novamente|inténtalo\\s+de\\s+nuevo|coba\\s+lagi/i.test(txt);
     if (!hasTryAgain) return null;
     if (
-      /reference\\s*id|id\\s+de\\s+referência|verify\\s+you['’]?re\\s+human|verifique\\s+(?:que|se)\\s+você\\s+é\\s+humano|hold\\s+the\\s+button|mantenha\\s+o\\s+botão|something\\s+went\\s+wrong|algo\\s+deu\\s+errado|terjadi\\s+kesalahan|whoops|verification\\s+failed|challenge\\s+failed|unable\\s+to\\s+verify|sorry|later/i.test(txt)
+      /reference\\s*id|id\\s+de\\s+referência|verify\\s+you['’]?re\\s+human|verifique\\s+(?:que|se)\\s+você\\s+é\\s+humano|hold\\s+the\\s+button|mantenha\\s+o\\s+botão|something\\s+went\\s+wrong|algo\\s+deu\\s+errado|terjadi\\s+kesalahan|whoops|verification\\s+failed|challenge\\s+failed|unable\\s+to\\s+verify|sorry|later|choose\\s+how\\s+you\\s+sign\\s+in|choose\\s+how\\s+to\\s+secure|add\\s+password|create\\s+a\\s+passkey|adicionar\\s+(?:uma\\s+)?senha|tambahkan?\\s+kata\\s+sandi/i.test(txt)
     ) {
       return 'Modal/CAPTCHA error: Please try again';
     }
@@ -569,7 +569,7 @@ export function buildChromiumWatcherContentScript(): string {
       var text = '';
       if (isTop) {
         // Baca semua modal, dialog, alert, error signup, & container challenge (termasuk Shadow DOM)
-        var selectors = '[role="dialog"], [aria-modal="true"], [role="alert"], [id*="modal"], [class*="modal"], [id*="dialog"], [id*="px-captcha"], [data-testid*="challenge"], [data-testid*="error"], #signup-error-message, .text-error';
+        var selectors = '[role="dialog"], [aria-modal="true"], [role="alert"], [id*="modal"], [class*="modal"], [id*="dialog"], [id*="px-captcha"], [data-testid*="challenge"], [data-testid*="error"], [data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"], #signup-error-message, .text-error';
         var els = document.querySelectorAll(selectors);
         for (var i = 0; i < els.length && i < 25; i++) {
           text += ' ' + collectDeepVisibleText(els[i], 2500);
@@ -912,7 +912,7 @@ export function ensureChromiumRageAutofillAddon(
     name: validWorkerId
       ? `RAGE Autofill Worker #${validWorkerId} (Chromium Built-in)`
       : 'RAGE Autofill (Chromium Built-in)',
-    version: '1.7.1',
+    version: '1.7.2',
     description:
       'Autofill 0-Klik, tangkap cookie .ROBLOSECURITY instan, & kontrol worker Roblox untuk Fingerprint Chromium (Non-CDP)',
     permissions: stripDecorativeMedia || hasStaticPolicy ? ['cookies', 'declarativeNetRequest'] : ['cookies'],

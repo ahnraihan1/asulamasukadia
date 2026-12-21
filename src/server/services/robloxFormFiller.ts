@@ -489,13 +489,22 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
         return isVisEl(passEl);
       };
 
+      var addPasswordTextRe = /^(Add password|Tambahkan kata sandi|Tambah kata sandi|เพิ่มรหัสผ่าน|Thêm mật khẩu|Adicionar senha|Adicionar uma senha|Definir senha|Añadir contraseña|Agregar contraseña|Ajouter un mot de passe|Passwort hinzufügen|Aggiungi password|パスワードを追加|비밀번호 추가|添加密码|Добавить пароль|Dodaj hasło|Şifre ekle)$/i;
+
       var findAddPasswordBtn = function() {
         var direct = document.querySelector('button[aria-label="Add password"], button[aria-label="Adicionar senha"], button[aria-label="Adicionar uma senha"], form[data-testid="add-auth-method-page"] button[type="submit"], [data-testid="password-auth-method"] button[type="submit"]');
         if (direct && isVisEl(direct)) return direct;
-        var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || getSignupScope();
-        return Array.from(panel2.querySelectorAll('button')).find(function(b) {
+        var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"]') || getSignupScope();
+        var btns = Array.from(panel2.querySelectorAll('button')).filter(isVisEl);
+        var addPassMatch = btns.find(function(b) {
           var t = (b.textContent || '').trim();
-          return isVisEl(b) && (signupSubmitTextRe.test(t) || /^(Add password|Tambahkan kata sandi|Tambah kata sandi|เพิ่มรหัสผ่าน|Thêm mật khẩu|Adicionar senha|Adicionar uma senha|Definir senha|Añadir contraseña|Agregar contraseña|Ajouter un mot de passe|Passwort hinzufügen|Aggiungi password|パスワードを追加|비밀번호 추가|添加密码|Добавить пароль|Dodaj hasło|Şifre ekle)$/i.test(t));
+          var al = (b.getAttribute && b.getAttribute('aria-label') || '').trim();
+          return addPasswordTextRe.test(t) || addPasswordTextRe.test(al);
+        });
+        if (addPassMatch) return addPassMatch;
+        return btns.find(function(b) {
+          if (b.closest && b.closest('header, nav, [role="heading"]')) return false;
+          return signupSubmitTextRe.test((b.textContent || '').trim());
         }) || null;
       };
 
@@ -797,9 +806,12 @@ export const ROBLOX_SIGNUP_AUTOFILL_BROWSER_FN = `function(data) {
                                   wdApCount++;
                                   var curBtn = findAddPasswordBtn();
                                   var captcha = document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]');
-                                  var panel2El = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]') || document.querySelector('[role="alert"]');
+                                  var panel2El =
+                                    document.querySelector('[data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"]') ||
+                                    document.querySelector('[role="alert"], #signup-error-message, .text-error') ||
+                                    getSignupScope();
                                   var panelErrTxt = readFastText(panel2El);
-                                  var hasFatalStep2Err = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts|something went wrong\\.?\\s*please try again|ocorreu um erro desconhecido|tente novamente mais tarde|muitas tentativas|algo deu errado|ocurrió un error desconocido|demasiados intentos|terjadi kesalahan tidak diketahui|ขออภัย!?\\s*เกิดข้อผิดพลาด|ลองอีกครั้งในภายหลัง|une erreur inconnue s'est produite|ein unbekannter fehler ist aufgetreten|đã xảy ra lỗi không xác định|不明なエラーが発生しました|알 수 없는 오류가 발생했습니다/i.test(panelErrTxt);
+                                  var hasFatalStep2Err = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts|something went wrong\\.?\\s*please try again|\\bplease\\s+try\\s+again\\b|\\btente\\s+novamente\\b|\\binténtalo\\s+de\\s+nuevo\\b|\\bcoba\\s+lagi\\b|ลองอีกครั้ง|ocorreu um erro desconhecido|tente novamente mais tarde|muitas tentativas|algo deu errado|ocurrió un error desconocido|demasiados intentos|terjadi kesalahan tidak diketahui|ขออภัย!?\\s*เกิดข้อผิดพลาด|ลองอีกครั้งในภายหลัง|une erreur inconnue s'est produite|ein unbekannter fehler ist aufgetreten|đã xảy ra lỗi không xác định|不明なエラーが発生しました|알 수 없는 오류가 발생했습니다/i.test(panelErrTxt);
                                   if (!curBtn || curBtn.disabled || curBtn.getAttribute('aria-busy') === 'true' || captcha || hasFatalStep2Err) {
                                     clearInterval(wdApTimer);
                                     clearInterval(subTimer);
@@ -1727,7 +1739,7 @@ export function buildManualUserscriptSource(
   return `// ==UserScript==
 // @name         RAGE - Roblox CreateAccount Autofill (0-Klik)
 // @namespace    http://127.0.0.1:4000/
-// @version      1.6.0
+// @version      1.6.1
 // @updateURL    ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @downloadURL  ${cleanBase}/api/v1/registration/rage-autofill.user.js
 // @description  Isi otomatis form CreateAccount Roblox per-worker (1x klik anti double-submit, 0-reflow modal/error watcher, sync mutasi username, toleran proxy lambat & multi-bahasa termasuk PT-BR /pt)
@@ -1807,7 +1819,7 @@ export function buildManualUserscriptSource(
     var out = '';
     try {
       if (root.querySelectorAll) {
-        var hosts = root.querySelectorAll('[role="dialog"], [aria-modal="true"], [id*="modal"], [class*="modal"], [id*="dialog"], [data-testid*="challenge"]');
+        var hosts = root.querySelectorAll('[role="dialog"], [aria-modal="true"], [role="alert"], [id*="modal"], [class*="modal"], [id*="dialog"], [data-testid*="challenge"], [data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"], #signup-error-message, .text-error');
         for (var i = 0; i < hosts.length && i < 20; i++) {
           var el = hosts[i];
           if (!el || isElementHiddenFast(el)) continue;
@@ -1828,9 +1840,9 @@ export function buildManualUserscriptSource(
 
   function hasTryAgainModalErrorText(txt) {
     if (!txt) return false;
-    var hasTryAgain = /please\\s+try\\s+again|tente\\s+novamente|inténtalo\\s+de\\s+nuevo|coba\\s+lagi/i.test(txt);
+    var hasTryAgain = /please\\s+try\\s+again|tente\\s+novamente|inténtalo\\s+de\\s+nuevo|coba\\s+lagi|ลองอีกครั้ง/i.test(txt);
     if (!hasTryAgain) return false;
-    return /reference\\s*id|id\\s+de\\s+referência|verify\\s+you['’]?re\\s+human|verifique\\s+(?:que|se)\\s+você\\s+é\\s+humano|hold\\s+the\\s+button|mantenha\\s+o\\s+botão\\s+pressionado|something\\s+went\\s+wrong|algo\\s+deu\\s+errado|terjadi\\s+kesalahan|whoops|verification\\s+failed|challenge\\s+failed|unable\\s+to\\s+verify/i.test(txt);
+    return /reference\\s*id|id\\s+de\\s+referência|verify\\s+you['’]?re\\s+human|verifique\\s+(?:que|se)\\s+você\\s+é\\s+humano|hold\\s+the\\s+button|mantenha\\s+o\\s+botão\\s+pressionado|something\\s+went\\s+wrong|algo\\s+deu\\s+errado|terjadi\\s+kesalahan|whoops|verification\\s+failed|challenge\\s+failed|unable\\s+to\\s+verify|choose\\s+how\\s+you\\s+sign\\s+in|choose\\s+how\\s+to\\s+secure|add\\s+password|create\\s+a\\s+passkey|adicionar\\s+(?:uma\\s+)?senha|tambahkan?\\s+kata\\s+sandi|เพิ่มรหัสผ่าน|thêm\\s+mật\\s+khẩu|añadir\\s+contraseña|agregar\\s+contraseña/i.test(txt);
   }
 
   // Jika berjalan di dalam child iframe, pantau teks error "Please try again" secara ringan (0-reflow, 1500ms, maks 200 tick) lalu lapor ke window.top
@@ -2085,7 +2097,7 @@ export function buildManualUserscriptSource(
     var retryAtMs = 0;
     var watchTicks = 0;
     var errSignalSent = false;
-    var fatalErrRegex = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts\\.?\\s*please try again|something went wrong\\.?\\s*please try again|terjadi kesalahan tidak diketahui|ขออภัย!?\\s*เกิดข้อผิดพลาด|ลองอีกครั้งในภายหลัง|ocorreu um erro desconhecido|tente novamente mais tarde|muitas tentativas|algo deu errado\\.?\\s*tente novamente|desculpe!?\\s*ocorreu um erro|ocurrió un error desconocido|demasiados intentos|une erreur inconnue s'est produite|ein unbekannter fehler ist aufgetreten|đã xảy ra lỗi không xác định|不明なエラーが発生しました|알 수 없는 오류가 발생했습니다/i;
+    var fatalErrRegex = /sorry!\\s*an unknown error occurred|an unknown error occurred\\.?\\s*please try again later|too many attempts\\.?\\s*please try again|something went wrong\\.?\\s*please try again|\\bplease\\s+try\\s+again\\b|\\btente\\s+novamente\\b|\\binténtalo\\s+de\\s+nuevo\\b|\\bcoba\\s+lagi\\b|ลองอีกครั้ง|terjadi kesalahan tidak diketahui|ขออภัย!?\\s*เกิดข้อผิดพลาด|ลองอีกครั้งในภายหลัง|ocorreu um erro desconhecido|tente novamente mais tarde|muitas tentativas|algo deu errado\\.?\\s*tente novamente|desculpe!?\\s*ocorreu um erro|ocurrió un error desconocido|demasiados intentos|une erreur inconnue s'est produite|ein unbekannter fehler ist aufgetreten|đã xảy ra lỗi không xác định|不明なエラーが発生しました|알 수 없는 오류가 발생했습니다/i;
 
     var errWatch = setInterval(function() {
       watchTicks++;
@@ -2097,11 +2109,16 @@ export function buildManualUserscriptSource(
       var hasCaptcha = Boolean(document.querySelector('iframe[src*="arkose"], iframe[src*="funcaptcha"]'));
       if (hasCaptcha) return;
 
-      // 0-reflow: baca textContent khusus panel Step 2 atau elemen alert (tidak menyentuh document.body.innerText)
-      var panel2 = document.querySelector('[data-testid="signup-v2-add-auth-method-panel"]');
-      var alertEl = document.querySelector('[role="alert"], #signup-error-message, .text-error');
-      var txt = ((panel2 && typeof panel2.textContent === 'string' ? panel2.textContent : '') + '\\n' +
-        (alertEl && typeof alertEl.textContent === 'string' ? alertEl.textContent : ''));
+      // 0-reflow: baca textContent khusus panel Step 2, dialog modal, atau elemen alert (tidak menyentuh document.body.innerText)
+      var panelNodes = document.querySelectorAll('[data-testid="signup-v2-add-auth-method-panel"], form[data-testid="add-auth-method-page"], [data-testid="password-auth-method"], [role="dialog"], [aria-modal="true"], [role="alert"], #signup-error-message, .text-error');
+      var txt = '';
+      for (var pi = 0; pi < panelNodes.length && pi < 15; pi++) {
+        var pn = panelNodes[pi];
+        if (!pn || isElementHiddenFast(pn)) continue;
+        if (typeof pn.textContent === 'string' && pn.textContent) {
+          txt += pn.textContent + '\\n';
+        }
+      }
       if (!fatalErrRegex.test(txt)) return;
 
       if (!retriedOnce) {
@@ -2142,8 +2159,8 @@ export function buildManualUserscriptSource(
     fetchAttempt++;
     var activeWid = resolveWorkerId() || initialWorkerId;
     var q = activeWid
-      ? ('?workerId=' + encodeURIComponent(activeWid) + '&v=1.6.0')
-      : '?v=1.6.0';
+      ? ('?workerId=' + encodeURIComponent(activeWid) + '&v=1.6.1')
+      : '?v=1.6.1';
     var settled = false;
     var scheduleRetry = function(delayMs) {
       if (settled) return;
